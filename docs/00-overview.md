@@ -1,0 +1,254 @@
+# Pi 多用户服务：总体设计（Overview）
+
+本文档是整个系列的纲领性文档，固化架构决策，并作为其余文档的索引。适用于 pi 0.84+。
+
+---
+
+## 一、定位
+
+**一个以 pi 为底层引擎的多用户 AI 编程助手服务平台**：
+
+- 把单用户、终端里的 pi，变成可通过聊天渠道访问的多用户服务
+- 每个用户拥有完全隔离的专属空间（家目录即世界）
+- 管理员通过终端命令、对话命令（后续：独立控制台）管理全局配置
+- 支持命令行使用，包括一次性任务模式
+- 通过标准 `PlatformAdapter` 接口接入渠道，当前支持飞书（SDK 长连接），后续可扩展 Slack、Discord、桌面客户端等
+
+---
+
+## 二、总体架构
+
+```
+┌─────────┬─────────┬─────────┬─────────┐
+│ 飞书渠道 │   CLI   │ 管理终端 │ 桌面客户端│   ← 入口层（薄壳）
+│ WS长连接 │ 本地进程 │ 本地进程 │  (规划)  │
+└────┬────┴────┬────┴────┬────┴────┬────┘
+     │ PlatformAdapter    │ 直接调用 │ API 客户端
+     ▼         ▼          ▼         ▼
+┌─────────────────────────────────────┐
+│  Daemon（Node/TS 后台服务进程）       │
+│  ┌───────────────────────────────┐  │
+│  │ ChatService    会话管理与路由   │  │
+│  │ CommandService 命令解析与执行   │  │
+│  │ UserSpace      家目录生命周期   │  │
+│  │ IdentityService身份映射        │  │
+│  │ ConfigService  全局+用户配置合并 │  │
+│  │ AdminService   管理操作唯一实现 │  │
+│  │ SessionCache   会话缓存与清理   │  │
+│  └───────────────────────────────┘  │
+│  + WebSocket JSON-RPC API（预留）    │
+└──────────────────┬──────────────────┘
+                   ▼
+┌─────────────────────────────────────┐
+│  pi SDK（每用户一组实例级组件）        │
+│  SessionManager · ResourceLoader    │
+│  ModelRuntime · SettingsManager     │
+└─────────────────────────────────────┘
+```
+
+### 关键架构原则
+
+| 原则 | 说明 |
+|------|------|
+| **渠道自闭环** | 每个渠道 Adapter 自己完成事件接收、消息解析、流式更新、文件收发的完整闭环；渠道差异不泄漏到核心层 |
+| **底层共享** | 所有渠道通过同一组核心服务（ChatService 等）调用 pi SDK，能力与策略只有一份实现 |
+| **命令分离** | 命令的解析、鉴权、执行在核心层（CommandService）；呈现与交互收集在渠道层（Adapter） |
+| **薄壳入口** | CLI / 管理终端 / 桌面端都是核心逻辑的薄封装，无独立业务逻辑 |
+
+### 各入口的实现方式
+
+| 入口 | 方式 | 说明 |
+|------|------|------|
+| 飞书渠道 | Daemon 内的 FeishuAdapter（WS 长连接） | 无需公网回调地址，内网可部署 |
+| CLI（一次性任务等） | **直接 import core 模块** | 不经过 daemon，本地/脚本场景零依赖 |
+| 管理终端命令 | 直接调用 AdminService | 本地终端 |
+| 管理对话命令 | `/admin` 前缀 + 管理员鉴权 | 走渠道消息流 |
+| 独立控制台 | 挂 WebSocket API（后续） | Web 或 TUI，后补 |
+| 桌面客户端 | API 客户端（后续） | Electron/Tauri/PWA 届时评估 |
+
+---
+
+## 三、核心设计决策
+
+### 3.1 用户身份映射
+
+内部 `user_id` 与渠道身份分离，通过绑定表关联：
+
+```sql
+-- 内部用户（家目录、会话、配置都跟着 user_id 走）
+users:  user_id（内部短ID，如 u_a1b2c3）· display_name · status · created_at
+
+-- 身份绑定（渠道身份 → 内部用户）
+identities:  platform（如 'feishu'）· platform_user_id（open_id）· user_id
+             UNIQUE(platform, platform_user_id)
+```
+
+**消息到达流程**：
+
+```
+渠道事件 → 取平台用户ID → 查 identities
+  ├─ 命中 → 得 user_id → 使用 /data/homes/{user_id}/
+  └─ 未命中 → 自动开通：建 users + identities 记录，
+              创建家目录骨架，首条消息正常处理（用户无感知）
+```
+
+**规则**：
+- 文件路径只使用内部 `user_id`（如 `u_a1b2c3`），平台 ID 只存在于 identities 存储
+- 飞书绑定键用 `open_id`（应用内稳定），同时记录 `union_id` 备用
+- 跨渠道同一用户：先各自独立成 user，后续由管理员 `/admin user merge` 合并身份——家目录等全部跟随 user_id，无需迁移文件
+- MVP 阶段身份存储用 JSON 文件（`/data/users.json`），结构按上述模型设计，后续可无痛换 SQLite
+
+### 3.2 家目录即世界
+
+用户家目录是用户的全部世界范围，**所有操作都在家目录内进行**：
+
+```
+/data/homes/{user_id}/           ← 用户的世界边界
+├── .pi/agent/                   ← pi 配置、会话、认证（详见架构文档）
+└── workspace/                   ← 工作区：对话中文件操作的默认 cwd
+```
+
+- `cwd` 默认为 `workspace/`，不允许指定家目录之外的路径
+- 全局配置（`/data/config/`）与管理员维护，用户不可见不可改
+- 用户只能通过自己的身份访问自己的家目录
+
+### 3.3 安全边界
+
+**家目录边界对 `read`/`edit`/`write` 工具通过路径校验保证；对 `bash` 工具需要额外措施**（任意命令执行不受 cwd 约束）：
+
+| 档位 | 方案 | 阶段 |
+|------|------|------|
+| 轻（MVP） | 自定义 bash 工具包装：路径前缀校验 + 危险命令黑名单 + 会话审计日志 | 起步 |
+| 中 | 每用户降权系统身份执行 | 演进 |
+| 重 | 每用户容器/chroot，或 pi RPC 模式独立进程 | 远期 |
+
+底线要求：**任何用户不能读写其他用户的家目录**。`!command` shell 直通在服务端禁用。
+
+### 3.4 命令系统
+
+命令分两层：
+
+- **CommandService（核心层）**：解析（`/` 前缀）、鉴权（用户命令 / 管理员命令）、执行（调用 pi SDK）、返回**结构化结果**
+- **Adapter（渠道层）**：将结构化结果渲染为渠道最佳形态，并收集用户交互
+
+结构化结果类型与渠道降级：
+
+| 结果类型 | 飞书 | CLI | 不支持卡片的渠道 |
+|----------|------|-----|----------------|
+| `text` | 文本消息 | stdout | 文本消息 |
+| `picker`（选择） | 交互卡片 + 按钮 | 编号列表 + 数字输入 | 编号列表 + 回复序号 |
+| `file` | 文件消息 | 写入本地路径 | 链接或省略 |
+| `confirm` | 卡片确认按钮 | y/n 输入 | 文本确认 |
+
+**pi 命令迁移映射**（详见[渠道集成](./03-platform.md)）：
+
+| 类别 | 命令 | 说明 |
+|------|------|------|
+| 直接迁移 | `/model` `/thinking` `/compact` `/new` `/resume` `/name` `/fork` `/clone` `/session` `/export` `/import` `/login` `/logout` `/reload` | SDK 有对应 API |
+| 交互自定义 | `/model` `/thinking` `/resume` `/tree` 的选择器 | 核心返回 picker，渠道自定呈现 |
+| 不迁移 | `/hotkeys` `/quit` `/copy` `/settings`(主题) `/llama` `/trust` `!command` | TUI 专属或服务端禁用 |
+| 天然继承 | Prompt templates（`/模板名`）、Skills、Extension 命令 | 核心层行为，渠道无感知 |
+
+### 3.5 管理体系
+
+`AdminService` 是管理操作的**唯一实现**，三个入口都是薄壳：
+
+```
+终端命令（CLI）──┐
+对话命令（/admin*，管理员鉴权）──┼──→ AdminService ──→ /data/config/* + users 存储
+独立控制台（后续，走 API）──┘
+```
+
+- 管理员标记存储在 users 存储（`is_admin`）
+- 管理命令不进入普通用户会话，避免误操作用户空间
+- 典型命令：`model list/add/remove`、`provider add`、`user list/reset/merge`、`config get/set`
+
+### 3.6 配置策略
+
+「全局共享 + 用户覆盖」，合并与认证兜底在 ConfigService 完成：
+
+- models.json：服务层合并全局 + 用户 → `ModelRuntime.create({ modelsPath: 合并结果 })`
+- API Key：链式 `CredentialStore`（用户优先 → 全局兜底）
+- 详见[配置管理](./02-config.md)
+
+---
+
+## 四、模块划分（monorepo）
+
+```
+pi-service/
+├── packages/
+│   └── core/              # 核心服务层（纯 TS 库，无 IO 入口）
+│       ├── identity/      #   IdentityService + users 存储
+│       ├── userspace/     #   UserSpace 家目录生命周期
+│       ├── chat/          #   ChatService + SessionCache
+│       ├── command/       #   CommandService（命令解析/执行/结构化结果）
+│       ├── config/        #   ConfigService（全局+用户合并）
+│       ├── admin/         #   AdminService
+│       └── adapter/       #   PlatformAdapter 接口定义 + 类型
+├── apps/
+│   ├── daemon/            # 后台服务进程：渠道装载 + API Server（预留）
+│   │   └── channels/
+│   │       └── feishu/    #   FeishuAdapter（WS 长连接、卡片、文件）
+│   └── cli/               # 命令行入口：一次性任务 + 管理命令
+└── docs/                  # 本文档系列
+```
+
+- CLI 直接依赖 `core`，不依赖 `daemon`
+- 新增渠道 = 在 `apps/daemon/channels/` 下新增一个 Adapter 实现
+- core 发布为内部包后，桌面客户端可直接复用或走 API
+
+---
+
+## 五、演进路线
+
+```
+阶段 0（MVP）：纯文本对话跑通链路
+  飞书 WS 事件 → 身份映射 → 家目录初始化 → createAgentSession
+  → session.prompt() → 整段回复（暂不流式）
+  + CLI 一次性任务 + 基础管理命令（终端）
+
+阶段 1：体验增强
+  流式回复（飞书消息 patch，节流）
+  文件收发（下载分析 / 生成回传）
+  命令系统上线（/model /new /compact /resume 等直接迁移类）
+
+阶段 2：管理与安全完善
+  管理对话命令 + 用户配置（自有 API Key、自定义 provider）
+  bash 安全包装 + 审计日志
+  会话/目录配额与清理策略
+
+阶段 3：扩展
+  独立控制台（挂 WebSocket API）
+  桌面客户端（API 复用）
+  更多渠道（Slack/Discord）
+  分布式演进（会话/配置入数据库，见架构文档方案二/三）
+```
+
+---
+
+## 六、技术决策记录
+
+| # | 决策 | 理由 |
+|---|------|------|
+| 1 | Node.js + TypeScript monorepo | pi SDK 原生 TS；core 复用最大化 |
+| 2 | pi SDK 集成（非 RPC 子进程） | 类型安全、组件实例化隔离、完全可控 |
+| 3 | 飞书 SDK WS 长连接 | 无需公网回调，内网可部署，实时推送 |
+| 4 | 内部 user_id + 身份绑定表 | 平台 ID 解耦、路径安全、跨渠道合并 |
+| 5 | 文件系统隔离（方案一）起步 | 最简单可靠，目录结构为后续数据库方案预留语义 |
+| 6 | CLI 直接 import core | 一次性任务本地/脚本零依赖 |
+| 7 | WebSocket JSON-RPC API 预留 | 桌面端/控制台的统一接入点 |
+| 8 | 命令核心执行 + 渠道渲染分离 | 交互效果渠道自闭环，能力实现只有一份 |
+| 9 | 管理三入口共享 AdminService | 行为一致，避免多实现漂移 |
+| 10 | bash 轻量包装起步 | MVP 平衡安全与成本，档位可升级 |
+
+---
+
+## 七、文档索引
+
+| 文档 | 内容 |
+|------|------|
+| [01-architecture.md](./01-architecture.md) | 架构方案：隔离机制、存储方案、完整实现示例、SDK API 参考 |
+| [02-config.md](./02-config.md) | 配置管理：全局+用户合并、API Key 兜底、热重载 |
+| [03-platform.md](./03-platform.md) | 渠道集成：PlatformAdapter 接口、飞书适配、命令交互、文件收发 |
+| [one-shot-mode.md](./one-shot-mode.md) | pi 一次性任务模式参考（`--no-session -p`） |
