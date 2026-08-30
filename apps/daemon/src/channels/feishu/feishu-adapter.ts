@@ -10,7 +10,12 @@
  */
 import * as lark from "@larksuiteoapi/node-sdk";
 import type { CardActionEvent, NormalizedMessage } from "@larksuiteoapi/node-sdk";
-import type { IncomingMessage, OutgoingMessage, PlatformAdapter } from "@di/core";
+import type {
+  IncomingMessage,
+  OutgoingMessage,
+  PlatformAdapter,
+  PlatformCapabilities,
+} from "@di/core";
 import { buildFeishuCard, buildPendingCard } from "./card-renderer.js";
 
 export interface FeishuAdapterOptions {
@@ -22,6 +27,15 @@ type MessageHandler = (message: IncomingMessage) => Promise<OutgoingMessage>;
 
 export class FeishuAdapter implements PlatformAdapter {
   readonly platform = "feishu";
+  readonly capabilities: PlatformCapabilities = {
+    reply: true,
+    update: true,
+    richMessage: true,
+    interactions: ["picker"],
+    streaming: false,
+    files: false,
+    images: false,
+  };
   private readonly channel: ReturnType<typeof lark.createLarkChannel>;
 
   constructor(private readonly options: FeishuAdapterOptions) {
@@ -101,6 +115,7 @@ export class FeishuAdapter implements PlatformAdapter {
     let result: OutgoingMessage;
     try {
       result = await handler({
+        type: "text",
         platform: this.platform,
         platformUserId: message.senderId,
         displayName: message.senderName,
@@ -137,16 +152,17 @@ export class FeishuAdapter implements PlatformAdapter {
     if (!event.action.option) return;
 
     if (action !== "model.select") return;
-    const command = `/model ${event.action.option}`;
 
     const startedAt = Date.now();
     let result: OutgoingMessage;
     try {
       result = await handler({
+        type: "interaction",
         platform: this.platform,
         platformUserId: event.operator.openId,
         displayName: event.operator.name,
-        text: command,
+        action,
+        value: event.action.option,
       });
     } catch (error) {
       result = {

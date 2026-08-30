@@ -4,7 +4,7 @@
  * 职责：身份解析 → 家目录保障 → 命令/对话分流。
  * 渠道（飞书 Adapter、CLI）只与本类交互，不触碰底层组件。
  */
-import type { OutgoingMessage } from "./adapter/types.js";
+import type { IncomingMessage, OutgoingMessage } from "./adapter/types.js";
 import { AdminService } from "./admin/admin-service.js";
 import { ChatService } from "./chat/chat-service.js";
 import { CommandService } from "./command/command-service.js";
@@ -53,18 +53,38 @@ export class PiService {
   }
 
   /**
-   * 渠道消息统一入口：身份映射（自动开通）→ 命令分流 → 对话执行。
-   * @returns 需要回复给用户的文本
+   * 渠道消息统一入口：身份映射（自动开通）→ 文本/交互分流。
+   * 渠道只上报标准协议对象，不需要了解核心命令的实现方式。
    */
-  async handleChannelMessage(
-    platform: string,
-    platformUserId: string,
-    text: string,
-    displayName?: string,
-  ): Promise<OutgoingMessage> {
-    const user = await this.identity.resolveOrCreate(platform, platformUserId, displayName);
+  async handleChannelMessage(message: IncomingMessage): Promise<OutgoingMessage> {
+    const user = await this.identity.resolveOrCreate(
+      message.platform,
+      message.platformUserId,
+      message.displayName,
+    );
     await this.userSpace.ensureHome(user.userId);
-    return this.handleUserMessage(user, text);
+
+    if (message.type === "interaction") {
+      return this.handleInteraction(user, message.action, message.value);
+    }
+    return this.handleUserMessage(user, message.text);
+  }
+
+  /** 结构化渠道交互入口；动作名属于核心协议，不属于任何具体渠道 */
+  async handleInteraction(
+    user: UserRecord,
+    action: string,
+    value: string,
+  ): Promise<OutgoingMessage> {
+    switch (action) {
+      case "model.select":
+        return this.command.execute(user, `/model ${value}`);
+      default:
+        return {
+          title: "不支持的操作",
+          text: `无法处理交互动作：${action}`,
+        };
+    }
   }
 
   /** 已解析用户的消息入口（命令或对话） */

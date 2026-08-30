@@ -1,6 +1,9 @@
 export type {
   PlatformAdapter,
+  PlatformCapabilities,
   IncomingMessage,
+  IncomingTextMessage,
+  IncomingInteraction,
   OutgoingMessage,
   MessageStatus,
   MessageStatusField,

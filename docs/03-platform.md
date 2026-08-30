@@ -50,64 +50,47 @@ pi 的关键组件都是**实例级组件**，非全局单例：
 
 ## 二、通用平台适配器接口
 
-### 2.1 设计目标
+渠道接入遵循独立的 [PlatformAdapter v1 协议](./05-channel-adapter-protocol.md)，代码真源为 `packages/core/src/adapter/types.ts`。
 
-定义一套通用接口，实现此接口即可支持任意聊天平台（飞书、Slack、Discord 等）。
-
-### 2.2 接口定义
+核心接口：
 
 ```typescript
-interface PlatformAdapter<TEvent = unknown> {
-  // 平台标识
-  readonly platform: string;  // "feishu" | "slack" | "discord" | ...
+interface PlatformAdapter {
+  readonly platform: string;
+  readonly capabilities: PlatformCapabilities;
 
-  // 生命周期
-  initialize(): Promise<void>;
+  initialize(
+    handler: (message: IncomingMessage) => Promise<OutgoingMessage>,
+  ): Promise<void>;
+
   shutdown(): Promise<void>;
-
-  // 事件与消息解析
-  onEvent(handler: (event: TEvent) => Promise<void>): void;
-  parseUserId(event: TEvent): string;
-  parseMessage(event: TEvent): Promise<PlatformMessage>;
-
-  // 消息发送
-  sendText(userId: string, text: string): Promise<MessageResult>;
-  sendImage(userId: string, image: ImageContent): Promise<MessageResult>;
-  sendFile(userId: string, file: FileContent): Promise<MessageResult>;
-
-  // 流式回复（可选）
-  supportsStreaming(): boolean;
-  startStreaming?(userId: string): Promise<StreamingContext>;
-  appendToStream?(ctx: StreamingContext, text: string): Promise<void>;
-  endStream?(ctx: StreamingContext): Promise<MessageResult>;
-
-  // 文件下载（可选）
-  downloadFile?(fileKey: string): Promise<Buffer>;
-  downloadImage?(imageKey: string): Promise<Buffer>;
 }
 ```
 
-### 2.3 消息类型
+标准入站消息分为两类：
 
 ```typescript
-type PlatformMessage =
-  | { type: "text"; content: string }
-  | { type: "image"; content: ImageContent }
-  | { type: "file"; content: FileContent }
-  | { type: "mixed"; parts: MessagePart[] };
+type IncomingMessage = IncomingTextMessage | IncomingInteraction;
 
-interface FileContent {
-  name: string;
-  mimeType: string;
-  size: number;
-  data: Buffer | string;  // Buffer 或 base64
+interface IncomingTextMessage {
+  type: "text";
+  platform: string;
+  platformUserId: string;
+  displayName?: string;
+  text: string;
 }
 
-interface ImageContent {
-  mimeType: string;
-  data: Buffer | string;
+interface IncomingInteraction {
+  type: "interaction";
+  platform: string;
+  platformUserId: string;
+  displayName?: string;
+  action: string;
+  value: string;
 }
 ```
+
+渠道负责平台原始事件和富交互；核心只接收标准化文本或结构化 action。完整职责边界、能力声明、降级策略与接入检查清单见[渠道适配协议](./05-channel-adapter-protocol.md)。
 
 ---
 
@@ -151,24 +134,26 @@ interface ImageContent {
 
 | 层级 | 职责 |
 |------|------|
-| **PlatformAdapter** | 平台对接：事件接收、消息解析、消息发送、文件上传下载 |
-| **ChatService** | 业务逻辑：会话管理、消息路由、pi 调用 |
+| **PlatformAdapter** | 渠道自闭环：SDK、连接、事件、解析、reply/thread、富消息、回调、媒体与降级 |
+| **PiService / CommandService** | 身份映射、文本/交互路由、命令解析鉴权与业务执行 |
+| **ChatService** | pi 会话创建、缓存、消息串行、模型与上下文管理 |
 | **SessionCache** | 会话缓存：用户会话创建、复用、过期清理 |
 | **pi SDK** | 核心能力：LLM 调用、工具执行、会话存储 |
 
 ### 3.2 数据流
 
 ```
-用户消息 → 平台事件 → Adapter.parseMessage() → ChatService.handleMessage()
-                                                      │
-                                                      ▼
-                                              SessionCache.getSession()
-                                                      │
-                                                      ▼
-                                              session.prompt()
-                                                      │
-                                                      ▼
-                                              订阅输出 → Adapter.sendText/sendFile()
+用户消息 → 平台事件 → Adapter 标准化 IncomingMessage → PiService
+                                                        │
+                          ┌─────────────────────────────┴─────────────────────────────┐
+                          ▼                                                           ▼
+                    CommandService                                                ChatService
+                          │                                                           │
+                          └─────────────────────────────┬─────────────────────────────┘
+                                                        ▼
+                                              OutgoingMessage
+                                                        ▼
+                                          Adapter 渲染 / 回复 / 更新
 ```
 
 ---
@@ -188,7 +173,7 @@ interface ImageContent {
                       │                   │ downloadFile()    │
                       │<─────────────────>│                   │
                       │                   │                   │
-                      │                   │ parseMessage()    │
+                      │                   │ 标准化文件输入     │
                       │                   │──────────────────>│
                       │                   │                   │
                       │                   │                   │ session.prompt()
@@ -196,7 +181,7 @@ interface ImageContent {
                       │                   │                   │
                       │                   │                   │<─────── AI 分析
                       │                   │                   │
-                      │                   │<──────────────────│ sendText()
+                      │                   │<──────────────────│ OutgoingMessage
                       │                   │                   │
                       │<──────────────────│                   │
                       │  文本回复          │                   │
@@ -205,10 +190,10 @@ interface ImageContent {
 **处理步骤**：
 
 1. **接收事件**：飞书推送文件消息事件到你的服务
-2. **下载文件**：调用 `adapter.downloadFile(file_key)` 获取文件内容
-3. **解析消息**：返回 `{ type: "file", content: { name, mimeType, data } }`
-4. **调用 pi**：`session.prompt("分析这个文件: ...")`
-5. **发送回复**：通过 `adapter.sendText()` 或 `adapter.sendFile()`
+2. **下载文件**：FeishuAdapter 使用飞书 SDK 和 file_key 下载到用户工作区
+3. **标准化输入**：按未来扩展后的 PlatformAdapter 协议上报文件元数据和本地安全路径
+4. **调用 pi**：核心在用户空间内调用 session 处理文件
+5. **发送回复**：核心返回结构化 OutgoingMessage，FeishuAdapter 决定发送文本、卡片或文件
 
 ### 4.2 机器人发送文件给用户
 
@@ -371,17 +356,18 @@ async function createUserSession(userId: string, cwd: string) {
 ### 7.1 扩展流程
 
 ```
-1. 实现 PlatformAdapter 接口
-   ├── 定义平台标识 (platform)
-   ├── 实现事件监听 (onEvent)
-   ├── 实现消息解析 (parseUserId, parseMessage)
-   └── 实现消息发送 (sendText, sendImage, sendFile)
+1. 实现 PlatformAdapter v1
+   ├── 定义稳定平台标识 (platform)
+   ├── 真实声明 capabilities
+   ├── 标准化 IncomingTextMessage / IncomingInteraction
+   ├── 渲染 OutgoingMessage / fallbackText / picker
+   └── 自闭环完成回复、更新、回调、媒体和降级
 
-2. 注册到 ChatService
-   const service = new ChatService(new SlackAdapter(), config);
+2. 注册到 daemon
+   adapter.initialize((message) => service.handleChannelMessage(message));
 
-3. 启动服务
-   await service.initialize();
+3. 执行符合性检查
+   见 05-channel-adapter-protocol.md
 ```
 
 ### 7.2 平台差异处理
