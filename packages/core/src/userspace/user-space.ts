@@ -5,10 +5,12 @@
  * - /{dataDir}/homes/{userId}/.pi/agent/   pi 配置、会话、认证
  * - /{dataDir}/homes/{userId}/workspace/   对话中文件操作的默认 cwd
  */
-import { mkdir } from "node:fs/promises";
-import { isAbsolute, resolve } from "node:path";
+import { lstat, mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
+import { isAbsolute, relative, resolve, sep } from "node:path";
 
 const AGENT_SUBDIRS = ["sessions", "skills", "extensions", "prompts", "themes"];
+const MAX_OUTGOING_FILE_BYTES = 20 * 1024 * 1024;
+const MAX_LISTED_FILES = 100;
 
 export class UserSpace {
   constructor(private readonly dataDir: string) {}
@@ -64,6 +66,71 @@ export class UserSpace {
     await Promise.all(AGENT_SUBDIRS.map((d) => mkdir(resolve(agentDir, d), { recursive: true })));
     await mkdir(this.workspace(userId), { recursive: true });
     await mkdir(this.inbox(userId), { recursive: true });
+  }
+
+  /** 列出工作区普通文件，不跟随符号链接，最近修改优先 */
+  async listWorkspaceFiles(userId: string): Promise<Array<{
+    relativePath: string;
+    size: number;
+    modified: Date;
+  }>> {
+    const workspace = this.workspace(userId);
+    const files: Array<{ relativePath: string; size: number; modified: Date }> = [];
+    const walk = async (directory: string): Promise<void> => {
+      for (const entry of await readdir(directory, { withFileTypes: true })) {
+        if (files.length >= MAX_LISTED_FILES) return;
+        const path = resolve(directory, entry.name);
+        if (entry.isSymbolicLink()) continue;
+        if (entry.isDirectory()) {
+          await walk(path);
+        } else if (entry.isFile()) {
+          const info = await stat(path);
+          files.push({
+            relativePath: relative(workspace, path).split(sep).join("/"),
+            size: info.size,
+            modified: info.mtime,
+          });
+        }
+      }
+    };
+    await walk(workspace);
+    return files.sort((a, b) => b.modified.getTime() - a.modified.getTime());
+  }
+
+  /** 安全读取待发送文件：必须是工作区内非符号链接普通文件，且不超过 20 MiB */
+  async readWorkspaceFile(userId: string, relativePath: string): Promise<{
+    path: string;
+    relativePath: string;
+    size: number;
+    data: Buffer;
+  }> {
+    if (!relativePath || isAbsolute(relativePath)) throw new Error("文件路径必须是工作区相对路径。");
+    const workspace = await realpath(this.workspace(userId));
+    const requested = resolve(workspace, relativePath);
+    if (requested !== workspace && !requested.startsWith(workspace + sep)) {
+      throw new Error("文件路径超出工作区。");
+    }
+    const pathParts = relative(workspace, requested).split(sep).filter(Boolean);
+    let cursor = workspace;
+    for (const part of pathParts) {
+      cursor = resolve(cursor, part);
+      if ((await lstat(cursor)).isSymbolicLink()) {
+        throw new Error("文件路径包含符号链接，禁止发送。");
+      }
+    }
+    const actual = await realpath(requested);
+    if (actual !== workspace && !actual.startsWith(workspace + sep)) {
+      throw new Error("文件符号链接指向工作区外部，禁止发送。");
+    }
+    const info = await stat(actual);
+    if (!info.isFile()) throw new Error("只能发送普通文件。");
+    if (info.size > MAX_OUTGOING_FILE_BYTES) throw new Error("文件超过 20 MiB 发送限制。");
+    return {
+      path: actual,
+      relativePath: relative(workspace, actual).split(sep).join("/"),
+      size: info.size,
+      data: await readFile(actual),
+    };
   }
 
   /**

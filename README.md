@@ -79,6 +79,7 @@ FEISHU_APP_ID="你的App ID" FEISHU_APP_SECRET="你的App Secret" pnpm dev:daemo
 /abort                             中止当前生成并取消等待请求
 /compact [压缩重点]                压缩当前会话上下文
 /resume [序号|sessionId]           查看或恢复历史会话
+/files [序号|相对路径]               查看或发送工作区文件
 /model                             查看模型并打开选择器
 /model <序号>                      按列表序号切换模型
 /model <provider>/<modelId>        按完整标识切换模型
@@ -105,4 +106,4 @@ FEISHU_APP_ID="你的App ID" FEISHU_APP_SECRET="你的App Secret" pnpm dev:daemo
 
 ## 状态
 
-当前已完成飞书单聊文本、图片和文件接收分析、原消息回复、节流式正文增量更新、状态卡片、消息队列、重复事件过滤、会话控制命令和模型切换。机器人主动发送工作区文件、群聊和更完整的管理能力见 [docs/00-overview.md](./docs/00-overview.md) 演进路线。
+当前已完成飞书单聊文本、图片和文件接收分析、`/files` 安全发送工作区文件、原消息回复、节流式正文增量更新、状态卡片、消息队列、重复事件过滤、会话控制命令和模型切换。群聊、自动识别模型产物和更完整的管理能力见 [docs/00-overview.md](./docs/00-overview.md) 演进路线。

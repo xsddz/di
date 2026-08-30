@@ -199,6 +199,8 @@ export class PiService {
         return this.command.execute(user, `/model ${value}`);
       case "session.select":
         return this.command.execute(user, `/resume ${value}`);
+      case "file.select":
+        return this.command.execute(user, `/files ${value}`);
       default:
         return {
           title: "不支持的操作",

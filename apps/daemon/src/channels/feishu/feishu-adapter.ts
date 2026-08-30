@@ -65,8 +65,8 @@ export class FeishuAdapter implements PlatformAdapter {
     richMessage: true,
     interactions: ["picker"],
     streaming: true,
-    files: { receive: true, send: false },
-    images: { receive: true, send: false },
+    files: { receive: true, send: true },
+    images: { receive: true, send: true },
   };
   private readonly channel: ReturnType<typeof lark.createLarkChannel>;
 
@@ -201,6 +201,14 @@ export class FeishuAdapter implements PlatformAdapter {
     }
 
     await progressUpdater?.flush();
+    try {
+      await this.sendOutgoingAttachments(message.chatId, result, message.messageId);
+    } catch (error) {
+      result = {
+        title: "文件发送失败",
+        text: error instanceof Error ? error.message : String(error),
+      };
+    }
     const finalCard = buildFeishuCard(result, Date.now() - startedAt);
     if (cardMessageId) {
       try {
@@ -223,7 +231,11 @@ export class FeishuAdapter implements PlatformAdapter {
 
     if (!event.action.option) return;
 
-    if (action !== "model.select" && action !== "session.select") return;
+    if (
+      action !== "model.select" &&
+      action !== "session.select" &&
+      action !== "file.select"
+    ) return;
 
     const startedAt = Date.now();
     let result: OutgoingMessage;
@@ -243,10 +255,55 @@ export class FeishuAdapter implements PlatformAdapter {
       };
     }
 
+    try {
+      await this.sendOutgoingAttachments(event.chatId, result, event.messageId);
+    } catch (error) {
+      result = {
+        title: "文件发送失败",
+        text: error instanceof Error ? error.message : String(error),
+      };
+    }
     await this.channel.updateCard(
       event.messageId,
       buildFeishuCard(result, Date.now() - startedAt),
     );
+  }
+
+  private async sendOutgoingAttachments(
+    chatId: string,
+    message: OutgoingMessage,
+    replyTo?: string,
+  ): Promise<void> {
+    const attachments = message.attachments ?? [];
+    if (attachments.length > MAX_ATTACHMENTS) {
+      throw new Error(`一次最多发送 ${MAX_ATTACHMENTS} 个附件。`);
+    }
+    let totalBytes = 0;
+    for (const attachment of attachments) {
+      if (attachment.size > MAX_ATTACHMENT_BYTES) {
+        throw new Error(`文件 ${attachment.name} 超过 20 MiB 发送限制。`);
+      }
+      if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(attachment.data)) {
+        throw new Error(`文件 ${attachment.name} 的 base64 数据无效。`);
+      }
+      const data = Buffer.from(attachment.data, "base64");
+      if (data.length !== attachment.size) {
+        throw new Error(`文件 ${attachment.name} 内容不完整。`);
+      }
+      totalBytes += data.length;
+      if (totalBytes > MAX_TOTAL_ATTACHMENT_BYTES) {
+        throw new Error("本次发送的附件总大小超过 30 MiB 限制。");
+      }
+      if (attachment.type === "image") {
+        await this.channel.send(chatId, { image: { source: data } }, replyTo ? { replyTo } : undefined);
+      } else {
+        await this.channel.send(
+          chatId,
+          { file: { source: data, fileName: attachment.name } },
+          replyTo ? { replyTo } : undefined,
+        );
+      }
+    }
   }
 
   private async downloadAttachments(

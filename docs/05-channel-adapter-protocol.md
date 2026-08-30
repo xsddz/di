@@ -132,6 +132,7 @@ interface IncomingInteraction {
 |--------|-------|------|
 | `model.select` | `provider/modelId` | 切换用户当前模型 |
 | `session.select` | 完整 session ID | 恢复当前用户的一条历史会话 |
+| `file.select` | 工作区相对路径 | 安全读取并发送当前用户的一条工作区文件 |
 
 **禁止做法**：渠道把交互拼成 `/model xxx` 文本回灌核心。渠道必须上报结构化 action，核心统一执行。
 
@@ -152,6 +153,15 @@ interface OutgoingMessage {
   fallbackText?: string;
   status?: MessageStatus;
   interaction?: MessageInteraction;
+  attachments?: OutgoingAttachment[];
+}
+
+interface OutgoingAttachment {
+  type: "image" | "file";
+  name: string;
+  mimeType: string;
+  size: number;
+  data: string; // base64，已由 core 完成权限和大小校验
 }
 ```
 
@@ -164,6 +174,7 @@ interface OutgoingMessage {
 | `fallbackText` | 纯文本渠道的完整内容，例如完整编号模型列表 |
 | `status` | 只用于模型运行、占位、模型异常等；纯命令通常不提供 |
 | `interaction` | 渠道无关交互意图；渠道有能力则原生渲染，否则降级 |
+| `attachments` | core 已安全读取的出站附件；渠道只能上传该内容，不读取服务器路径 |
 
 ### 3.5 Picker
 
@@ -264,8 +275,8 @@ interface PlatformCapabilities {
   richMessage: true,
   interactions: ["picker"],
   streaming: true,
-  files: { receive: true, send: false },
-  images: { receive: true, send: false },
+  files: { receive: true, send: true },
+  images: { receive: true, send: true },
 }
 ```
 
@@ -332,6 +343,7 @@ interface PlatformCapabilities {
 | SDK、WS、重连、去重 | `feishu-adapter.ts` |
 | p2p 文本、图片、文件过滤与身份提取 | `feishu-adapter.ts` |
 | file_key/image_key 下载、格式识别和渠道大小限制 | `feishu-adapter.ts` |
+| OutgoingAttachment 上传并回复图片/文件 | `feishu-adapter.ts` |
 | replyTo、占位卡片、最终更新、失败降级 | `feishu-adapter.ts` |
 | Card 2.0、分割线、灰色备注、picker 渲染 | `card-renderer.ts` |
 | 正文增量卡片更新、1 秒节流、快照合并和串行化 | `feishu-adapter.ts` |
@@ -355,7 +367,7 @@ core 只看见：
 
 ```ts
 { type: "interaction", platform: "feishu", platformUserId,
-  action: "model.select" | "session.select", value: string }
+  action: "model.select" | "session.select" | "file.select", value: string }
 ```
 
 因此当前仍符合“飞书渠道自闭环”的设计，而且比此前拼接命令文本的实现边界更清晰。
@@ -407,6 +419,8 @@ apps/daemon/src/channels/slack/
 ### 出站
 
 - [ ] 正确使用 `text` 与 `fallbackText`
+- [ ] 渠道只上传 `OutgoingAttachment.data`，不接受 core 或用户提供的服务器路径
+- [ ] 附件发送失败不会误报发送成功
 - [ ] 不支持的 interaction 有文本降级
 - [ ] 回复关联和更新逻辑在渠道内完成
 - [ ] 富消息格式错误可降级为文本或新消息

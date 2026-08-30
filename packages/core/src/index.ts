@@ -4,6 +4,7 @@ export type {
   PlatformMessageHandler,
   PlatformRequestContext,
   OutgoingProgress,
+  OutgoingAttachment,
   IncomingMessage,
   IncomingTextMessage,
   IncomingAttachmentMessage,

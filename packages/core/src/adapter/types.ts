@@ -82,6 +82,15 @@ export interface PickerInteraction {
 
 export type MessageInteraction = PickerInteraction;
 
+/** core 已完成权限和大小校验、可由渠道直接上传的出站附件 */
+export interface OutgoingAttachment {
+  type: "image" | "file";
+  name: string;
+  mimeType: string;
+  size: number;
+  data: string;
+}
+
 /** 核心层返回的渠道无关结构化结果 */
 export interface OutgoingMessage {
   title?: string;
@@ -93,6 +102,8 @@ export interface OutgoingMessage {
   status?: MessageStatus;
   /** 可选原生交互意图 */
   interaction?: MessageInteraction;
+  /** 可选出站附件；渠道不支持发送时至少显示正文中的降级提示 */
+  attachments?: OutgoingAttachment[];
 }
 
 /** 渠道能力声明，供 daemon、诊断和未来动态降级使用 */
