@@ -18,6 +18,16 @@ export interface PiServiceOptions {
   dataDir?: string;
 }
 
+function formatContextUsage(context: {
+  tokens: number | null;
+  contextWindow: number;
+  percent: number | null;
+} | undefined): string {
+  if (!context || context.tokens === null) return "暂不可用";
+  const percent = context.percent === null ? "" : `（${context.percent.toFixed(1)}%）`;
+  return `${context.tokens.toLocaleString("en-US")} / ${context.contextWindow.toLocaleString("en-US")} tokens ${percent}`;
+}
+
 export class PiService {
   readonly userSpace: UserSpace;
   readonly identity: IdentityService;
@@ -98,7 +108,11 @@ export class PiService {
         status: {
           state: "success",
           label: "已完成",
-          detail: `模型 ${reply.model.provider}/${reply.model.id}`,
+          fields: [
+            { label: "模型", value: `${reply.model.provider}/${reply.model.id}` },
+            { label: "上下文", value: formatContextUsage(reply.context) },
+            { label: "会话", value: "已持久化" },
+          ],
         },
       };
     } catch (error) {

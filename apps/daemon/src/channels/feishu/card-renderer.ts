@@ -28,9 +28,12 @@ function escapeInline(text: string): string {
 export function buildFeishuCard(message: OutgoingMessage, elapsedMs?: number): object {
   const status = message.status ?? { state: "info" as const, label: "已响应" };
   const style = STATE_STYLE[status.state];
-  const details = [status.detail, elapsedMs === undefined ? undefined : `耗时 ${(elapsedMs / 1000).toFixed(1)} 秒`]
-    .filter(Boolean)
-    .join(" · ");
+  const statusFields = [
+    ...(status.fields ?? []),
+    ...(elapsedMs === undefined
+      ? []
+      : [{ label: "耗时", value: `${(elapsedMs / 1000).toFixed(1)} 秒` }]),
+  ];
 
   const elements: object[] = [
     {
@@ -43,7 +46,6 @@ export function buildFeishuCard(message: OutgoingMessage, elapsedMs?: number): o
           width: "weighted",
           weight: 1,
           background_style: "grey-50",
-          corner_radius: "8px",
           padding: "12px",
           vertical_spacing: "4px",
           elements: [
@@ -84,7 +86,6 @@ export function buildFeishuCard(message: OutgoingMessage, elapsedMs?: number): o
         width: "weighted",
         weight: 1,
         background_style: `${style.color}-50`,
-        corner_radius: "8px",
         padding: "10px 12px",
         vertical_spacing: "4px",
         elements: [
@@ -92,12 +93,26 @@ export function buildFeishuCard(message: OutgoingMessage, elapsedMs?: number): o
             tag: "markdown",
             content: `**状态**  <text_tag color='${style.color}'>${escapeInline(status.label)}</text_tag>`,
           },
-          ...(details
+          ...(status.detail
             ? [
                 {
                   tag: "markdown",
-                  content: `<font color='grey'>${escapeInline(details)}</font>`,
+                  content: `<font color='grey'>${escapeInline(status.detail)}</font>`,
                   text_size: "notation",
+                },
+              ]
+            : []),
+          ...(statusFields.length > 0
+            ? [
+                {
+                  tag: "div",
+                  fields: statusFields.map((field) => ({
+                    is_short: true,
+                    text: {
+                      tag: "lark_md",
+                      content: `**${escapeInline(field.label)}**\n${escapeInline(field.value)}`,
+                    },
+                  })),
                 },
               ]
             : []),
@@ -138,6 +153,14 @@ export function buildProcessingCard(): object {
   return buildFeishuCard({
     title: "AI 助手",
     text: "正在处理你的请求，请稍候……",
-    status: { state: "processing", label: "处理中", detail: "请求已进入用户会话队列" },
+    status: {
+      state: "processing",
+      label: "处理中",
+      fields: [
+        { label: "模型", value: "初始化中" },
+        { label: "上下文", value: "读取中" },
+        { label: "会话", value: "已进入处理队列" },
+      ],
+    },
   });
 }

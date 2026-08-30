@@ -18,12 +18,19 @@ export interface IncomingMessage {
 
 export type MessageStatusState = "processing" | "success" | "error" | "info";
 
+export interface MessageStatusField {
+  label: string;
+  value: string;
+}
+
 /** 渠道可展示在固定状态区中的信息 */
 export interface MessageStatus {
   state: MessageStatusState;
   label: string;
-  /** 次要状态信息，如模型、耗时、会话信息 */
+  /** 简短的次要状态信息 */
   detail?: string;
+  /** 模型、上下文、会话等结构化运行信息 */
+  fields?: MessageStatusField[];
 }
 
 export interface PickerOption {

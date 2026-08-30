@@ -65,7 +65,7 @@ FEISHU_APP_ID="你的App ID" FEISHU_APP_SECRET="你的App Secret" pnpm dev:daemo
 - 通过 `replyTo` 回复原问题；
 - 先显示“处理中”状态；
 - 完成后原地更新为模型回复；
-- 固定状态区展示处理结果、当前模型和耗时；
+- 固定状态区展示处理结果、当前模型、上下文 token 使用量、会话状态和耗时；
 - `/model` 使用飞书原生下拉选择器。
 
 ## 命令

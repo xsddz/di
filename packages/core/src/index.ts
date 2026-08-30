@@ -3,6 +3,7 @@ export type {
   IncomingMessage,
   OutgoingMessage,
   MessageStatus,
+  MessageStatusField,
   MessageStatusState,
   MessageInteraction,
   PickerInteraction,
@@ -16,7 +17,9 @@ export {
   ChatService,
   extractAssistantText,
   type ChatReply,
+  type ContextUsageInfo,
   type ModelInfo,
+  type SessionStatusInfo,
 } from "./chat/chat-service.js";
 export { CommandService, type CommandContext, type CommandResult } from "./command/command-service.js";
 export { AdminService } from "./admin/admin-service.js";

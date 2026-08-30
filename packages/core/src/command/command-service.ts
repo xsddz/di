@@ -27,6 +27,12 @@ function modelValue(model: Pick<ModelInfo, "provider" | "id">): string {
   return `${model.provider}/${model.id}`;
 }
 
+function contextValue(context: { tokens: number | null; contextWindow: number; percent: number | null } | undefined): string {
+  if (!context || context.tokens === null) return "暂不可用";
+  const percent = context.percent === null ? "" : `（${context.percent.toFixed(1)}%）`;
+  return `${context.tokens.toLocaleString("en-US")} / ${context.contextWindow.toLocaleString("en-US")} tokens ${percent}`;
+}
+
 export class CommandService {
   private commands = new Map<string, CommandDef>();
 
@@ -68,16 +74,25 @@ export class CommandService {
       description: "查看当前会话与空间信息",
       usage: "/session",
       run: async (ctx) => {
-        const model = await ctx.chat.getCurrentModel(ctx.user.userId);
+        const session = await ctx.chat.getSessionStatus(ctx.user.userId);
         return {
           title: "会话信息",
           text: [
             `用户：${ctx.user.displayName}（${ctx.user.userId}）`,
-            `模型：${modelValue(model)}`,
+            `模型：${modelValue(session.model)}`,
+            `上下文：${contextValue(session.context)}`,
             `家目录：${ctx.userSpace.home(ctx.user.userId)}`,
             `工作区：${ctx.userSpace.workspace(ctx.user.userId)}`,
           ].join("\n"),
-          status: { state: "info", label: "会话正常", detail: `模型 ${modelValue(model)}` },
+          status: {
+            state: "info",
+            label: "会话正常",
+            fields: [
+              { label: "模型", value: modelValue(session.model) },
+              { label: "上下文", value: contextValue(session.context) },
+              { label: "会话", value: "已持久化" },
+            ],
+          },
         };
       },
     });
@@ -102,11 +117,23 @@ export class CommandService {
       description: "查看助手运行状态",
       usage: "/status",
       run: async (ctx) => {
-        const model = await ctx.chat.getCurrentModel(ctx.user.userId);
+        const session = await ctx.chat.getSessionStatus(ctx.user.userId);
         return {
           title: "运行状态",
-          text: `助手运行正常。\n当前模型：${modelValue(model)}`,
-          status: { state: "success", label: "运行正常", detail: `模型 ${modelValue(model)}` },
+          text: [
+            "助手运行正常。",
+            `当前模型：${modelValue(session.model)}`,
+            `上下文：${contextValue(session.context)}`,
+          ].join("\n"),
+          status: {
+            state: "success",
+            label: "运行正常",
+            fields: [
+              { label: "模型", value: modelValue(session.model) },
+              { label: "上下文", value: contextValue(session.context) },
+              { label: "会话", value: "已持久化" },
+            ],
+          },
         };
       },
     });

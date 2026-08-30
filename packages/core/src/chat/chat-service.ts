@@ -20,9 +20,16 @@ const IDLE_MS = 30 * 60 * 1000;
 
 type AnyModel = Model<Api>;
 
+export interface ContextUsageInfo {
+  tokens: number | null;
+  contextWindow: number;
+  percent: number | null;
+}
+
 interface SessionLike {
   prompt(text: string): Promise<void>;
   setModel(model: AnyModel): Promise<void>;
+  getContextUsage(): ContextUsageInfo | undefined;
   dispose(): void;
   messages: unknown[];
   model?: AnyModel;
@@ -45,6 +52,12 @@ export interface ModelInfo {
 export interface ChatReply {
   text: string;
   model: { provider: string; id: string };
+  context: ContextUsageInfo | undefined;
+}
+
+export interface SessionStatusInfo {
+  model: ModelInfo;
+  context: ContextUsageInfo | undefined;
 }
 
 /** 从消息列表提取最后一条 assistant 消息的文本 */
@@ -175,6 +188,7 @@ export class ChatService {
           provider: model?.provider ?? "unknown",
           id: model?.id ?? "unknown",
         },
+        context: entry.session.getContextUsage(),
       };
     });
   }
@@ -220,6 +234,18 @@ export class ChatService {
       const model = entry.session.model;
       if (!model) throw new Error("当前会话没有可用模型");
       return { provider: model.provider, id: model.id, name: model.name, current: true };
+    });
+  }
+
+  async getSessionStatus(userId: string): Promise<SessionStatusInfo> {
+    return this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const model = entry.session.model;
+      if (!model) throw new Error("当前会话没有可用模型");
+      return {
+        model: { provider: model.provider, id: model.id, name: model.name, current: true },
+        context: entry.session.getContextUsage(),
+      };
     });
   }
 
