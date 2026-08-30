@@ -22,7 +22,7 @@ program
     try {
       const user = await service.getLocalUser();
       const reply = await service.handleUserMessage(user, message.join(" "));
-      console.log(reply);
+      console.log(reply.text);
     } finally {
       await service.shutdown();
     }

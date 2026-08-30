@@ -8,6 +8,6 @@
   },
   "dependencies": {
     "@di/core": "workspace:*",
-    "@larksuiteoapi/node-sdk": "^1.53.0"
+    "@larksuiteoapi/node-sdk": "1.73.0"
   }
 }

@@ -203,15 +203,18 @@ pi-service/
 ## 五、演进路线
 
 ```
-阶段 0（MVP）：纯文本对话跑通链路
+阶段 0（已完成）：文本对话与基础交互
   飞书 WS 事件 → 身份映射 → 家目录初始化 → createAgentSession
-  → session.prompt() → 整段回复（暂不流式）
-  + CLI 一次性任务 + 基础管理命令（终端）
+  → session.prompt() → replyTo 原消息状态卡片（整段回复，暂不流式）
+  + 同用户消息队列与事件去重
+  + 基础命令（/help /new /session /status）
+  + 模型查看/切换（/model，飞书下拉卡片 + 文本降级）
+  + CLI 对话与基础管理命令
 
 阶段 1：体验增强
-  流式回复（飞书消息 patch，节流）
+  流式回复（飞书状态卡片 patch，节流）
   文件收发（下载分析 / 生成回传）
-  命令系统上线（/model /new /compact /resume 等直接迁移类）
+  补充命令（/compact /resume /abort 等直接迁移类）
 
 阶段 2：管理与安全完善
   管理对话命令 + 用户配置（自有 API Key、自定义 provider）

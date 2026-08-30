@@ -8,7 +8,7 @@ pi 本身是一个终端编码工具，不内置飞书支持。但通过 **SDK �
 
 当前采用飞书官方 SDK 的 **WebSocket 长连接**接入事件：无需公网回调地址和域名，内网/本地均可部署，事件实时推送。
 
-**实施阶段**：MVP 先以纯文本对话跑通链路（事件 → 身份映射 → 会话 → 整段回复）；流式回复、文件收发、命令交互在后续阶段启用（见下文各节，均为目标态设计）。
+**当前实现**：单聊文本事件 → 身份映射 → 用户会话 → `replyTo` 原消息 Card 2.0 状态卡片；支持处理中/完成/失败状态更新、同用户消息队列、事件去重、基础命令和 `/model` 下拉选择。流式增量与文件收发仍属于后续阶段。
 
 ```
 ┌─────────────┐     ┌──────────────┐     ┌─────────────┐     ┌─────────────┐
@@ -336,8 +336,8 @@ async function createUserSession(userId: string, cwd: string) {
 
 | 步骤 | API |
 |------|-----|
-| 1. 发送初始消息 | `im.message.create` |
-| 2. 更新消息内容 | `im.message.patch` |
+| 1. 回复原消息并发送初始状态卡片 | `im.message.reply`（SDK `send(..., { replyTo })`） |
+| 2. 更新消息卡片内容 | `im.message.patch`（SDK `updateCard()`） |
 | 3. 完成流式 | 无需额外操作 |
 
 配合 `session.subscribe()` 的 `message_update` / `text_delta` 事件，可实现打字机效果（注意 patch 有频率限制，建议按批次节流更新）。
@@ -357,10 +357,10 @@ async function createUserSession(userId: string, cwd: string) {
 
 | 结构化结果 | 飞书实现 |
 |-----------|----------|
-| `text` | 文本消息 |
-| `picker`（选择） | 交互卡片 + 按钮（如 `/model` 列表点选），按钮回调走 card.action.trigger |
-| `file` | 文件消息 |
-| `confirm` | 卡片确认按钮 |
+| `text` | Card 2.0 主内容区（不支持卡片的渠道降级为文本） |
+| `picker`（选择） | `select_static` 下拉选择（当前用于 `/model`），回调走 `card.action.trigger` |
+| `file` | 文件消息（待实现） |
+| `confirm` | 卡片确认按钮（待实现） |
 
 不支持卡片的渠道可降级为「编号列表 + 回复序号」。命令迁移映射详见[总体设计](./00-overview.md)。
 

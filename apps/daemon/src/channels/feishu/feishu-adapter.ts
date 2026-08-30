@@ -1,123 +1,175 @@
 /**
- * 飞书渠道适配器：WebSocket 长连接接入（docs/03-platform.md）。
+ * 飞书渠道适配器。
  *
- * 自闭环职责：事件接收、消息解析（MVP 仅 p2p 文本）、回复发送。
- * 只与核心层 PiService 交互，不感知会话/配置等内部组件。
+ * 使用官方 SDK LarkChannel：
+ * - WebSocket 长连接与事件归一化
+ * - replyTo 原消息回复
+ * - Card 2.0 发送与原地更新
+ * - card.action.trigger 模型选择回调
+ * - 渠道级消息去重
  */
 import * as lark from "@larksuiteoapi/node-sdk";
+import type { CardActionEvent, NormalizedMessage } from "@larksuiteoapi/node-sdk";
 import type { IncomingMessage, OutgoingMessage, PlatformAdapter } from "@di/core";
+import { buildFeishuCard, buildProcessingCard } from "./card-renderer.js";
 
 export interface FeishuAdapterOptions {
   appId: string;
   appSecret: string;
 }
 
-/** im.message.receive_v1 事件中我们关心的部分 */
-interface FeishuMessageEvent {
-  message?: {
-    chat_type?: string;
-    message_type?: string;
-    message_id?: string;
-    content?: string;
-  };
-  sender?: { sender_id?: { open_id?: string } };
-}
+type MessageHandler = (message: IncomingMessage) => Promise<OutgoingMessage>;
 
 export class FeishuAdapter implements PlatformAdapter {
   readonly platform = "feishu";
-  private wsClient: lark.WSClient | null = null;
-  private apiClient: lark.Client;
-  /** 飞书可能重投未及时确认的事件；按 message_id 去重 10 分钟 */
-  private readonly seenMessages = new Map<string, number>();
+  private readonly channel: ReturnType<typeof lark.createLarkChannel>;
 
   constructor(private readonly options: FeishuAdapterOptions) {
-    this.apiClient = new lark.Client({
+    this.channel = lark.createLarkChannel({
       appId: options.appId,
       appSecret: options.appSecret,
+      transport: "websocket",
       domain: lark.Domain.Feishu,
-    });
-  }
-
-  async initialize(
-    handler: (message: IncomingMessage) => Promise<OutgoingMessage>,
-  ): Promise<void> {
-    const dispatcher = new lark.EventDispatcher({}).register({
-      "im.message.receive_v1": (data: FeishuMessageEvent) => {
-        // 事件回调必须立即返回，让 SDK 及时确认；模型处理在后台继续
-        void this.onMessage(data, handler).catch((error) => {
-          console.error("[feishu] 处理消息失败:", error);
-        });
+      source: "di-assistant",
+      safety: {
+        dedup: { ttl: 10 * 60 * 1000, maxEntries: 10_000 },
+        // 核心层已经按用户串行；关闭渠道锁，避免快速连续消息被静默丢弃
+        chatQueue: { enabled: false },
       },
-    });
-
-    this.wsClient = new lark.WSClient({
-      appId: this.options.appId,
-      appSecret: this.options.appSecret,
+      policy: {
+        dmMode: "open",
+        requireMention: false,
+      },
+      outbound: {
+        retry: { maxAttempts: 3, baseDelayMs: 500 },
+      },
       loggerLevel: lark.LoggerLevel.info,
     });
-    await this.wsClient.start({ eventDispatcher: dispatcher });
-    console.log("[feishu] WebSocket 长连接已建立，开始监听消息");
   }
 
-  private async onMessage(
-    data: FeishuMessageEvent,
-    handler: (message: IncomingMessage) => Promise<OutgoingMessage>,
-  ): Promise<void> {
-    const msg = data.message;
-    const openId = data.sender?.sender_id?.open_id;
-    if (!msg || !openId) return;
+  async initialize(handler: MessageHandler): Promise<void> {
+    this.channel.on("message", (message) => {
+      // 立即归还事件控制权；耗时的模型调用在核心用户队列中运行
+      void this.onMessage(message, handler).catch((error) => {
+        console.error("[feishu] 处理消息失败:", error);
+      });
+    });
 
-    if (msg.message_id && !this.markMessageSeen(msg.message_id)) {
-      console.log(`[feishu] 忽略重复消息: ${msg.message_id}`);
-      return;
-    }
+    this.channel.on("cardAction", (event) => {
+      // 回调需在 3 秒内确认，因此异步处理并原地更新卡片
+      void this.onCardAction(event, handler).catch((error) => {
+        console.error("[feishu] 处理卡片操作失败:", error);
+      });
+    });
 
-    // MVP：仅处理单聊文本消息
-    if (msg.chat_type !== "p2p" || msg.message_type !== "text") return;
+    this.channel.on("reconnecting", () => {
+      console.warn("[feishu] WebSocket 连接中断，正在重连…");
+    });
+    this.channel.on("reconnected", () => {
+      console.log("[feishu] WebSocket 已重新连接");
+    });
+    this.channel.on("error", (error) => {
+      console.error(`[feishu] 渠道错误 (${error.code}):`, error.message);
+    });
 
-    let text: string;
+    await this.channel.connect();
+    console.log("[feishu] WebSocket 长连接已建立，开始监听消息与卡片回调");
+  }
+
+  private async onMessage(message: NormalizedMessage, handler: MessageHandler): Promise<void> {
+    // 当前阶段仅处理单聊文本；群聊与文件在后续阶段开放
+    if (message.chatType !== "p2p" || message.rawContentType !== "text") return;
+    const text = message.content.trim();
+    if (!text) return;
+
+    const startedAt = Date.now();
+    let cardMessageId: string | undefined;
+
+    // 先回复一张“处理中”卡片，让用户立即看到问题与处理状态的对应关系
     try {
-      text = (JSON.parse(msg.content ?? "{}") as { text?: string }).text ?? "";
-    } catch {
-      return;
+      const sent = await this.channel.send(
+        message.chatId,
+        { card: buildProcessingCard() },
+        { replyTo: message.messageId },
+      );
+      cardMessageId = sent.messageId;
+    } catch (error) {
+      console.error("[feishu] 发送处理中卡片失败，将在完成后直接回复:", error);
     }
-    text = text.trim();
-    if (!text) return;
-    // 飞书 @机器人 消息带 @_user_1 占位符
-    text = text.replace(/@_user_\d+\s*/g, "").trim();
-    if (!text) return;
 
-    const reply = await handler({
-      platform: this.platform,
-      platformUserId: openId,
-      text,
-    });
+    let result: OutgoingMessage;
+    try {
+      result = await handler({
+        platform: this.platform,
+        platformUserId: message.senderId,
+        displayName: message.senderName,
+        text,
+      });
+    } catch (error) {
+      result = {
+        title: "处理失败",
+        text: error instanceof Error ? error.message : String(error),
+        status: { state: "error", label: "处理失败" },
+      };
+    }
 
-    await this.apiClient.im.message.create({
-      params: { receive_id_type: "open_id" },
-      data: {
-        receive_id: openId,
-        msg_type: "text",
-        content: JSON.stringify({ text: reply.text }),
-      },
-    });
+    const finalCard = buildFeishuCard(result, Date.now() - startedAt);
+    if (cardMessageId) {
+      try {
+        await this.channel.updateCard(cardMessageId, finalCard);
+        return;
+      } catch (error) {
+        console.error(`[feishu] 更新卡片失败 message=${cardMessageId}，降级为新回复:`, error);
+      }
+    }
+
+    // 处理中卡片发送或更新失败时，仍通过 replyTo 保证答案关联原问题
+    await this.channel.send(message.chatId, { card: finalCard }, { replyTo: message.messageId });
   }
 
-  /** 首次出现返回 true，10 分钟内重复出现返回 false */
-  private markMessageSeen(messageId: string): boolean {
-    const now = Date.now();
-    const ttl = 10 * 60 * 1000;
-    for (const [id, seenAt] of this.seenMessages) {
-      if (now - seenAt > ttl) this.seenMessages.delete(id);
+  private async onCardAction(event: CardActionEvent, handler: MessageHandler): Promise<void> {
+    const value =
+      event.action.value && typeof event.action.value === "object"
+        ? (event.action.value as Record<string, unknown>)
+        : {};
+    const action = typeof value.action === "string" ? value.action : event.action.name;
+
+    if (action !== "model.select" || !event.action.option) return;
+
+    const selectedModel = event.action.option;
+    const startedAt = Date.now();
+    await this.channel.updateCard(
+      event.messageId,
+      buildFeishuCard({
+        title: "正在切换模型",
+        text: `正在切换到：\n${selectedModel}`,
+        status: { state: "processing", label: "切换中" },
+      }),
+    );
+
+    let result: OutgoingMessage;
+    try {
+      result = await handler({
+        platform: this.platform,
+        platformUserId: event.operator.openId,
+        displayName: event.operator.name,
+        text: `/model ${selectedModel}`,
+      });
+    } catch (error) {
+      result = {
+        title: "模型切换失败",
+        text: error instanceof Error ? error.message : String(error),
+        status: { state: "error", label: "切换失败" },
+      };
     }
-    if (this.seenMessages.has(messageId)) return false;
-    this.seenMessages.set(messageId, now);
-    return true;
+
+    await this.channel.updateCard(
+      event.messageId,
+      buildFeishuCard(result, Date.now() - startedAt),
+    );
   }
 
   async shutdown(): Promise<void> {
-    this.wsClient?.close?.();
-    this.wsClient = null;
-    this.seenMessages.clear();
+    await this.channel.disconnect();
   }
 }

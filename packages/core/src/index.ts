@@ -1,9 +1,23 @@
-export type { PlatformAdapter, IncomingMessage, OutgoingMessage } from "./adapter/types.js";
+export type {
+  PlatformAdapter,
+  IncomingMessage,
+  OutgoingMessage,
+  MessageStatus,
+  MessageStatusState,
+  MessageInteraction,
+  PickerInteraction,
+  PickerOption,
+} from "./adapter/types.js";
 export { IdentityService, type UserRecord, type IdentityRecord } from "./identity/identity-service.js";
 export { UserSpace } from "./userspace/user-space.js";
 export { ConfigService } from "./config/config-service.js";
 export { ChainedCredentialStore } from "./config/credential-store.js";
-export { ChatService, extractAssistantText } from "./chat/chat-service.js";
+export {
+  ChatService,
+  extractAssistantText,
+  type ChatReply,
+  type ModelInfo,
+} from "./chat/chat-service.js";
 export { CommandService, type CommandContext, type CommandResult } from "./command/command-service.js";
 export { AdminService } from "./admin/admin-service.js";
 export { PiService, type PiServiceOptions } from "./service.js";

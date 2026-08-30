@@ -20,9 +20,12 @@ async function main(): Promise<void> {
       name: "feishu",
       start: () =>
         feishu.initialize((message) =>
-          service
-            .handleChannelMessage(message.platform, message.platformUserId, message.text, message.displayName)
-            .then((text) => ({ text })),
+          service.handleChannelMessage(
+            message.platform,
+            message.platformUserId,
+            message.text,
+            message.displayName,
+          ),
         ),
     });
   } else {

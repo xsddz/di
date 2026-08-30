@@ -49,14 +49,56 @@ pnpm dev:daemon
 FEISHU_APP_ID="你的App ID" FEISHU_APP_SECRET="你的App Secret" pnpm dev:daemon
 ```
 
+## 飞书渠道配置
+
+飞书开发者后台需要完成：
+
+1. 开启机器人能力；
+2. 订阅事件 `im.message.receive_v1`，使用 WebSocket 长连接；
+3. 开通消息权限（发送、回复、更新消息卡片）；
+4. 在「应用 → 事件与回调 → 回调配置」中启用 `card.action.trigger`。
+
+第 4 项用于处理 `/model` 卡片下拉选择。未启用时普通对话、回复卡片仍可使用，但模型选择操作不会触发服务端回调。
+
+飞书回复默认使用 Card 2.0：
+
+- 通过 `replyTo` 回复原问题；
+- 先显示“处理中”状态；
+- 完成后原地更新为模型回复；
+- 固定状态区展示处理结果、当前模型和耗时；
+- `/model` 使用飞书原生下拉选择器。
+
+## 命令
+
+```text
+/help                              查看命令帮助
+/new                               开始新会话
+/session                           查看会话、模型和用户空间
+/status                            查看运行状态
+/model                             查看模型并打开选择器
+/model <序号>                      按列表序号切换模型
+/model <provider>/<modelId>        按完整标识切换模型
+/models                            /model 的别名
+/admin ...                         管理命令（仅管理员）
+```
+
 ## 配置
 
 - 全局模型池：`{DATA_DIR}/config/models.json`（管理员维护）
 - 全局 API Key：`{DATA_DIR}/config/auth.json`（格式 `{"<providerId>": {"type": "api_key", "key": "sk-..."}}`）
 - 用户目录：`{DATA_DIR}/homes/{userId}/`（`.pi/agent/` + `workspace/`）
 
-用户私钥放 `{DATA_DIR}/homes/{userId}/.pi/agent/auth.json`，优先于全局。
+全局 `models.json` 可指定初始默认模型：
+
+```json
+{
+  "defaultModel": "my-provider/model-id",
+  "providers": {}
+}
+```
+
+用户私钥放 `{DATA_DIR}/homes/{userId}/.pi/agent/auth.json`，优先于全局。用户通过 `/model` 切换后，会持久化到自己的 `settings.json`。
 
 ## 状态
 
-MVP（阶段 0）：飞书单聊纯文本对话已跑通链路。流式回复、文件收发、命令交互卡片见 [docs/00-overview.md](./docs/00-overview.md) 演进路线。
+当前已完成飞书单聊文本、原消息回复、状态卡片、消息队列、重复事件过滤、基础命令和模型切换。流式回复、文件收发、群聊和更完整的管理能力见 [docs/00-overview.md](./docs/00-overview.md) 演进路线。

@@ -1,11 +1,7 @@
 /**
  * PlatformAdapter：渠道接入的标准接口。
  *
- * 每个渠道（飞书/CLI/未来的 Slack、桌面端）实现此接口，自闭环完成
- * 事件接收、消息解析与回复发送；核心层通过该接口与渠道解耦。
- *
- * MVP 阶段仅需文本消息能力；流式回复、文件收发、交互卡片等
- * 以可选能力的形式在后续阶段扩展（见 docs/00-overview.md）。
+ * 核心层返回结构化消息；渠道负责将其渲染为文本、卡片或其他原生交互。
  */
 
 /** 渠道上报给核心层的一条入站消息 */
@@ -20,20 +16,49 @@ export interface IncomingMessage {
   text: string;
 }
 
-/** 核心层回给渠道的一条出站消息 */
+export type MessageStatusState = "processing" | "success" | "error" | "info";
+
+/** 渠道可展示在固定状态区中的信息 */
+export interface MessageStatus {
+  state: MessageStatusState;
+  label: string;
+  /** 次要状态信息，如模型、耗时、会话信息 */
+  detail?: string;
+}
+
+export interface PickerOption {
+  label: string;
+  value: string;
+}
+
+/** 核心声明交互意图，具体控件由渠道自行渲染 */
+export interface PickerInteraction {
+  type: "picker";
+  /** 回调动作标识 */
+  action: string;
+  placeholder: string;
+  options: PickerOption[];
+  selectedValue?: string;
+}
+
+export type MessageInteraction = PickerInteraction;
+
+/** 核心层回给渠道的一条结构化出站消息 */
 export interface OutgoingMessage {
-  /** 回复文本 */
+  /** 卡片/消息标题；渠道不支持时可忽略 */
+  title?: string;
+  /** 主要回复文本 */
   text: string;
+  /** 固定状态区 */
+  status?: MessageStatus;
+  /** 可选的渠道原生交互 */
+  interaction?: MessageInteraction;
 }
 
 export interface PlatformAdapter {
-  /** 平台标识 */
   readonly platform: string;
 
-  /**
-   * 初始化渠道并开始监听消息。
-   * @param handler 收到用户消息时回调；返回值即需要回复给用户的文本
-   */
+  /** 初始化渠道并开始监听消息 */
   initialize(handler: (message: IncomingMessage) => Promise<OutgoingMessage>): Promise<void>;
 
   /** 停止监听并释放资源 */
