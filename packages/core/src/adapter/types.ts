@@ -20,6 +20,23 @@ export interface IncomingTextMessage extends IncomingBase {
   text: string;
 }
 
+export interface IncomingAttachment {
+  type: "image" | "file";
+  /** 清理前的展示文件名；core 落盘时会再次规范化 */
+  name: string;
+  mimeType: string;
+  size: number;
+  /** base64 编码的完整内容，当前 v1 适用于有大小上限的聊天附件 */
+  data: string;
+}
+
+/** 渠道媒体消息；可包含平台解析出的附带文字 */
+export interface IncomingAttachmentMessage extends IncomingBase {
+  type: "attachment";
+  text?: string;
+  attachments: IncomingAttachment[];
+}
+
 /** 用户在渠道原生控件中产生的交互 */
 export interface IncomingInteraction extends IncomingBase {
   type: "interaction";
@@ -29,7 +46,10 @@ export interface IncomingInteraction extends IncomingBase {
   value: string;
 }
 
-export type IncomingMessage = IncomingTextMessage | IncomingInteraction;
+export type IncomingMessage =
+  | IncomingTextMessage
+  | IncomingAttachmentMessage
+  | IncomingInteraction;
 
 export type MessageStatusState = "processing" | "success" | "error" | "info";
 
@@ -87,10 +107,10 @@ export interface PlatformCapabilities {
   interactions: Array<MessageInteraction["type"]>;
   /** 是否支持流式增量输出 */
   streaming: boolean;
-  /** 是否支持接收或发送文件 */
-  files: boolean;
-  /** 是否支持接收或发送图片 */
-  images: boolean;
+  /** 文件接收与发送能力分别声明 */
+  files: { receive: boolean; send: boolean };
+  /** 图片接收与发送能力分别声明 */
+  images: { receive: boolean; send: boolean };
 }
 
 /** 模型运行中的渠道无关增量快照；text 是截至当前的完整正文，不是单个 token */

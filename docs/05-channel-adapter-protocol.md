@@ -82,7 +82,38 @@ interface IncomingTextMessage {
 - 使用稳定平台用户 ID；
 - 空消息在渠道层过滤或交给核心返回空消息提示。
 
-### 3.2 入站交互
+### 3.2 入站附件
+
+```ts
+interface IncomingAttachmentMessage {
+  type: "attachment";
+  platform: string;
+  platformUserId: string;
+  displayName?: string;
+  text?: string;
+  attachments: IncomingAttachment[];
+}
+
+interface IncomingAttachment {
+  type: "image" | "file";
+  name: string;
+  mimeType: string;
+  size: number;
+  data: string; // base64
+}
+```
+
+v1 规则：
+
+- 渠道使用平台 file_key/image_key 下载内容，不把平台 key 传入 core；
+- core 不接受渠道提供的任意服务器路径；
+- core 重新校验数量、大小、base64 长度、图片 MIME 和文件签名；
+- core 规范化文件名并写入当前内部用户的 `workspace/inbox/`；
+- 图片同时作为 pi 原生 image 输入；普通文件由模型按工作区安全路径使用工具读取；
+- 当前限制为最多 5 个、单个 20 MiB、总计 30 MiB；
+- 更大文件或流式文件传输需要未来协议版本，不应扩大 base64 v1 上限。
+
+### 3.3 入站交互
 
 ```ts
 interface IncomingInteraction {
@@ -112,7 +143,7 @@ interface IncomingInteraction {
 4. 文本渠道提供等价命令或编号降级；
 5. 更新本文动作表。
 
-### 3.3 出站消息
+### 3.4 出站消息
 
 ```ts
 interface OutgoingMessage {
@@ -134,7 +165,7 @@ interface OutgoingMessage {
 | `status` | 只用于模型运行、占位、模型异常等；纯命令通常不提供 |
 | `interaction` | 渠道无关交互意图；渠道有能力则原生渲染，否则降级 |
 
-### 3.4 Picker
+### 3.5 Picker
 
 ```ts
 interface PickerInteraction {
@@ -219,8 +250,8 @@ interface PlatformCapabilities {
   richMessage: boolean;
   interactions: Array<"picker">;
   streaming: boolean;
-  files: boolean;
-  images: boolean;
+  files: { receive: boolean; send: boolean };
+  images: { receive: boolean; send: boolean };
 }
 ```
 
@@ -233,8 +264,8 @@ interface PlatformCapabilities {
   richMessage: true,
   interactions: ["picker"],
   streaming: true,
-  files: false,
-  images: false,
+  files: { receive: true, send: false },
+  images: { receive: true, send: false },
 }
 ```
 
@@ -299,7 +330,8 @@ interface PlatformCapabilities {
 | 能力 | 位置 |
 |------|------|
 | SDK、WS、重连、去重 | `feishu-adapter.ts` |
-| p2p 文本过滤与身份提取 | `feishu-adapter.ts` |
+| p2p 文本、图片、文件过滤与身份提取 | `feishu-adapter.ts` |
+| file_key/image_key 下载、格式识别和渠道大小限制 | `feishu-adapter.ts` |
 | replyTo、占位卡片、最终更新、失败降级 | `feishu-adapter.ts` |
 | Card 2.0、分割线、灰色备注、picker 渲染 | `card-renderer.ts` |
 | 正文增量卡片更新、1 秒节流、快照合并和串行化 | `feishu-adapter.ts` |
@@ -312,7 +344,14 @@ core 只看见：
 { type: "text", platform: "feishu", platformUserId, text }
 ```
 
-或：
+附件消息：
+
+```ts
+{ type: "attachment", platform: "feishu", platformUserId,
+  text?, attachments: [{ type, name, mimeType, size, data }] }
+```
+
+或交互：
 
 ```ts
 { type: "interaction", platform: "feishu", platformUserId,
@@ -360,6 +399,7 @@ apps/daemon/src/channels/slack/
 ### 入站
 
 - [ ] 文本事件转换为 `IncomingTextMessage`
+- [ ] 媒体下载后转换为 `IncomingAttachmentMessage`，不向 core 暴露平台资源 key
 - [ ] 交互回调转换为 `IncomingInteraction`
 - [ ] platformUserId 稳定且符合平台身份语义
 - [ ] 事件及时确认并有去重策略
@@ -388,5 +428,5 @@ apps/daemon/src/channels/slack/
 - 新增可选字段属于兼容演进；
 - 修改已有字段语义或删除字段必须升级大版本；
 - 新增 interaction 类型时，旧渠道必须能使用 `fallbackText`；
-- 新增 files/images/streaming 前，先扩展能力声明和类型，再实现具体渠道；
+- 新增或扩展 files/images/streaming 前，先扩展能力声明和类型，再实现具体渠道；
 - `packages/core/src/adapter/types.ts` 是代码真源，本文是设计与接入规范，两者必须同步更新。

@@ -19,7 +19,7 @@ import type {
   CreateAgentSessionRuntimeFactory,
   SessionInfo,
 } from "@earendil-works/pi-coding-agent";
-import type { Api, Model } from "@earendil-works/pi-ai";
+import type { Api, ImageContent, Model } from "@earendil-works/pi-ai";
 import type { ConfigService } from "../config/config-service.js";
 import type { UserSpace } from "../userspace/user-space.js";
 
@@ -35,7 +35,7 @@ export interface ContextUsageInfo {
 }
 
 interface SessionLike {
-  prompt(text: string): Promise<void>;
+  prompt(text: string, options?: { images?: ImageContent[] }): Promise<void>;
   subscribe(listener: (event: AgentSessionEvent) => void): () => void;
   setModel(model: AnyModel): Promise<void>;
   getContextUsage(): ContextUsageInfo | undefined;
@@ -273,6 +273,7 @@ export class ChatService {
     userId: string,
     text: string,
     onProgress?: (text: string) => Promise<void>,
+    images?: ImageContent[],
   ): Promise<ChatReply> {
     return this.enqueueForUser(userId, async () => {
       const entry = await this.getEntry(userId);
@@ -298,7 +299,7 @@ export class ChatService {
           })
         : undefined;
       try {
-        await session.prompt(text);
+        await session.prompt(text, images?.length ? { images } : undefined);
         const model = session.model;
         return {
           text: extractAssistantText(session.messages),

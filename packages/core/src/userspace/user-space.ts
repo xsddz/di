@@ -25,6 +25,10 @@ export class UserSpace {
     return resolve(this.home(userId), "workspace");
   }
 
+  inbox(userId: string): string {
+    return resolve(this.workspace(userId), "inbox");
+  }
+
   sessionsDir(userId: string): string {
     return resolve(this.agentDir(userId), "sessions");
   }
@@ -59,6 +63,7 @@ export class UserSpace {
     await mkdir(agentDir, { recursive: true });
     await Promise.all(AGENT_SUBDIRS.map((d) => mkdir(resolve(agentDir, d), { recursive: true })));
     await mkdir(this.workspace(userId), { recursive: true });
+    await mkdir(this.inbox(userId), { recursive: true });
   }
 
   /**

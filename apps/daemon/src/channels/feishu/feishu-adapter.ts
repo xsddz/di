@@ -11,6 +11,7 @@
 import * as lark from "@larksuiteoapi/node-sdk";
 import type { CardActionEvent, NormalizedMessage } from "@larksuiteoapi/node-sdk";
 import type {
+  IncomingAttachment,
   IncomingMessage,
   OutgoingMessage,
   OutgoingProgress,
@@ -26,6 +27,30 @@ export interface FeishuAdapterOptions {
 }
 
 const STREAM_UPDATE_INTERVAL_MS = 1_000;
+const MAX_ATTACHMENTS = 5;
+const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+const MAX_TOTAL_ATTACHMENT_BYTES = 30 * 1024 * 1024;
+
+function imageMimeType(data: Buffer): string | undefined {
+  if (data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
+  if (data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return "image/jpeg";
+  if (data.subarray(0, 4).toString("ascii") === "RIFF" && data.subarray(8, 12).toString("ascii") === "WEBP") return "image/webp";
+  return undefined;
+}
+
+function mimeFromFileName(name: string): string {
+  const extension = name.toLowerCase().split(".").pop();
+  const types: Record<string, string> = {
+    txt: "text/plain", md: "text/markdown", json: "application/json", csv: "text/csv",
+    pdf: "application/pdf", html: "text/html", xml: "application/xml", yaml: "application/yaml",
+    yml: "application/yaml", js: "text/javascript", ts: "text/typescript", py: "text/x-python",
+    docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    zip: "application/zip",
+  };
+  return (extension && types[extension]) || "application/octet-stream";
+}
 
 interface ProgressUpdater {
   push(progress: OutgoingProgress): Promise<void>;
@@ -40,8 +65,8 @@ export class FeishuAdapter implements PlatformAdapter {
     richMessage: true,
     interactions: ["picker"],
     streaming: true,
-    files: false,
-    images: false,
+    files: { receive: true, send: false },
+    images: { receive: true, send: false },
   };
   private readonly channel: ReturnType<typeof lark.createLarkChannel>;
 
@@ -98,15 +123,36 @@ export class FeishuAdapter implements PlatformAdapter {
   }
 
   private async onMessage(message: NormalizedMessage, handler: PlatformMessageHandler): Promise<void> {
-    // 当前阶段仅处理单聊文本；群聊与文件在后续阶段开放
-    if (message.chatType !== "p2p" || message.rawContentType !== "text") return;
-    const text = message.content.trim();
-    if (!text) return;
+    // 当前阶段处理单聊文本、图片和文件；群聊、音视频和贴纸后续开放。
+    if (message.chatType !== "p2p") return;
+    const unsupportedResources = message.resources.filter(
+      (resource) => resource.type !== "image" && resource.type !== "file",
+    );
+    if (unsupportedResources.length > 0) {
+      await this.channel.send(
+        message.chatId,
+        {
+          card: buildFeishuCard({
+            title: "暂不支持此类附件",
+            text: "目前支持图片和普通文件；音频、视频和贴纸将在后续版本开放。",
+          }),
+        },
+        { replyTo: message.messageId },
+      );
+      return;
+    }
+    const mediaResources = message.resources.filter(
+      (resource) => resource.type === "image" || resource.type === "file",
+    );
+    const isText = message.rawContentType === "text";
+    const text = isText ? message.content.trim() : "";
+    if (!text && mediaResources.length === 0) return;
 
     const startedAt = Date.now();
     let cardMessageId: string | undefined;
     // 普通对话和会调用模型的 /compact 需要等待反馈；其余本地命令直接回复。
-    const needsPending = !text.startsWith("/") || /^\/compact(?:\s|$)/i.test(text);
+    const needsPending =
+      mediaResources.length > 0 || !text.startsWith("/") || /^\/compact(?:\s|$)/i.test(text);
     if (needsPending) {
       try {
         const sent = await this.channel.send(
@@ -126,14 +172,24 @@ export class FeishuAdapter implements PlatformAdapter {
 
     let result: OutgoingMessage;
     try {
+      const incoming: IncomingMessage = mediaResources.length > 0
+        ? {
+            type: "attachment",
+            platform: this.platform,
+            platformUserId: message.senderId,
+            displayName: message.senderName,
+            text: text || undefined,
+            attachments: await this.downloadAttachments(mediaResources),
+          }
+        : {
+            type: "text",
+            platform: this.platform,
+            platformUserId: message.senderId,
+            displayName: message.senderName,
+            text,
+          };
       result = await handler(
-        {
-          type: "text",
-          platform: this.platform,
-          platformUserId: message.senderId,
-          displayName: message.senderName,
-          text,
-        },
+        incoming,
         progressUpdater ? { onProgress: (progress) => progressUpdater.push(progress) } : undefined,
       );
     } catch (error) {
@@ -191,6 +247,46 @@ export class FeishuAdapter implements PlatformAdapter {
       event.messageId,
       buildFeishuCard(result, Date.now() - startedAt),
     );
+  }
+
+  private async downloadAttachments(
+    resources: NormalizedMessage["resources"],
+  ): Promise<IncomingAttachment[]> {
+    if (resources.length > MAX_ATTACHMENTS) {
+      throw new Error(`一次最多处理 ${MAX_ATTACHMENTS} 个附件。`);
+    }
+
+    const attachments: IncomingAttachment[] = [];
+    let totalBytes = 0;
+    for (const [index, resource] of resources.entries()) {
+      if (resource.type !== "image" && resource.type !== "file") continue;
+      const data = await this.channel.downloadResource(resource.fileKey, resource.type);
+      if (data.length > MAX_ATTACHMENT_BYTES) {
+        throw new Error(`附件 ${resource.fileName ?? index + 1} 超过 20 MiB 限制。`);
+      }
+      totalBytes += data.length;
+      if (totalBytes > MAX_TOTAL_ATTACHMENT_BYTES) {
+        throw new Error("本条消息的附件总大小超过 30 MiB 限制。");
+      }
+
+      const mimeType = resource.type === "image"
+        ? imageMimeType(data)
+        : mimeFromFileName(resource.fileName ?? "file");
+      if (resource.type === "image" && !mimeType) {
+        throw new Error("图片格式不受支持，目前支持 PNG、JPEG 和 WebP。");
+      }
+      const extension = mimeType === "image/png" ? ".png"
+        : mimeType === "image/jpeg" ? ".jpg"
+          : mimeType === "image/webp" ? ".webp" : "";
+      attachments.push({
+        type: resource.type,
+        name: resource.fileName || `image-${index + 1}${extension}`,
+        mimeType: mimeType ?? "application/octet-stream",
+        size: data.length,
+        data: data.toString("base64"),
+      });
+    }
+    return attachments;
   }
 
   /**

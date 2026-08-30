@@ -8,7 +8,7 @@ pi 本身是一个终端编码工具，不内置飞书支持。但通过 **SDK �
 
 当前采用飞书官方 SDK 的 **WebSocket 长连接**接入事件：无需公网回调地址和域名，内网/本地均可部署，事件实时推送。
 
-**当前实现**：单聊文本事件 → `replyTo` 原消息轻量占位卡片 → 身份映射与用户会话 → 正常完成或异常后原地更新为极简 Card 2.0。模型对话的正文与一行小号灰色运行信息之间使用分割线；纯命令直接展示结果，不添加运行备注。支持同用户消息队列、事件去重、`/help` 完整命令列表和 `/model` 模型选择。流式增量与文件收发仍属于后续阶段。
+**当前实现**：单聊文本、图片或文件事件 → `replyTo` 原消息轻量占位卡片 → 身份映射与用户会话 → assistant 正文节流增量更新 → 正常完成或异常后写入最终 Card 2.0。入站图片和文件由飞书下载、通过标准附件协议交给 core，并写入当前用户 `workspace/inbox/`；图片同时作为 pi 原生视觉输入。出站文件发送仍属于后续阶段。
 
 ```
 ┌─────────────┐     ┌──────────────┐     ┌─────────────┐     ┌─────────────┐
@@ -60,17 +60,23 @@ interface PlatformAdapter {
   readonly capabilities: PlatformCapabilities;
 
   initialize(
-    handler: (message: IncomingMessage) => Promise<OutgoingMessage>,
+    handler: (
+      message: IncomingMessage,
+      context?: PlatformRequestContext,
+    ) => Promise<OutgoingMessage>,
   ): Promise<void>;
 
   shutdown(): Promise<void>;
 }
 ```
 
-标准入站消息分为两类：
+标准入站消息分为文本、附件和交互：
 
 ```typescript
-type IncomingMessage = IncomingTextMessage | IncomingInteraction;
+type IncomingMessage =
+  | IncomingTextMessage
+  | IncomingAttachmentMessage
+  | IncomingInteraction;
 
 interface IncomingTextMessage {
   type: "text";
@@ -78,6 +84,15 @@ interface IncomingTextMessage {
   platformUserId: string;
   displayName?: string;
   text: string;
+}
+
+interface IncomingAttachmentMessage {
+  type: "attachment";
+  platform: string;
+  platformUserId: string;
+  displayName?: string;
+  text?: string;
+  attachments: IncomingAttachment[];
 }
 
 interface IncomingInteraction {
@@ -90,7 +105,7 @@ interface IncomingInteraction {
 }
 ```
 
-渠道负责平台原始事件和富交互；核心只接收标准化文本或结构化 action。完整职责边界、能力声明、降级策略与接入检查清单见[渠道适配协议](./05-channel-adapter-protocol.md)。
+渠道负责平台原始事件、资源 key 下载和富交互；核心只接收标准化文本、base64 附件或结构化 action。完整职责边界、能力声明、降级策略与接入检查清单见[渠道适配协议](./05-channel-adapter-protocol.md)。
 
 ---
 
@@ -190,9 +205,9 @@ interface IncomingInteraction {
 **处理步骤**：
 
 1. **接收事件**：飞书推送文件消息事件到你的服务
-2. **下载文件**：FeishuAdapter 使用飞书 SDK 和 file_key 下载到用户工作区
-3. **标准化输入**：按未来扩展后的 PlatformAdapter 协议上报文件元数据和本地安全路径
-4. **调用 pi**：核心在用户空间内调用 session 处理文件
+2. **下载文件**：FeishuAdapter 使用飞书 SDK 和 file_key/image_key 下载到内存并执行渠道大小限制
+3. **标准化输入**：上报 `IncomingAttachmentMessage`，不把平台 key 或服务器路径暴露给 core
+4. **安全落盘与调用 pi**：core 二次校验后写入用户 `workspace/inbox/`；图片作为原生视觉输入，文件可由工作区工具读取
 5. **发送回复**：核心返回结构化 OutgoingMessage，FeishuAdapter 决定发送文本、卡片或文件
 
 ### 4.2 机器人发送文件给用户
@@ -344,7 +359,7 @@ async function createUserSession(userId: string, cwd: string) {
 |-----------|----------|
 | `text` | Card 2.0 主内容区（不支持卡片的渠道降级为文本） |
 | `picker`（选择） | `select_static` 下拉选择（当前用于 `/model` 和 `/resume`），回调走 `card.action.trigger` |
-| `file` | 文件消息（待实现） |
+| `file` | 入站文件消息已实现；出站工作区文件发送待实现 |
 | `confirm` | 卡片确认按钮（待实现） |
 
 不支持卡片的渠道可降级为「编号列表 + 回复序号」。命令迁移映射详见[总体设计](./00-overview.md)。

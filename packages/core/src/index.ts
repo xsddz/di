@@ -6,6 +6,8 @@ export type {
   OutgoingProgress,
   IncomingMessage,
   IncomingTextMessage,
+  IncomingAttachmentMessage,
+  IncomingAttachment,
   IncomingInteraction,
   OutgoingMessage,
   MessageStatus,

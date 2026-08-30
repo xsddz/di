@@ -5,6 +5,7 @@
  * 渠道（飞书 Adapter、CLI）只与本类交互，不触碰底层组件。
  */
 import type {
+  IncomingAttachment,
   IncomingMessage,
   OutgoingMessage,
   PlatformRequestContext,
@@ -15,11 +16,34 @@ import { CommandService } from "./command/command-service.js";
 import { ConfigService } from "./config/config-service.js";
 import { IdentityService, type UserRecord } from "./identity/identity-service.js";
 import { UserSpace } from "./userspace/user-space.js";
-import { resolve } from "node:path";
+import { writeFile } from "node:fs/promises";
+import { basename, extname, resolve } from "node:path";
+import { randomUUID } from "node:crypto";
 
 export interface PiServiceOptions {
   /** 数据根目录；默认 ./data（生产环境建议显式指定，如 /data） */
   dataDir?: string;
+}
+
+const MAX_ATTACHMENTS = 5;
+const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+const MAX_TOTAL_ATTACHMENT_BYTES = 30 * 1024 * 1024;
+const SUPPORTED_IMAGE_MIME_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+]);
+
+function detectImageMime(data: Buffer): string | undefined {
+  if (data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
+    return "image/png";
+  }
+  if (data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return "image/jpeg";
+  if (
+    data.subarray(0, 4).toString("ascii") === "RIFF" &&
+    data.subarray(8, 12).toString("ascii") === "WEBP"
+  ) return "image/webp";
+  return undefined;
 }
 
 function compactTokens(value: number): string {
@@ -74,7 +98,94 @@ export class PiService {
     if (message.type === "interaction") {
       return this.handleInteraction(user, message.action, message.value);
     }
+    if (message.type === "attachment") {
+      return this.handleAttachments(user, message.attachments, message.text, context);
+    }
     return this.handleUserMessage(user, message.text, context);
+  }
+
+  /** 附件只落入当前用户 workspace/inbox，并将图片作为模型原生图片输入 */
+  async handleAttachments(
+    user: UserRecord,
+    attachments: IncomingAttachment[],
+    text?: string,
+    context?: PlatformRequestContext,
+  ): Promise<OutgoingMessage> {
+    if (attachments.length === 0) return { title: "附件处理失败", text: "消息中没有可用附件。" };
+    if (attachments.length > MAX_ATTACHMENTS) {
+      return { title: "附件处理失败", text: `一次最多处理 ${MAX_ATTACHMENTS} 个附件。` };
+    }
+
+    const validated: Array<{ attachment: IncomingAttachment; data: Buffer }> = [];
+    let totalBytes = 0;
+    for (const attachment of attachments) {
+      if (attachment.size > MAX_ATTACHMENT_BYTES) {
+        return { title: "附件处理失败", text: `附件 ${attachment.name} 超过 20 MiB 限制。` };
+      }
+      if (attachment.type === "image" && !SUPPORTED_IMAGE_MIME_TYPES.has(attachment.mimeType)) {
+        return { title: "附件处理失败", text: `图片 ${attachment.name} 格式不受支持。` };
+      }
+      if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(attachment.data)) {
+        return { title: "附件处理失败", text: `附件 ${attachment.name} 的 base64 数据无效。` };
+      }
+      const data = Buffer.from(attachment.data, "base64");
+      if (data.length !== attachment.size) {
+        return { title: "附件处理失败", text: `附件 ${attachment.name} 内容不完整。` };
+      }
+      if (attachment.type === "image" && detectImageMime(data) !== attachment.mimeType) {
+        return { title: "附件处理失败", text: `图片 ${attachment.name} 的内容与格式声明不一致。` };
+      }
+      totalBytes += data.length;
+      if (totalBytes > MAX_TOTAL_ATTACHMENT_BYTES) {
+        return { title: "附件处理失败", text: "本条消息的附件总大小超过 30 MiB 限制。" };
+      }
+      validated.push({ attachment, data });
+    }
+
+    const saved: Array<{ attachment: IncomingAttachment; path: string }> = [];
+    for (const { attachment, data } of validated) {
+      const safeName = this.safeAttachmentName(attachment.name, attachment.type);
+      const path = resolve(
+        this.userSpace.inbox(user.userId),
+        `${Date.now()}-${randomUUID().slice(0, 8)}-${safeName}`,
+      );
+      if (!this.userSpace.isInsideHome(user.userId, path)) {
+        throw new Error("附件路径超出用户家目录。");
+      }
+      await writeFile(path, data, { flag: "wx" });
+      saved.push({ attachment, path });
+    }
+
+    const paths = saved.map((item) => `- ${item.attachment.name}: ${item.path}`).join("\n");
+    const prompt = [
+      text?.trim() || "请分析我发送的附件，并给出简洁结论。",
+      "",
+      "附件已保存到当前用户工作区：",
+      paths,
+      "请仅在需要时使用工具读取这些路径。",
+    ].join("\n");
+    const images = saved
+      .filter((item) => item.attachment.type === "image")
+      .map((item) => ({
+        type: "image" as const,
+        data: item.attachment.data,
+        mimeType: item.attachment.mimeType,
+      }));
+
+    return this.handleChat(user, prompt, context, images);
+  }
+
+  private safeAttachmentName(name: string, type: "image" | "file"): string {
+    const raw = basename(name || (type === "image" ? "image" : "file"));
+    const extension = extname(raw).slice(0, 16);
+    const stem = raw.slice(0, Math.max(0, raw.length - extension.length));
+    const safeStem = stem
+      .normalize("NFKC")
+      .replace(/[^\p{L}\p{N}._-]+/gu, "_")
+      .replace(/^\.+/, "")
+      .slice(0, 80) || (type === "image" ? "image" : "file");
+    const safeExtension = extension.replace(/[^A-Za-z0-9.]/g, "").slice(0, 16);
+    return `${safeStem}${safeExtension}`;
   }
 
   /** 结构化渠道交互入口；动作名属于核心协议，不属于任何具体渠道 */
@@ -135,11 +246,19 @@ export class PiService {
       }
     }
 
-    // 普通对话
+    return this.handleChat(user, trimmed, context);
+  }
+
+  private async handleChat(
+    user: UserRecord,
+    prompt: string,
+    context?: PlatformRequestContext,
+    images?: Array<{ type: "image"; data: string; mimeType: string }>,
+  ): Promise<OutgoingMessage> {
     try {
       const reply = await this.chat.chat(
         user.userId,
-        trimmed,
+        prompt,
         context?.onProgress
           ? (partialText) =>
               context.onProgress?.({
@@ -147,6 +266,7 @@ export class PiService {
                 status: { state: "processing", label: "生成中" },
               }) ?? Promise.resolve()
           : undefined,
+        images,
       );
       if (reply.aborted) {
         return {

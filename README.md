@@ -55,7 +55,7 @@ FEISHU_APP_ID="你的App ID" FEISHU_APP_SECRET="你的App Secret" pnpm dev:daemo
 
 1. 开启机器人能力；
 2. 订阅事件 `im.message.receive_v1`，使用 WebSocket 长连接；
-3. 开通消息权限（发送、回复、更新消息卡片）；
+3. 开通消息权限（发送、回复、更新消息卡片）以及 `im:resource`（下载消息图片和文件）；
 4. 在「应用 → 事件与回调 → 回调配置」中启用 `card.action.trigger`。
 
 第 4 项用于处理 `/model` 卡片下拉选择。未启用时普通对话、回复卡片仍可使用，但模型选择操作不会触发服务端回调。
@@ -105,4 +105,4 @@ FEISHU_APP_ID="你的App ID" FEISHU_APP_SECRET="你的App Secret" pnpm dev:daemo
 
 ## 状态
 
-当前已完成飞书单聊文本、原消息回复、节流式正文增量更新、状态卡片、消息队列、重复事件过滤、会话控制命令和模型切换。文件收发、群聊和更完整的管理能力见 [docs/00-overview.md](./docs/00-overview.md) 演进路线。
+当前已完成飞书单聊文本、图片和文件接收分析、原消息回复、节流式正文增量更新、状态卡片、消息队列、重复事件过滤、会话控制命令和模型切换。机器人主动发送工作区文件、群聊和更完整的管理能力见 [docs/00-overview.md](./docs/00-overview.md) 演进路线。
