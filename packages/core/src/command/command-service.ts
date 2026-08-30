@@ -53,7 +53,10 @@ export class CommandService {
       run: () =>
         Promise.resolve({
           title: "命令",
-          text: "请选择要执行的命令，也可以直接发送命令文本。",
+          text: [
+            "请选择下方功能。",
+            "也可在当前聊天发送 `/model`、`/session`、`/status`；发送 `/new` 会清空当前上下文。",
+          ].join("\n"),
           fallbackText: [
             "可用命令：",
             ...[...this.commands.values()].map((c) => `  ${c.usage.padEnd(30)} ${c.description}`),
@@ -218,7 +221,7 @@ export class CommandService {
       title: "模型选择",
       text: [
         `当前模型：${modelValue(current)}`,
-        "请选择下方模型；文本渠道可发送 `/model 序号` 进行切换。",
+        "请选择下方模型。也可在当前聊天发送 `/model 3` 按序号切换。",
       ].join("\n"),
       fallbackText: [
         `当前模型：${modelValue(current)}`,
