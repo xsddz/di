@@ -63,7 +63,7 @@ export class FeishuAdapter implements PlatformAdapter {
     reply: true,
     update: true,
     richMessage: true,
-    interactions: ["picker"],
+    interactions: ["picker", "confirmation"],
     streaming: true,
     files: { receive: true, send: true },
     images: { receive: true, send: true },
@@ -230,8 +230,8 @@ export class FeishuAdapter implements PlatformAdapter {
         ? (event.action.value as Record<string, unknown>)
         : {};
     const action = typeof value.action === "string" ? value.action : event.action.name;
-
-    if (!event.action.option) return;
+    const interactionValue = event.action.option ?? (typeof value.token === "string" ? value.token : undefined);
+    if (!interactionValue) return;
 
     if (
       action !== "model.select" &&
@@ -239,12 +239,13 @@ export class FeishuAdapter implements PlatformAdapter {
       action !== "session.fork" &&
       action !== "session.tree" &&
       action !== "session.tree.confirm" &&
-      action !== "file.select" &&
+      action !== "file.delivery.confirm" &&
+      action !== "file.delivery.cancel" &&
       action !== "thinking.select"
     ) return;
 
     const startedAt = Date.now();
-    if (action === "session.tree.confirm" && event.action.option.endsWith("|summarize")) {
+    if (action === "session.tree.confirm" && interactionValue.endsWith("|summarize")) {
       try {
         await this.channel.updateCard(
           event.messageId,
@@ -266,7 +267,7 @@ export class FeishuAdapter implements PlatformAdapter {
         platformUserId: event.operator.openId,
         displayName: event.operator.name,
         action,
-        value: event.action.option,
+        value: interactionValue,
       });
     } catch (error) {
       result = {

@@ -22,6 +22,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { Api, ImageContent, Model } from "@earendil-works/pi-ai";
 import type { ConfigService } from "../config/config-service.js";
+import type { FileDeliveryService, FileDeliveryProposal } from "../delivery/file-delivery-service.js";
 import type { UserSpace } from "../userspace/user-space.js";
 
 const IDLE_MS = 30 * 60 * 1000;
@@ -101,6 +102,7 @@ export interface ChatReply {
   aborted: boolean;
   model: { provider: string; id: string };
   context: ContextUsageInfo | undefined;
+  fileDelivery?: FileDeliveryProposal;
 }
 
 export interface SessionStatusInfo {
@@ -247,6 +249,7 @@ export class ChatService {
   constructor(
     private readonly userSpace: UserSpace,
     private readonly configService: ConfigService,
+    private readonly fileDelivery: FileDeliveryService,
   ) {}
 
   private session(entry: CacheEntry): SessionLike {
@@ -328,6 +331,7 @@ export class ChatService {
           // 自定义 provider 必须显式传入，避免回退为 unknown/unknown
           model,
           scopedModels,
+          customTools: [this.fileDelivery.createTool(userId)],
         })),
         services,
         diagnostics: services.diagnostics,
@@ -391,24 +395,33 @@ export class ChatService {
       const session = this.session(entry);
       this.activeOperations.set(userId, "chat");
       let progressTail = Promise.resolve();
-      const unsubscribe = onProgress
-        ? session.subscribe((event) => {
-            if (
-              event.type !== "message_update" ||
-              event.assistantMessageEvent.type !== "text_delta"
-            ) return;
-            const snapshot = event.assistantMessageEvent.partial.content
-              .filter((block) => block.type === "text")
-              .map((block) => block.text)
-              .join("")
-              .trim();
-            if (snapshot) {
-              progressTail = progressTail
-                .then(() => onProgress(snapshot))
-                .catch(() => undefined);
-            }
-          })
-        : undefined;
+      let fileDelivery: FileDeliveryProposal | undefined;
+      const unsubscribe = session.subscribe((event) => {
+        if (event.type === "tool_execution_end" && event.toolName === "deliver_file" && !event.isError) {
+          const details = event.result?.details as
+            | { type?: string; proposal?: FileDeliveryProposal }
+            | undefined;
+          if (details?.type === "file_delivery_proposal" && details.proposal) {
+            fileDelivery = details.proposal;
+          }
+          return;
+        }
+        if (
+          !onProgress ||
+          event.type !== "message_update" ||
+          event.assistantMessageEvent.type !== "text_delta"
+        ) return;
+        const snapshot = event.assistantMessageEvent.partial.content
+          .filter((block) => block.type === "text")
+          .map((block) => block.text)
+          .join("")
+          .trim();
+        if (snapshot) {
+          progressTail = progressTail
+            .then(() => onProgress(snapshot))
+            .catch(() => undefined);
+        }
+      });
       try {
         await session.prompt(text, images?.length ? { images } : undefined);
         const model = session.model;
@@ -417,6 +430,7 @@ export class ChatService {
           aborted: lastAssistant(session.messages)?.stopReason === "aborted",
           model: { provider: model?.provider ?? "unknown", id: model?.id ?? "unknown" },
           context: session.getContextUsage(),
+          fileDelivery,
         };
       } finally {
         unsubscribe?.();

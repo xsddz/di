@@ -207,13 +207,13 @@ pi-service/
   飞书 WS 事件 → 身份映射 → 家目录初始化 → createAgentSession
   → session.prompt() → replyTo 原消息极简卡片（正文 + 单行灰色运行信息，暂不流式）
   + 同用户消息队列与事件去重
-  + 基础命令（/help /new /session /status）
+  + 基础命令（/help /new /session）
   + 模型查看/切换（/model，飞书下拉卡片 + 文本降级）
   + CLI 对话与基础管理命令
 
 阶段 1：体验增强
   流式回复（飞书状态卡片 patch，节流）
-  文件收发（下载分析 / 生成回传）
+  文件收发（下载分析 / 用户确认后的自然语言发送）
   补充命令（/compact /resume /abort 等直接迁移类）
 
 阶段 2：管理与安全完善

@@ -14,6 +14,7 @@ import { AdminService } from "./admin/admin-service.js";
 import { ChatService } from "./chat/chat-service.js";
 import { CommandService } from "./command/command-service.js";
 import { ConfigService } from "./config/config-service.js";
+import { FileDeliveryService } from "./delivery/file-delivery-service.js";
 import { IdentityService, type UserRecord } from "./identity/identity-service.js";
 import { UserSpace } from "./userspace/user-space.js";
 import { writeFile } from "node:fs/promises";
@@ -66,6 +67,7 @@ export class PiService {
   readonly userSpace: UserSpace;
   readonly identity: IdentityService;
   readonly config: ConfigService;
+  readonly fileDelivery: FileDeliveryService;
   readonly chat: ChatService;
   readonly command: CommandService;
   readonly admin: AdminService;
@@ -75,7 +77,8 @@ export class PiService {
     this.userSpace = new UserSpace(dataDir);
     this.identity = new IdentityService(resolve(dataDir, "users.json"));
     this.config = new ConfigService(this.userSpace);
-    this.chat = new ChatService(this.userSpace, this.config);
+    this.fileDelivery = new FileDeliveryService(this.userSpace);
+    this.chat = new ChatService(this.userSpace, this.config, this.fileDelivery);
     this.command = new CommandService(this.chat, this.userSpace);
     this.admin = new AdminService(this.identity, this.config);
   }
@@ -210,8 +213,28 @@ export class PiService {
         const mode = value.slice(separator + 1);
         return this.command.execute(user, `/tree ${entryId} ${mode}`);
       }
-      case "file.select":
-        return this.command.execute(user, `/files ${value}`);
+      case "file.delivery.confirm": {
+        try {
+          const attachment = await this.fileDelivery.confirm(user.userId, value);
+          return {
+            title: "发送文件",
+            text: `已发送：${attachment.name}`,
+            attachments: [attachment],
+          };
+        } catch (error) {
+          return {
+            title: "文件发送失败",
+            text: error instanceof Error ? error.message : String(error),
+          };
+        }
+      }
+      case "file.delivery.cancel":
+        return {
+          title: "发送文件",
+          text: this.fileDelivery.cancel(user.userId, value)
+            ? "已取消发送。"
+            : "文件发送请求不存在或已过期。",
+        };
       case "thinking.select":
         return this.command.execute(user, `/thinking ${value}`);
       default:
@@ -292,7 +315,31 @@ export class PiService {
       }
       return {
         title: "AI 助手",
-        text: reply.text || "模型没有返回文本内容。",
+        text: reply.fileDelivery
+          ? [
+              reply.text || "文件已准备发送。",
+              "",
+              `准备发送：${reply.fileDelivery.relativePath}`,
+            ].join("\n")
+          : reply.text || "模型没有返回文本内容。",
+        fallbackText: reply.fileDelivery
+          ? [
+              reply.text || "文件已准备发送。",
+              "",
+              `准备发送：${reply.fileDelivery.relativePath}`,
+              "当前文本客户端不支持文件发送确认，请在支持确认交互的渠道中操作。",
+            ].join("\n")
+          : undefined,
+        interaction: reply.fileDelivery
+          ? {
+              type: "confirmation",
+              confirmAction: "file.delivery.confirm",
+              cancelAction: "file.delivery.cancel",
+              token: reply.fileDelivery.token,
+              confirmLabel: "确认发送",
+              cancelLabel: "取消",
+            }
+          : undefined,
         status: {
           state: "success",
           label: "已完成",

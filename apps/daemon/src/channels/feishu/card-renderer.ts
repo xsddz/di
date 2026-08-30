@@ -74,6 +74,51 @@ export function buildFeishuCard(message: OutgoingMessage, elapsedMs?: number): o
     });
   }
 
+  if (message.interaction?.type === "confirmation") {
+    elements.push({
+      tag: "column_set",
+      horizontal_spacing: "8px",
+      columns: [
+        {
+          tag: "column",
+          width: "weighted",
+          weight: 1,
+          elements: [{
+            tag: "button",
+            element_id: "di_confirm",
+            text: { tag: "plain_text", content: message.interaction.confirmLabel },
+            type: "primary_filled",
+            width: "fill",
+            confirm: {
+              title: { tag: "plain_text", content: "确认发送文件" },
+              text: { tag: "plain_text", content: "确认将此文件发送到当前会话？" },
+            },
+            behaviors: [{
+              type: "callback",
+              value: { action: message.interaction.confirmAction, token: message.interaction.token },
+            }],
+          }],
+        },
+        {
+          tag: "column",
+          width: "weighted",
+          weight: 1,
+          elements: [{
+            tag: "button",
+            element_id: "di_cancel",
+            text: { tag: "plain_text", content: message.interaction.cancelLabel },
+            type: "default",
+            width: "fill",
+            behaviors: [{
+              type: "callback",
+              value: { action: message.interaction.cancelAction, token: message.interaction.token },
+            }],
+          }],
+        },
+      ],
+    });
+  }
+
   const statusLine = buildStatusLine(message, elapsedMs);
   if (statusLine) {
     elements.push(

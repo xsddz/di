@@ -69,19 +69,6 @@ function fileSize(value: number): string {
   return `${value} B`;
 }
 
-function outgoingFileType(data: Buffer): { type: "image" | "file"; mimeType: string } {
-  if (data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
-    return { type: "image", mimeType: "image/png" };
-  }
-  if (data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) {
-    return { type: "image", mimeType: "image/jpeg" };
-  }
-  if (data.subarray(0, 4).toString("ascii") === "RIFF" && data.subarray(8, 12).toString("ascii") === "WEBP") {
-    return { type: "image", mimeType: "image/webp" };
-  }
-  return { type: "file", mimeType: "application/octet-stream" };
-}
-
 function localDate(date: Date): string {
   return new Intl.DateTimeFormat("zh-CN", {
     year: "numeric",
@@ -316,46 +303,12 @@ export class CommandService {
       run: modelCommand,
     });
     this.register({
-      name: "models",
-      description: "查看可用模型（/model 的别名）",
-      usage: "/models",
-      run: modelCommand,
-    });
-
-    this.register({
       name: "thinking",
       description: "查看或切换模型思考等级",
       usage: "/thinking [等级]",
       run: async (ctx) => this.handleThinkingCommand(ctx),
     });
 
-    this.register({
-      name: "files",
-      description: "查看或发送工作区文件",
-      usage: "/files [序号|相对路径]",
-      run: async (ctx) => this.handleFilesCommand(ctx),
-    });
-
-    this.register({
-      name: "status",
-      description: "查看助手运行状态",
-      usage: "/status",
-      run: async (ctx) => {
-        const [session, thinking] = await Promise.all([
-          ctx.chat.getSessionStatus(ctx.user.userId),
-          ctx.chat.getThinking(ctx.user.userId),
-        ]);
-        return {
-          title: "运行状态",
-          text: [
-            "服务运行正常。",
-            `当前模型：${modelValue(session.model)}`,
-            `思考等级：${thinking.supported ? thinkingLabel(thinking.current) : "不支持"}`,
-            `上下文：${contextValue(session.context)}`,
-          ].join("\n"),
-        };
-      },
-    });
   }
 
   register(def: {
@@ -568,7 +521,7 @@ export class CommandService {
       text: [
         `文件：${result.relativePath}`,
         `格式：${result.format.toUpperCase()}`,
-        `如需发送，请使用 \`/files ${result.relativePath}\`。`,
+        `如需发送，直接告诉助手“把 ${result.relativePath} 发给我”。`,
       ].join("\n"),
     };
   }
@@ -601,61 +554,6 @@ export class CommandService {
         `模型：${modelValue(imported.model)}`,
         `上下文：${contextValue(imported.context)}`,
       ].join("\n"),
-    };
-  }
-
-  private async handleFilesCommand(ctx: CommandContext): Promise<CommandResult> {
-    const files = await ctx.userSpace.listWorkspaceFiles(ctx.user.userId);
-    const arg = ctx.args.trim();
-    if (arg) {
-      try {
-        const relativePath = /^\d+$/.test(arg)
-          ? files[Number(arg) - 1]?.relativePath
-          : arg;
-        if (!relativePath) throw new Error(`文件序号超出范围: ${arg}`);
-        const file = await ctx.userSpace.readWorkspaceFile(ctx.user.userId, relativePath);
-        const media = outgoingFileType(file.data);
-        const name = file.relativePath.split("/").at(-1) || "file";
-        return {
-          title: "发送文件",
-          text: `已发送：${file.relativePath}（${fileSize(file.size)}）`,
-          fallbackText: `文件已准备：${file.path}（${fileSize(file.size)}）`,
-          attachments: [{
-            type: media.type,
-            name,
-            mimeType: media.mimeType,
-            size: file.size,
-            data: file.data.toString("base64"),
-          }],
-        };
-      } catch (error) {
-        return {
-          title: "文件发送失败",
-          text: error instanceof Error ? error.message : String(error),
-        };
-      }
-    }
-
-    if (files.length === 0) {
-      return { title: "工作区文件", text: "当前工作区没有可发送的文件。" };
-    }
-    const lines = files.map(
-      (file, index) =>
-        `${String(index + 1).padStart(2, " ")}. ${file.relativePath} — ${fileSize(file.size)} — ${localDate(file.modified)}`,
-    );
-    return {
-      title: "发送工作区文件",
-      text: `请选择下方文件。也可发送 \`/files 2\` 或 \`/files inbox/report.pdf\`。`,
-      fallbackText: ["工作区文件（发送 `/files 序号`）：", ...lines].join("\n"),
-      interaction: {
-        type: "picker",
-        action: "file.select",
-        placeholder: "选择要发送的文件",
-        options: files.map((file, index) => ({
-          label: `${String(index + 1).padStart(2, "0")} · ${file.relativePath} · ${fileSize(file.size)}`,
-          value: file.relativePath,
-        })),
-      },
     };
   }
 

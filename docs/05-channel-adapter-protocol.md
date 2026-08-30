@@ -8,7 +8,7 @@
 
 1. **渠道自闭环**：渠道 SDK、连接、事件、媒体、卡片、回复关联、更新和回调全部留在渠道实现内；
 2. **核心单一实现**：身份、权限、命令、模型、会话和业务规则只在 core 中实现；
-3. **渠道无关交互**：核心只声明 `picker` 等交互意图，渠道决定使用下拉、按钮、菜单或编号文本；
+3. **渠道无关交互**：核心只声明 `picker`、`confirmation` 等交互意图，渠道决定使用下拉、按钮、菜单或文本降级；
 4. **能力真实声明**：Adapter 只声明当前已实现能力，不声明路线图能力；
 5. **可降级**：缺少富交互能力的渠道使用 `fallbackText` 和编号输入完成同一功能。
 
@@ -135,7 +135,8 @@ interface IncomingInteraction {
 | `session.fork` | 当前会话中的用户消息 entry ID | 从该用户消息之前创建独立会话 |
 | `session.tree` | 当前会话树节点 entry ID | 选择准备切换到的树节点 |
 | `session.tree.confirm` | `<entryId>|no-summary` 或 `<entryId>|summarize` | 确认是否生成被放弃分支的摘要并执行切换 |
-| `file.select` | 工作区相对路径 | 安全读取并发送当前用户的一条工作区文件 |
+| `file.delivery.confirm` | 一次性文件发送 token | 确认并消费文件发送提案 |
+| `file.delivery.cancel` | 一次性文件发送 token | 取消并失效文件发送提案 |
 | `thinking.select` | `off/minimal/low/medium/high/xhigh/max` 中当前模型支持的一项 | 切换当前会话思考等级 |
 
 **禁止做法**：渠道把交互拼成 `/model xxx` 文本回灌核心。渠道必须上报结构化 action，核心统一执行。
@@ -180,7 +181,7 @@ interface OutgoingAttachment {
 | `interaction` | 渠道无关交互意图；渠道有能力则原生渲染，否则降级 |
 | `attachments` | core 已安全读取的出站附件；渠道只能上传该内容，不读取服务器路径 |
 
-### 3.5 Picker
+### 3.5 Picker 与 Confirmation
 
 ```ts
 interface PickerInteraction {
@@ -190,17 +191,34 @@ interface PickerInteraction {
   options: Array<{ label: string; value: string }>;
   selectedValue?: string;
 }
+
+interface ConfirmationInteraction {
+  type: "confirmation";
+  confirmAction: string;
+  cancelAction: string;
+  token: string;
+  confirmLabel: string;
+  cancelLabel: string;
+}
 ```
 
 渠道映射建议：
 
-| 渠道 | 推荐实现 |
-|------|----------|
-| 飞书 | Card 2.0 `select_static` + `card.action.trigger` |
-| Slack | Block Kit `static_select` + interaction payload |
-| Discord | String Select Menu |
-| CLI | 打印 `fallbackText` 编号列表，用户输入命令 + 序号 |
-| 不支持交互的平台 | 输出 `fallbackText`，由后续文本消息完成选择 |
+| 渠道 | Picker | Confirmation |
+|------|--------|--------------|
+| 飞书 | Card 2.0 `select_static` | Card 2.0 主按钮 + 取消按钮，回调走 `card.action.trigger` |
+| Slack | Block Kit `static_select` | Block Kit actions 按钮 |
+| Discord | String Select Menu | Buttons |
+| CLI | 打印 `fallbackText` 编号列表，用户输入命令 + 序号 | 不消费 token，只显示无法确认的 `fallbackText` |
+| 不支持交互的平台 | 输出 `fallbackText`，由后续文本消息完成选择 | 输出 `fallbackText`，不得自动执行有副作用的操作 |
+
+`confirmation` 规则：
+
+- token 必须由 core 生成并绑定用户；
+- 渠道只回传 token，不读取服务器路径或自行执行文件操作；
+- 确认和取消都必须是结构化 `IncomingInteraction`；
+- 不支持确认交互的渠道不得默认确认；
+- token 必须短时有效且只能消费一次。
 
 ---
 
@@ -263,7 +281,7 @@ interface PlatformCapabilities {
   reply: boolean;
   update: boolean;
   richMessage: boolean;
-  interactions: Array<"picker">;
+  interactions: Array<"picker" | "confirmation">;
   streaming: boolean;
   files: { receive: boolean; send: boolean };
   images: { receive: boolean; send: boolean };
@@ -277,7 +295,7 @@ interface PlatformCapabilities {
   reply: true,
   update: true,
   richMessage: true,
-  interactions: ["picker"],
+  interactions: ["picker", "confirmation"],
   streaming: true,
   files: { receive: true, send: true },
   images: { receive: true, send: true },
@@ -349,10 +367,10 @@ interface PlatformCapabilities {
 | file_key/image_key 下载、格式识别和渠道大小限制 | `feishu-adapter.ts` |
 | OutgoingAttachment 上传并回复图片/文件 | `feishu-adapter.ts` |
 | replyTo、占位卡片、最终更新、失败降级 | `feishu-adapter.ts` |
-| Card 2.0、分割线、灰色备注、picker 渲染 | `card-renderer.ts` |
+| Card 2.0、分割线、灰色备注、picker 与 confirmation 渲染 | `card-renderer.ts` |
 | 正文增量卡片更新、1 秒节流、快照合并和串行化 | `feishu-adapter.ts` |
 | card.action.trigger 解析 | `feishu-adapter.ts` |
-| `model.select`、`session.select`、`session.fork`、`session.tree`、`session.tree.confirm`、`file.select`、`thinking.select` 结构化上报 | `feishu-adapter.ts` |
+| `model.select`、`session.select`、`session.fork`、`session.tree`、`session.tree.confirm`、`file.delivery.confirm`、`file.delivery.cancel`、`thinking.select` 结构化上报 | `feishu-adapter.ts` |
 
 core 只看见：
 
@@ -372,7 +390,8 @@ core 只看见：
 ```ts
 { type: "interaction", platform: "feishu", platformUserId,
   action: "model.select" | "session.select" | "session.fork" | "session.tree" |
-    "session.tree.confirm" | "file.select" | "thinking.select",
+    "session.tree.confirm" | "file.delivery.confirm" | "file.delivery.cancel" |
+    "thinking.select",
   value: string }
 ```
 

@@ -80,7 +80,17 @@ export interface PickerInteraction {
   selectedValue?: string;
 }
 
-export type MessageInteraction = PickerInteraction;
+/** 对有外部副作用的操作进行明确确认；渠道应使用主按钮和取消按钮 */
+export interface ConfirmationInteraction {
+  type: "confirmation";
+  confirmAction: string;
+  cancelAction: string;
+  token: string;
+  confirmLabel: string;
+  cancelLabel: string;
+}
+
+export type MessageInteraction = PickerInteraction | ConfirmationInteraction;
 
 /** core 已完成权限和大小校验、可由渠道直接上传的出站附件 */
 export interface OutgoingAttachment {

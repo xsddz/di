@@ -16,12 +16,17 @@ export type {
   MessageStatusState,
   MessageInteraction,
   PickerInteraction,
+  ConfirmationInteraction,
   PickerOption,
 } from "./adapter/types.js";
 export { IdentityService, type UserRecord, type IdentityRecord } from "./identity/identity-service.js";
 export { UserSpace } from "./userspace/user-space.js";
 export { ConfigService } from "./config/config-service.js";
 export { ChainedCredentialStore } from "./config/credential-store.js";
+export {
+  FileDeliveryService,
+  type FileDeliveryProposal,
+} from "./delivery/file-delivery-service.js";
 export {
   ChatService,
   extractAssistantText,
