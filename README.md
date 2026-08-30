@@ -39,11 +39,14 @@ pnpm dev:cli user                      # 查看本地用户与家目录
 pnpm dev:cli ask "你好"                 # 一次性对话
 pnpm dev:cli admin model list          # 管理命令
 
-# daemon（飞书渠道）
-export FEISHU_APP_ID=...
-export FEISHU_APP_SECRET=...
-export PI_SERVICE_DATA_DIR=./data         # 生产环境建议 /data
+# daemon（飞书渠道；环境变量仅对本次命令生效）
+FEISHU_APP_ID="你的App ID" \
+FEISHU_APP_SECRET="你的App Secret" \
+PI_SERVICE_DATA_DIR="./data" \
 pnpm dev:daemon
+
+# 使用默认数据目录 ./data 时可省略 PI_SERVICE_DATA_DIR
+FEISHU_APP_ID="你的App ID" FEISHU_APP_SECRET="你的App Secret" pnpm dev:daemon
 ```
 
 ## 配置
