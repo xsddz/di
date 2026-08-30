@@ -166,7 +166,10 @@ interface PlatformAdapter {
   readonly capabilities: PlatformCapabilities;
 
   initialize(
-    handler: (message: IncomingMessage) => Promise<OutgoingMessage>,
+    handler: (
+      message: IncomingMessage,
+      context?: PlatformRequestContext,
+    ) => Promise<OutgoingMessage>,
   ): Promise<void>;
 
   shutdown(): Promise<void>;
@@ -182,7 +185,32 @@ interface PlatformAdapter {
 - 发布后不可随意更名，因为它参与身份唯一键；
 - 示例：`feishu`、`slack`、`discord`。
 
-### 4.2 `capabilities`
+### 4.2 请求进度控制面
+
+流式进度不放入 `IncomingMessage`，而通过单次请求上下文传递：
+
+```ts
+interface PlatformRequestContext {
+  onProgress?: (progress: OutgoingProgress) => Promise<void>;
+}
+
+interface OutgoingProgress {
+  // 截至当前的完整 assistant 正文快照，不是单个 token
+  text: string;
+  status?: MessageStatus;
+}
+```
+
+规则：
+
+- Adapter 支持更新时才提供 `onProgress`；
+- core 可产生高频快照，渠道必须自行节流、合并和串行更新；
+- 进度更新失败不得中止核心模型请求；
+- 最终 `OutgoingMessage` 是权威结果，必须覆盖中间快照；
+- 思考内容、工具参数和工具输出不默认进入正文流；
+- `IncomingMessage` 保持纯数据和可序列化，不携带函数。
+
+### 4.3 `capabilities`
 
 ```ts
 interface PlatformCapabilities {
@@ -204,15 +232,15 @@ interface PlatformCapabilities {
   update: true,
   richMessage: true,
   interactions: ["picker"],
-  streaming: false,
+  streaming: true,
   files: false,
   images: false,
 }
 ```
 
-注意：占位卡片 + 最终整卡更新不等于流式输出，因此 `streaming` 仍为 `false`。
+`streaming` 只有在渠道实现了增量快照更新和节流时才能声明为 `true`。单纯“占位卡片 + 最终整卡更新”仍应声明为 `false`。
 
-### 4.3 `initialize()`
+### 4.4 `initialize()`
 
 必须完成：
 
@@ -223,7 +251,7 @@ interface PlatformCapabilities {
 5. 将 `OutgoingMessage` 渲染并发送；
 6. 耗时处理不得阻塞平台要求的事件确认窗口。
 
-### 4.4 `shutdown()`
+### 4.5 `shutdown()`
 
 必须：
 
@@ -274,6 +302,7 @@ interface PlatformCapabilities {
 | p2p 文本过滤与身份提取 | `feishu-adapter.ts` |
 | replyTo、占位卡片、最终更新、失败降级 | `feishu-adapter.ts` |
 | Card 2.0、分割线、灰色备注、picker 渲染 | `card-renderer.ts` |
+| 正文增量卡片更新、1 秒节流、快照合并和串行化 | `feishu-adapter.ts` |
 | card.action.trigger 解析 | `feishu-adapter.ts` |
 | `model.select` 结构化上报 | `feishu-adapter.ts` |
 
@@ -341,6 +370,8 @@ apps/daemon/src/channels/slack/
 - [ ] 不支持的 interaction 有文本降级
 - [ ] 回复关联和更新逻辑在渠道内完成
 - [ ] 富消息格式错误可降级为文本或新消息
+- [ ] 流式更新使用完整快照、节流和串行写入，最终结果不会被旧更新覆盖
+- [ ] 流式失败只关闭中间更新，不影响最终结果
 - [ ] 长度、限流和平台错误有处理策略
 
 ### 生命周期

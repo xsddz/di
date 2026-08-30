@@ -1,6 +1,9 @@
 export type {
   PlatformAdapter,
   PlatformCapabilities,
+  PlatformMessageHandler,
+  PlatformRequestContext,
+  OutgoingProgress,
   IncomingMessage,
   IncomingTextMessage,
   IncomingInteraction,

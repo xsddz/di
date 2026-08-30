@@ -13,8 +13,10 @@ import type { CardActionEvent, NormalizedMessage } from "@larksuiteoapi/node-sdk
 import type {
   IncomingMessage,
   OutgoingMessage,
+  OutgoingProgress,
   PlatformAdapter,
   PlatformCapabilities,
+  PlatformMessageHandler,
 } from "@di/core";
 import { buildFeishuCard, buildPendingCard } from "./card-renderer.js";
 
@@ -23,7 +25,12 @@ export interface FeishuAdapterOptions {
   appSecret: string;
 }
 
-type MessageHandler = (message: IncomingMessage) => Promise<OutgoingMessage>;
+const STREAM_UPDATE_INTERVAL_MS = 1_000;
+
+interface ProgressUpdater {
+  push(progress: OutgoingProgress): Promise<void>;
+  flush(): Promise<void>;
+}
 
 export class FeishuAdapter implements PlatformAdapter {
   readonly platform = "feishu";
@@ -32,7 +39,7 @@ export class FeishuAdapter implements PlatformAdapter {
     update: true,
     richMessage: true,
     interactions: ["picker"],
-    streaming: false,
+    streaming: true,
     files: false,
     images: false,
   };
@@ -61,7 +68,7 @@ export class FeishuAdapter implements PlatformAdapter {
     });
   }
 
-  async initialize(handler: MessageHandler): Promise<void> {
+  async initialize(handler: PlatformMessageHandler): Promise<void> {
     this.channel.on("message", (message) => {
       // 立即归还事件控制权；耗时的模型调用在核心用户队列中运行
       void this.onMessage(message, handler).catch((error) => {
@@ -90,7 +97,7 @@ export class FeishuAdapter implements PlatformAdapter {
     console.log("[feishu] WebSocket 长连接已建立，开始监听消息与卡片回调");
   }
 
-  private async onMessage(message: NormalizedMessage, handler: MessageHandler): Promise<void> {
+  private async onMessage(message: NormalizedMessage, handler: PlatformMessageHandler): Promise<void> {
     // 当前阶段仅处理单聊文本；群聊与文件在后续阶段开放
     if (message.chatType !== "p2p" || message.rawContentType !== "text") return;
     const text = message.content.trim();
@@ -113,15 +120,22 @@ export class FeishuAdapter implements PlatformAdapter {
       }
     }
 
+    const progressUpdater = cardMessageId
+      ? this.createProgressUpdater(cardMessageId, startedAt)
+      : undefined;
+
     let result: OutgoingMessage;
     try {
-      result = await handler({
-        type: "text",
-        platform: this.platform,
-        platformUserId: message.senderId,
-        displayName: message.senderName,
-        text,
-      });
+      result = await handler(
+        {
+          type: "text",
+          platform: this.platform,
+          platformUserId: message.senderId,
+          displayName: message.senderName,
+          text,
+        },
+        progressUpdater ? { onProgress: (progress) => progressUpdater.push(progress) } : undefined,
+      );
     } catch (error) {
       result = {
         title: "处理失败",
@@ -130,6 +144,7 @@ export class FeishuAdapter implements PlatformAdapter {
       };
     }
 
+    await progressUpdater?.flush();
     const finalCard = buildFeishuCard(result, Date.now() - startedAt);
     if (cardMessageId) {
       try {
@@ -143,7 +158,7 @@ export class FeishuAdapter implements PlatformAdapter {
     await this.channel.send(message.chatId, { card: finalCard }, { replyTo: message.messageId });
   }
 
-  private async onCardAction(event: CardActionEvent, handler: MessageHandler): Promise<void> {
+  private async onCardAction(event: CardActionEvent, handler: PlatformMessageHandler): Promise<void> {
     const value =
       event.action.value && typeof event.action.value === "object"
         ? (event.action.value as Record<string, unknown>)
@@ -176,6 +191,59 @@ export class FeishuAdapter implements PlatformAdapter {
       event.messageId,
       buildFeishuCard(result, Date.now() - startedAt),
     );
+  }
+
+  /**
+   * 飞书流式更新器：最多每秒更新一次，只保留最新完整快照，所有 updateCard 串行执行。
+   * 更新失败后停止中间更新；最终卡片仍由 onMessage 单独尝试写入。
+   */
+  private createProgressUpdater(messageId: string, startedAt: number): ProgressUpdater {
+    let latest: OutgoingProgress | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let updateTail = Promise.resolve();
+    let lastUpdatedAt = 0;
+    let disabled = false;
+
+    const schedule = () => {
+      if (timer || disabled || !latest) return;
+      const delay = Math.max(0, STREAM_UPDATE_INTERVAL_MS - (Date.now() - lastUpdatedAt));
+      timer = setTimeout(() => {
+        timer = undefined;
+        const progress = latest;
+        latest = undefined;
+        if (!progress || disabled) return;
+        updateTail = updateTail
+          .then(async () => {
+            await this.channel.updateCard(
+              messageId,
+              buildFeishuCard(progress, Date.now() - startedAt),
+            );
+            lastUpdatedAt = Date.now();
+          })
+          .catch((error) => {
+            disabled = true;
+            console.error(`[feishu] 流式更新失败 message=${messageId}，停止中间更新:`, error);
+          })
+          .finally(schedule);
+      }, delay);
+    };
+
+    return {
+      push: async (progress) => {
+        if (disabled) return;
+        latest = progress;
+        schedule();
+      },
+      flush: async () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+        await updateTail;
+        // 最终卡片即将覆盖，未发送的中间快照无需再写入。
+        latest = undefined;
+      },
+    };
   }
 
   async shutdown(): Promise<void> {

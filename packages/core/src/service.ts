@@ -4,7 +4,11 @@
  * 职责：身份解析 → 家目录保障 → 命令/对话分流。
  * 渠道（飞书 Adapter、CLI）只与本类交互，不触碰底层组件。
  */
-import type { IncomingMessage, OutgoingMessage } from "./adapter/types.js";
+import type {
+  IncomingMessage,
+  OutgoingMessage,
+  PlatformRequestContext,
+} from "./adapter/types.js";
 import { AdminService } from "./admin/admin-service.js";
 import { ChatService } from "./chat/chat-service.js";
 import { CommandService } from "./command/command-service.js";
@@ -56,7 +60,10 @@ export class PiService {
    * 渠道消息统一入口：身份映射（自动开通）→ 文本/交互分流。
    * 渠道只上报标准协议对象，不需要了解核心命令的实现方式。
    */
-  async handleChannelMessage(message: IncomingMessage): Promise<OutgoingMessage> {
+  async handleChannelMessage(
+    message: IncomingMessage,
+    context?: PlatformRequestContext,
+  ): Promise<OutgoingMessage> {
     const user = await this.identity.resolveOrCreate(
       message.platform,
       message.platformUserId,
@@ -67,7 +74,7 @@ export class PiService {
     if (message.type === "interaction") {
       return this.handleInteraction(user, message.action, message.value);
     }
-    return this.handleUserMessage(user, message.text);
+    return this.handleUserMessage(user, message.text, context);
   }
 
   /** 结构化渠道交互入口；动作名属于核心协议，不属于任何具体渠道 */
@@ -90,7 +97,11 @@ export class PiService {
   }
 
   /** 已解析用户的消息入口（命令或对话） */
-  async handleUserMessage(user: UserRecord, text: string): Promise<OutgoingMessage> {
+  async handleUserMessage(
+    user: UserRecord,
+    text: string,
+    context?: PlatformRequestContext,
+  ): Promise<OutgoingMessage> {
     const trimmed = text.trim();
     if (!trimmed) {
       return { text: "（空消息）" };
@@ -126,7 +137,17 @@ export class PiService {
 
     // 普通对话
     try {
-      const reply = await this.chat.chat(user.userId, trimmed);
+      const reply = await this.chat.chat(
+        user.userId,
+        trimmed,
+        context?.onProgress
+          ? (partialText) =>
+              context.onProgress?.({
+                text: partialText,
+                status: { state: "processing", label: "生成中" },
+              }) ?? Promise.resolve()
+          : undefined,
+      );
       if (reply.aborted) {
         return {
           title: "请求已中止",

@@ -26,8 +26,15 @@ function buildStatusLine(message: OutgoingMessage, elapsedMs?: number): string {
   if (!status) return "";
 
   const parts: string[] = [];
-  if (status.state === "error" || status.state === "info") {
-    parts.push(status.label || (status.state === "error" ? "失败" : "提示"));
+  if (
+    status.state === "processing" ||
+    status.state === "error" ||
+    status.state === "info"
+  ) {
+    parts.push(
+      status.label ||
+        (status.state === "processing" ? "生成中" : status.state === "error" ? "失败" : "提示"),
+    );
   }
   for (const field of status.fields ?? []) {
     parts.push(`${field.label} ${field.value}`);

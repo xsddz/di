@@ -18,7 +18,8 @@ async function main(): Promise<void> {
     const feishu = new FeishuAdapter({ appId: FEISHU_APP_ID, appSecret: FEISHU_APP_SECRET });
     channels.push({
       name: "feishu",
-      start: () => feishu.initialize((message) => service.handleChannelMessage(message)),
+      start: () =>
+        feishu.initialize((message, context) => service.handleChannelMessage(message, context)),
     });
   } else {
     console.warn("[daemon] 未配置 FEISHU_APP_ID/FEISHU_APP_SECRET，跳过飞书渠道");

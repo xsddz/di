@@ -13,6 +13,7 @@ import {
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import type {
+  AgentSessionEvent,
   AgentSessionRuntime,
   CompactionResult,
   CreateAgentSessionRuntimeFactory,
@@ -35,6 +36,7 @@ export interface ContextUsageInfo {
 
 interface SessionLike {
   prompt(text: string): Promise<void>;
+  subscribe(listener: (event: AgentSessionEvent) => void): () => void;
   setModel(model: AnyModel): Promise<void>;
   getContextUsage(): ContextUsageInfo | undefined;
   compact(customInstructions?: string): Promise<CompactionResult>;
@@ -266,12 +268,35 @@ export class ChatService {
     return result;
   }
 
-  /** 执行一轮对话；同一用户请求自动排队 */
-  async chat(userId: string, text: string): Promise<ChatReply> {
+  /** 执行一轮对话；同一用户请求自动排队，并可上报当前 assistant 文本完整快照 */
+  async chat(
+    userId: string,
+    text: string,
+    onProgress?: (text: string) => Promise<void>,
+  ): Promise<ChatReply> {
     return this.enqueueForUser(userId, async () => {
       const entry = await this.getEntry(userId);
       const session = this.session(entry);
       this.activeOperations.set(userId, "chat");
+      let progressTail = Promise.resolve();
+      const unsubscribe = onProgress
+        ? session.subscribe((event) => {
+            if (
+              event.type !== "message_update" ||
+              event.assistantMessageEvent.type !== "text_delta"
+            ) return;
+            const snapshot = event.assistantMessageEvent.partial.content
+              .filter((block) => block.type === "text")
+              .map((block) => block.text)
+              .join("")
+              .trim();
+            if (snapshot) {
+              progressTail = progressTail
+                .then(() => onProgress(snapshot))
+                .catch(() => undefined);
+            }
+          })
+        : undefined;
       try {
         await session.prompt(text);
         const model = session.model;
@@ -282,6 +307,8 @@ export class ChatService {
           context: session.getContextUsage(),
         };
       } finally {
+        unsubscribe?.();
+        await progressTail;
         if (this.activeOperations.get(userId) === "chat") this.activeOperations.delete(userId);
       }
     });

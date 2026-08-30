@@ -93,6 +93,23 @@ export interface PlatformCapabilities {
   images: boolean;
 }
 
+/** 模型运行中的渠道无关增量快照；text 是截至当前的完整正文，不是单个 token */
+export interface OutgoingProgress {
+  text: string;
+  status?: MessageStatus;
+}
+
+/** 单次渠道请求的临时控制面，不属于可持久化的入站消息数据 */
+export interface PlatformRequestContext {
+  /** 渠道支持更新时提供；核心可忽略其失败并继续生成最终结果 */
+  onProgress?: (progress: OutgoingProgress) => Promise<void>;
+}
+
+export type PlatformMessageHandler = (
+  message: IncomingMessage,
+  context?: PlatformRequestContext,
+) => Promise<OutgoingMessage>;
+
 export interface PlatformAdapter {
   /** 全局唯一、稳定的小写渠道标识 */
   readonly platform: string;
@@ -100,7 +117,7 @@ export interface PlatformAdapter {
   readonly capabilities: PlatformCapabilities;
 
   /** 初始化渠道、注册事件并开始监听 */
-  initialize(handler: (message: IncomingMessage) => Promise<OutgoingMessage>): Promise<void>;
+  initialize(handler: PlatformMessageHandler): Promise<void>;
 
   /** 停止监听并释放 SDK、网络和定时器资源 */
   shutdown(): Promise<void>;
