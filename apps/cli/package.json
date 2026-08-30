@@ -1,0 +1,16 @@
+{
+  "name": "@di/cli",
+  "version": "0.1.0",
+  "type": "module",
+  "bin": {
+    "di": "./dist/main.js"
+  },
+  "scripts": {
+    "dev": "tsx src/main.ts",
+    "start": "node dist/main.js"
+  },
+  "dependencies": {
+    "@di/core": "*",
+    "commander": "^12.0.0"
+  }
+}

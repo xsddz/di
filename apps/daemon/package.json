@@ -1,0 +1,13 @@
+{
+  "name": "@di/daemon",
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "tsx src/main.ts",
+    "start": "node dist/main.js"
+  },
+  "dependencies": {
+    "@di/core": "*",
+    "@larksuiteoapi/node-sdk": "^1.53.0"
+  }
+}
