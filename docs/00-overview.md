@@ -254,4 +254,5 @@ pi-service/
 | [01-architecture.md](./01-architecture.md) | 架构方案：隔离机制、存储方案、完整实现示例、SDK API 参考 |
 | [02-config.md](./02-config.md) | 配置管理：全局+用户合并、API Key 兜底、热重载 |
 | [03-platform.md](./03-platform.md) | 渠道集成：PlatformAdapter 接口、飞书适配、命令交互、文件收发 |
+| [04-feature-status.md](./04-feature-status.md) | 功能能力矩阵：已支持、部分支持、待实现和开发优先级 |
 | [one-shot-mode.md](./one-shot-mode.md) | pi 一次性任务模式参考（`--no-session -p`） |

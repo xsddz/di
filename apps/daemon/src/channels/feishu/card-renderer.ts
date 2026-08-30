@@ -64,16 +64,19 @@ export function buildFeishuCard(message: OutgoingMessage, elapsedMs?: number): o
 
   const statusLine = buildStatusLine(message, elapsedMs);
   if (statusLine) {
-    elements.push({
-      tag: "div",
-      text: {
-        tag: "plain_text",
-        content: statusLine,
-        text_size: "notation",
-        text_color: "grey",
-        lines: 1,
+    elements.push(
+      { tag: "hr" },
+      {
+        tag: "div",
+        text: {
+          tag: "plain_text",
+          content: statusLine,
+          text_size: "notation",
+          text_color: "grey",
+          lines: 1,
+        },
       },
-    });
+    );
   }
 
   return {
@@ -90,4 +93,12 @@ export function buildFeishuCard(message: OutgoingMessage, elapsedMs?: number): o
       elements,
     },
   };
+}
+
+/** 收到消息后立即回复的轻量占位卡片，随后由最终结果原地替换 */
+export function buildPendingCard(): object {
+  return buildFeishuCard({
+    text: "正在思考…",
+    status: { state: "processing", label: "", detail: "请求已接收" },
+  });
 }

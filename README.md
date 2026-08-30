@@ -1,6 +1,6 @@
 # di — 多用户 AI 助手服务
 
-基于 [pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent)（0.84+）构建的多用户 AI 助手服务平台。设计文档见 [docs/00-overview.md](./docs/00-overview.md)。
+基于 [pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent)（0.84+）构建的多用户 AI 助手服务平台。总体设计见 [docs/00-overview.md](./docs/00-overview.md)，当前支持范围与待实现能力见 [docs/04-feature-status.md](./docs/04-feature-status.md)。
 
 ## 结构
 
@@ -63,9 +63,10 @@ FEISHU_APP_ID="你的App ID" FEISHU_APP_SECRET="你的App Secret" pnpm dev:daemo
 飞书回复默认使用极简 Card 2.0：
 
 - 通过 `replyTo` 回复原问题；
-- 只发送最终回复，不额外发送“处理中”卡片；
+- 收到消息后立即回复轻量占位卡片，正常完成或异常时原地更新；
+- 正文与运行信息之间使用分割线；
 - 正文下方用一行小号灰色备注展示当前模型、上下文 token 使用量和耗时；
-- `/model` 使用飞书原生下拉选择器。
+- `/help` 使用命令下拉选择器，`/model` 使用模型下拉选择器。
 
 ## 命令
 

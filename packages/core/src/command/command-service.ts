@@ -58,6 +58,18 @@ export class CommandService {
             ...[...this.commands.values()].map((c) => `  ${c.usage.padEnd(30)} ${c.description}`),
           ].join("\n"),
           status: { state: "info", label: "命令帮助" },
+          interaction: {
+            type: "picker",
+            action: "command.execute",
+            placeholder: "选择要执行的命令",
+            options: [
+              { label: "选择模型", value: "/model" },
+              { label: "查看会话信息", value: "/session" },
+              { label: "查看运行状态", value: "/status" },
+              { label: "开始新会话", value: "/new" },
+              { label: "重新查看帮助", value: "/help" },
+            ],
+          },
         }),
     });
 

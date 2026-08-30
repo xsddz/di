@@ -11,7 +11,7 @@
 import * as lark from "@larksuiteoapi/node-sdk";
 import type { CardActionEvent, NormalizedMessage } from "@larksuiteoapi/node-sdk";
 import type { IncomingMessage, OutgoingMessage, PlatformAdapter } from "@di/core";
-import { buildFeishuCard } from "./card-renderer.js";
+import { buildFeishuCard, buildPendingCard } from "./card-renderer.js";
 
 export interface FeishuAdapterOptions {
   appId: string;
@@ -83,6 +83,18 @@ export class FeishuAdapter implements PlatformAdapter {
     if (!text) return;
 
     const startedAt = Date.now();
+    let cardMessageId: string | undefined;
+    try {
+      const sent = await this.channel.send(
+        message.chatId,
+        { card: buildPendingCard() },
+        { replyTo: message.messageId },
+      );
+      cardMessageId = sent.messageId;
+    } catch (error) {
+      console.error("[feishu] 发送占位卡片失败，将在完成后直接回复:", error);
+    }
+
     let result: OutgoingMessage;
     try {
       result = await handler({
@@ -99,8 +111,16 @@ export class FeishuAdapter implements PlatformAdapter {
       };
     }
 
-    // 仅发送最终结果，通过 replyTo 保证答案关联原问题
     const finalCard = buildFeishuCard(result, Date.now() - startedAt);
+    if (cardMessageId) {
+      try {
+        await this.channel.updateCard(cardMessageId, finalCard);
+        return;
+      } catch (error) {
+        console.error(`[feishu] 更新回复卡片失败 message=${cardMessageId}，降级为新回复:`, error);
+      }
+    }
+
     await this.channel.send(message.chatId, { card: finalCard }, { replyTo: message.messageId });
   }
 
@@ -111,9 +131,17 @@ export class FeishuAdapter implements PlatformAdapter {
         : {};
     const action = typeof value.action === "string" ? value.action : event.action.name;
 
-    if (action !== "model.select" || !event.action.option) return;
+    if (!event.action.option) return;
 
-    const selectedModel = event.action.option;
+    let command: string | undefined;
+    if (action === "model.select") {
+      command = `/model ${event.action.option}`;
+    } else if (action === "command.execute") {
+      const allowed = new Set(["/help", "/model", "/session", "/status", "/new"]);
+      if (allowed.has(event.action.option)) command = event.action.option;
+    }
+    if (!command) return;
+
     const startedAt = Date.now();
     let result: OutgoingMessage;
     try {
@@ -121,13 +149,13 @@ export class FeishuAdapter implements PlatformAdapter {
         platform: this.platform,
         platformUserId: event.operator.openId,
         displayName: event.operator.name,
-        text: `/model ${selectedModel}`,
+        text: command,
       });
     } catch (error) {
       result = {
-        title: "模型切换失败",
+        title: "命令执行失败",
         text: error instanceof Error ? error.message : String(error),
-        status: { state: "error", label: "切换失败" },
+        status: { state: "error", label: "执行失败" },
       };
     }
 
