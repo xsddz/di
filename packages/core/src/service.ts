@@ -199,6 +199,17 @@ export class PiService {
         return this.command.execute(user, `/model ${value}`);
       case "session.select":
         return this.command.execute(user, `/resume ${value}`);
+      case "session.fork":
+        return this.command.execute(user, `/fork ${value}`);
+      case "session.tree":
+        return this.command.execute(user, `/tree ${value}`);
+      case "session.tree.confirm": {
+        const separator = value.lastIndexOf("|");
+        if (separator <= 0) return { title: "不支持的操作", text: "会话树选择参数无效。" };
+        const entryId = value.slice(0, separator);
+        const mode = value.slice(separator + 1);
+        return this.command.execute(user, `/tree ${entryId} ${mode}`);
+      }
       case "file.select":
         return this.command.execute(user, `/files ${value}`);
       case "thinking.select":

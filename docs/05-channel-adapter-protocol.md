@@ -132,8 +132,11 @@ interface IncomingInteraction {
 |--------|-------|------|
 | `model.select` | `provider/modelId` | 切换用户当前模型 |
 | `session.select` | 完整 session ID | 恢复当前用户的一条历史会话 |
+| `session.fork` | 当前会话中的用户消息 entry ID | 从该用户消息之前创建独立会话 |
+| `session.tree` | 当前会话树节点 entry ID | 选择准备切换到的树节点 |
+| `session.tree.confirm` | `<entryId>|no-summary` 或 `<entryId>|summarize` | 确认是否生成被放弃分支的摘要并执行切换 |
 | `file.select` | 工作区相对路径 | 安全读取并发送当前用户的一条工作区文件 |
-| `thinking.select` | `off/minimal/low/medium/high/xhigh/max` 中当前模型支持的一项 | 切换并持久化思考等级 |
+| `thinking.select` | `off/minimal/low/medium/high/xhigh/max` 中当前模型支持的一项 | 切换当前会话思考等级 |
 
 **禁止做法**：渠道把交互拼成 `/model xxx` 文本回灌核心。渠道必须上报结构化 action，核心统一执行。
 
@@ -349,7 +352,7 @@ interface PlatformCapabilities {
 | Card 2.0、分割线、灰色备注、picker 渲染 | `card-renderer.ts` |
 | 正文增量卡片更新、1 秒节流、快照合并和串行化 | `feishu-adapter.ts` |
 | card.action.trigger 解析 | `feishu-adapter.ts` |
-| `model.select` 结构化上报 | `feishu-adapter.ts` |
+| `model.select`、`session.select`、`session.fork`、`session.tree`、`session.tree.confirm`、`file.select`、`thinking.select` 结构化上报 | `feishu-adapter.ts` |
 
 core 只看见：
 
@@ -368,7 +371,8 @@ core 只看见：
 
 ```ts
 { type: "interaction", platform: "feishu", platformUserId,
-  action: "model.select" | "session.select" | "file.select" | "thinking.select",
+  action: "model.select" | "session.select" | "session.fork" | "session.tree" |
+    "session.tree.confirm" | "file.select" | "thinking.select",
   value: string }
 ```
 

@@ -26,6 +26,7 @@ import type { UserSpace } from "../userspace/user-space.js";
 
 const IDLE_MS = 30 * 60 * 1000;
 const MAX_RESUME_SESSIONS = 100;
+const MAX_FORK_POINTS = 100;
 
 type AnyModel = Model<Api>;
 export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
@@ -57,6 +58,20 @@ interface SessionLike {
   readonly sessionId: string;
   readonly sessionFile?: string;
   readonly sessionName?: string;
+  readonly sessionManager: {
+    getLeafId(): string | null;
+    getTree(): Array<{
+      entry: { type: string; id: string; parentId: string | null; [key: string]: unknown };
+      children: unknown[];
+      label?: string;
+    }>;
+  };
+  setSessionName(name: string): void;
+  getUserMessagesForForking(): Array<{ entryId: string; text: string }>;
+  navigateTree(targetId: string, options?: {
+    summarize?: boolean;
+    customInstructions?: string;
+  }): Promise<{ editorText?: string; cancelled: boolean; aborted?: boolean }>;
 }
 
 interface CacheEntry {
@@ -128,6 +143,26 @@ export interface AbortResult {
   clearedQueuedRequests: boolean;
 }
 
+export interface ForkPointInfo {
+  entryId: string;
+  text: string;
+}
+
+export interface ForkResultInfo extends SessionStatusInfo {
+  selectedText?: string;
+}
+
+export interface TreePointInfo {
+  entryId: string;
+  depth: number;
+  current: boolean;
+  label: string;
+}
+
+export interface TreeNavigateResultInfo extends SessionStatusInfo {
+  editorText?: string;
+}
+
 export interface ThinkingInfo {
   current: ThinkingLevel;
   available: ThinkingLevel[];
@@ -140,6 +175,34 @@ export interface CompactResultInfo {
   estimatedTokensAfter?: number;
   context: ContextUsageInfo | undefined;
   model: ModelInfo;
+}
+
+/** 从消息列表提取最后一条 assistant 消息的文本 */
+function entryText(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (!Array.isArray(value)) return "";
+  return value
+    .filter((item): item is { type?: string; text?: string } => typeof item === "object" && item !== null)
+    .filter((item) => item.type === "text")
+    .map((item) => item.text ?? "")
+    .join("")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function treeEntryLabel(entry: { type: string; [key: string]: unknown }, fallback?: string): string {
+  if (fallback?.trim()) return fallback.trim();
+  if (entry.type === "message") {
+    const message = entry.message as { role?: string; content?: unknown } | undefined;
+    const role = message?.role === "user" ? "用户" : message?.role === "assistant" ? "助手" : "消息";
+    return `${role}：${entryText(message?.content) || "（无文本）"}`;
+  }
+  if (entry.type === "model_change") return `模型：${entry.provider}/${entry.modelId}`;
+  if (entry.type === "thinking_level_change") return `思考等级：${entry.thinkingLevel}`;
+  if (entry.type === "compaction") return "上下文压缩";
+  if (entry.type === "branch_summary") return "分支摘要";
+  if (entry.type === "session_info") return `会话名称：${String(entry.name ?? "未命名")}`;
+  return entry.type;
 }
 
 /** 从消息列表提取最后一条 assistant 消息的文本 */
@@ -530,6 +593,139 @@ export class ChatService {
           modified: session.modified,
           current: session.path === currentPath,
         }));
+    });
+  }
+
+  /** 查看当前会话名称 */
+  async getSessionName(userId: string): Promise<string | undefined> {
+    return this.enqueueForUser(userId, async () =>
+      this.session(await this.getEntry(userId)).sessionName,
+    );
+  }
+
+  /** 按 pi /name 语义设置当前会话名称 */
+  async setSessionName(userId: string, name: string): Promise<string> {
+    return this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const session = this.session(entry);
+      session.setSessionName(name);
+      entry.lastAccess = Date.now();
+      return session.sessionName ?? name;
+    });
+  }
+
+  /** 返回 pi 可用于 /fork 的历史用户消息 */
+  async listForkPoints(userId: string): Promise<ForkPointInfo[]> {
+    return this.enqueueForUser(userId, async () => {
+      const session = this.session(await this.getEntry(userId));
+      return session.getUserMessagesForForking().slice(-MAX_FORK_POINTS);
+    });
+  }
+
+  /** 从指定用户消息之前创建独立会话，与 pi /fork 核心语义一致 */
+  async forkSession(userId: string, entryId: string): Promise<ForkResultInfo> {
+    return this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const point = this.session(entry)
+        .getUserMessagesForForking()
+        .find((item) => item.entryId === entryId);
+      if (!point) throw new Error("分叉位置不存在或不属于当前会话。");
+
+      const result = await entry.runtime.fork(entryId);
+      if (result.cancelled) throw new Error("会话分叉已取消。");
+      entry.lastAccess = Date.now();
+      const session = this.session(entry);
+      const model = session.model;
+      if (!model) throw new Error("分叉后的会话没有可用模型");
+      return {
+        id: session.sessionId,
+        file: session.sessionFile,
+        name: session.sessionName,
+        model: { provider: model.provider, id: model.id, name: model.name, current: true },
+        context: session.getContextUsage(),
+        selectedText: result.selectedText,
+      };
+    });
+  }
+
+  /** 从当前叶节点克隆为独立会话，与 pi /clone 核心语义一致 */
+  async cloneSession(userId: string): Promise<SessionStatusInfo> {
+    return this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const leafId = this.session(entry).sessionManager.getLeafId();
+      if (!leafId) throw new Error("当前会话还没有可克隆的内容。");
+
+      const result = await entry.runtime.fork(leafId, { position: "at" });
+      if (result.cancelled) throw new Error("会话克隆已取消。");
+      entry.lastAccess = Date.now();
+      const session = this.session(entry);
+      const model = session.model;
+      if (!model) throw new Error("克隆后的会话没有可用模型");
+      return {
+        id: session.sessionId,
+        file: session.sessionFile,
+        name: session.sessionName,
+        model: { provider: model.provider, id: model.id, name: model.name, current: true },
+        context: session.getContextUsage(),
+      };
+    });
+  }
+
+  /** 列出当前会话树节点，保持 pi 树结构顺序 */
+  async listTreePoints(userId: string): Promise<TreePointInfo[]> {
+    return this.enqueueForUser(userId, async () => {
+      const session = this.session(await this.getEntry(userId));
+      const leafId = session.sessionManager.getLeafId();
+      const points: TreePointInfo[] = [];
+      const visit = (nodes: ReturnType<SessionLike["sessionManager"]["getTree"]>, depth: number) => {
+        for (const node of nodes) {
+          points.push({
+            entryId: node.entry.id,
+            depth,
+            current: node.entry.id === leafId,
+            label: treeEntryLabel(node.entry, node.label).slice(0, 120),
+          });
+          visit(node.children as ReturnType<SessionLike["sessionManager"]["getTree"]>, depth + 1);
+        }
+      };
+      visit(session.sessionManager.getTree(), 0);
+      return points.slice(-100);
+    });
+  }
+
+  /** 在当前会话文件内切换树节点；默认不生成被放弃分支的摘要 */
+  async navigateTree(
+    userId: string,
+    entryId: string,
+    options?: { summarize?: boolean; customInstructions?: string },
+  ): Promise<TreeNavigateResultInfo> {
+    return this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const session = this.session(entry);
+      const points = session.sessionManager.getTree();
+      const contains = (nodes: typeof points): boolean => nodes.some(
+        (node) => node.entry.id === entryId || contains(node.children as typeof points),
+      );
+      if (!contains(points)) throw new Error("会话树节点不存在或不属于当前会话。");
+      if (session.sessionManager.getLeafId() === entryId) throw new Error("当前已经位于该节点。");
+
+      const result = await session.navigateTree(entryId, {
+        summarize: options?.summarize ?? false,
+        customInstructions: options?.customInstructions,
+      });
+      if (result.cancelled) throw new Error("会话树切换已取消。");
+      if (result.aborted) throw new Error("会话树切换已中止。");
+      entry.lastAccess = Date.now();
+      const model = session.model;
+      if (!model) throw new Error("切换后的会话没有可用模型");
+      return {
+        id: session.sessionId,
+        file: session.sessionFile,
+        name: session.sessionName,
+        model: { provider: model.provider, id: model.id, name: model.name, current: true },
+        context: session.getContextUsage(),
+        editorText: result.editorText,
+      };
     });
   }
 

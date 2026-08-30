@@ -140,6 +140,57 @@ export class CommandService {
     });
 
     this.register({
+      name: "name",
+      description: "查看或设置当前会话名称",
+      usage: "/name [名称]",
+      run: async (ctx) => {
+        const name = ctx.args.trim();
+        if (!name) {
+          const current = await ctx.chat.getSessionName(ctx.user.userId);
+          return current
+            ? { title: "会话名称", text: current }
+            : { title: "会话名称", text: "当前会话尚未命名。使用 `/name 名称` 设置。" };
+        }
+        const saved = await ctx.chat.setSessionName(ctx.user.userId, name);
+        return {
+          title: "会话名称已设置",
+          text: saved === name ? saved : `${saved}\n原名称已按 pi 规则规范化。`,
+        };
+      },
+    });
+
+    this.register({
+      name: "fork",
+      description: "从历史用户消息处分叉会话",
+      usage: "/fork [序号|entryId]",
+      run: async (ctx) => this.handleForkCommand(ctx),
+    });
+
+    this.register({
+      name: "clone",
+      description: "从当前节点克隆新会话",
+      usage: "/clone",
+      run: async (ctx) => {
+        const cloned = await ctx.chat.cloneSession(ctx.user.userId);
+        return {
+          title: "会话已克隆",
+          text: [
+            `会话 ID：${cloned.id}`,
+            `模型：${modelValue(cloned.model)}`,
+            `上下文：${contextValue(cloned.context)}`,
+          ].join("\n"),
+        };
+      },
+    });
+
+    this.register({
+      name: "tree",
+      description: "查看或切换当前会话树节点",
+      usage: "/tree [序号|entryId]",
+      run: async (ctx) => this.handleTreeCommand(ctx),
+    });
+
+    this.register({
       name: "abort",
       description: "中止当前生成并取消等待请求",
       usage: "/abort",
@@ -353,6 +404,127 @@ export class CommandService {
         options: current.available.map((level, index) => ({
           label: `${String(index + 1).padStart(2, "0")} · ${thinkingLabel(level)}`,
           value: level,
+        })),
+      },
+    };
+  }
+
+  private async handleForkCommand(ctx: CommandContext): Promise<CommandResult> {
+    const points = await ctx.chat.listForkPoints(ctx.user.userId);
+    if (points.length === 0) {
+      return { title: "分叉会话", text: "当前会话没有可用于分叉的用户消息。" };
+    }
+
+    const arg = ctx.args.trim();
+    if (arg) {
+      const selected = /^\d+$/.test(arg)
+        ? points[Number(arg) - 1]
+        : points.find((point) => point.entryId === arg || point.entryId.startsWith(arg));
+      if (!selected) throw new Error(`分叉位置不存在或序号超出范围: ${arg}`);
+      const forked = await ctx.chat.forkSession(ctx.user.userId, selected.entryId);
+      return {
+        title: "会话已分叉",
+        text: [
+          `分叉位置：${selected.text.replace(/\s+/g, " ").trim().slice(0, 120)}`,
+          `新会话 ID：${forked.id}`,
+          `模型：${modelValue(forked.model)}`,
+          ...(forked.selectedText
+            ? ["", "待编辑消息：", forked.selectedText]
+            : []),
+        ].join("\n"),
+      };
+    }
+
+    const lines = points.map((point, index) =>
+      `${String(index + 1).padStart(2, " ")}. ${point.text.replace(/\s+/g, " ").trim().slice(0, 100)}`,
+    );
+    return {
+      title: "分叉会话",
+      text: "请选择从哪条历史用户消息之前创建独立会话。也可发送 `/fork 2`。",
+      fallbackText: ["可分叉位置（发送 `/fork 序号`）：", ...lines].join("\n"),
+      interaction: {
+        type: "picker",
+        action: "session.fork",
+        placeholder: "选择分叉位置",
+        options: points.map((point, index) => ({
+          label: `${String(index + 1).padStart(2, "0")} · ${point.text.replace(/\s+/g, " ").trim().slice(0, 88)}`,
+          value: point.entryId,
+        })),
+      },
+    };
+  }
+
+  private async handleTreeCommand(ctx: CommandContext): Promise<CommandResult> {
+    const points = await ctx.chat.listTreePoints(ctx.user.userId);
+    if (points.length === 0) {
+      return { title: "会话树", text: "当前会话还没有可浏览的节点。" };
+    }
+
+    const arg = ctx.args.trim();
+    if (arg) {
+      const [reference, mode = "ask"] = arg.split(/\s+/, 2);
+      const selected = /^\d+$/.test(reference)
+        ? points[Number(reference) - 1]
+        : points.find((point) => point.entryId === reference || point.entryId.startsWith(reference));
+      if (!selected) throw new Error(`会话树节点不存在或序号超出范围: ${reference}`);
+      if (selected.current) return { title: "会话树", text: "当前已经位于该节点。" };
+      if (mode === "ask") {
+        return {
+          title: "切换会话树",
+          text: `目标节点：${selected.label}\n请选择是否为被放弃的当前分支生成摘要。`,
+          fallbackText: [
+            `目标节点：${selected.label}`,
+            `发送 \`/tree ${selected.entryId} no-summary\` 直接切换。`,
+            `发送 \`/tree ${selected.entryId} summarize\` 生成分支摘要后切换。`,
+          ].join("\n"),
+          interaction: {
+            type: "picker",
+            action: "session.tree.confirm",
+            placeholder: "选择分支处理方式",
+            options: [
+              { label: "不生成摘要，直接切换", value: `${selected.entryId}|no-summary` },
+              { label: "生成摘要后切换", value: `${selected.entryId}|summarize` },
+            ],
+          },
+        };
+      }
+      if (mode !== "no-summary" && mode !== "summarize") {
+        throw new Error("用法：/tree <序号|entryId> [no-summary|summarize]");
+      }
+      const navigated = await ctx.chat.navigateTree(ctx.user.userId, selected.entryId, {
+        summarize: mode === "summarize",
+      });
+      return {
+        title: "会话树已切换",
+        text: [
+          `节点：${selected.label}`,
+          `分支摘要：${mode === "summarize" ? "已生成" : "未生成"}`,
+          `模型：${modelValue(navigated.model)}`,
+          `上下文：${contextValue(navigated.context)}`,
+          ...(navigated.editorText ? ["", "待编辑消息：", navigated.editorText] : []),
+        ].join("\n"),
+      };
+    }
+
+    const lines = points.map((point, index) =>
+      `${String(index + 1).padStart(2, " ")}. ${point.current ? "* " : "  "}${"  ".repeat(point.depth)}${point.label}`,
+    );
+    const current = points.find((point) => point.current);
+    return {
+      title: "会话树",
+      text: [
+        current ? `当前节点：${current.label}` : "当前节点未找到。",
+        "请选择要切换到的节点。也可发送 `/tree 2`。",
+      ].join("\n"),
+      fallbackText: ["会话树（发送 `/tree 序号` 切换）：", ...lines].join("\n"),
+      interaction: {
+        type: "picker",
+        action: "session.tree",
+        placeholder: "选择会话树节点",
+        selectedValue: current?.entryId,
+        options: points.map((point, index) => ({
+          label: `${String(index + 1).padStart(2, "0")} · ${"· ".repeat(Math.min(point.depth, 5))}${point.label}`,
+          value: point.entryId,
         })),
       },
     };

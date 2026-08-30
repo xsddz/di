@@ -234,6 +234,9 @@ export class FeishuAdapter implements PlatformAdapter {
     if (
       action !== "model.select" &&
       action !== "session.select" &&
+      action !== "session.fork" &&
+      action !== "session.tree" &&
+      action !== "session.tree.confirm" &&
       action !== "file.select" &&
       action !== "thinking.select"
     ) return;
