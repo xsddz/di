@@ -343,7 +343,7 @@ async function createUserSession(userId: string, cwd: string) {
 | 结构化结果 | 飞书实现 |
 |-----------|----------|
 | `text` | Card 2.0 主内容区（不支持卡片的渠道降级为文本） |
-| `picker`（选择） | `select_static` 下拉选择（当前用于 `/model`），回调走 `card.action.trigger` |
+| `picker`（选择） | `select_static` 下拉选择（当前用于 `/model` 和 `/resume`），回调走 `card.action.trigger` |
 | `file` | 文件消息（待实现） |
 | `confirm` | 卡片确认按钮（待实现） |
 

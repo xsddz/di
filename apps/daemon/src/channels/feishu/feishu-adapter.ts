@@ -98,8 +98,9 @@ export class FeishuAdapter implements PlatformAdapter {
 
     const startedAt = Date.now();
     let cardMessageId: string | undefined;
-    // 只有模型对话需要等待反馈；纯命令直接计算并回复结果，不展示“正在思考”
-    if (!text.startsWith("/")) {
+    // 普通对话和会调用模型的 /compact 需要等待反馈；其余本地命令直接回复。
+    const needsPending = !text.startsWith("/") || /^\/compact(?:\s|$)/i.test(text);
+    if (needsPending) {
       try {
         const sent = await this.channel.send(
           message.chatId,
@@ -151,7 +152,7 @@ export class FeishuAdapter implements PlatformAdapter {
 
     if (!event.action.option) return;
 
-    if (action !== "model.select") return;
+    if (action !== "model.select" && action !== "session.select") return;
 
     const startedAt = Date.now();
     let result: OutgoingMessage;

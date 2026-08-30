@@ -100,6 +100,7 @@ interface IncomingInteraction {
 | action | value | 说明 |
 |--------|-------|------|
 | `model.select` | `provider/modelId` | 切换用户当前模型 |
+| `session.select` | 完整 session ID | 恢复当前用户的一条历史会话 |
 
 **禁止做法**：渠道把交互拼成 `/model xxx` 文本回灌核心。渠道必须上报结构化 action，核心统一执行。
 
@@ -286,7 +287,7 @@ core 只看见：
 
 ```ts
 { type: "interaction", platform: "feishu", platformUserId,
-  action: "model.select", value: "provider/modelId" }
+  action: "model.select" | "session.select", value: string }
 ```
 
 因此当前仍符合“飞书渠道自闭环”的设计，而且比此前拼接命令文本的实现边界更清晰。

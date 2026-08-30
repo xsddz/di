@@ -1,22 +1,29 @@
 /**
- * ChatService：会话创建、缓存、模型切换与对话执行。
+ * ChatService：会话运行时、缓存、模型切换与对话执行。
  *
- * 每用户一组 pi 实例级组件（SessionManager / ResourceLoader /
- * ModelRuntime / SettingsManager），家目录内隔离。同一用户的全部会话操作
- * 通过独立队列串行执行，不同用户可以并行。
+ * 每用户一组 pi AgentSessionRuntime，可正确执行 new/resume 等会话替换。
+ * 普通操作按用户串行；abort 可绕过队列立即中止当前生成，并使尚未开始的旧请求失效。
  */
 import {
-  createAgentSession,
-  DefaultResourceLoader,
+  createAgentSessionFromServices,
+  createAgentSessionRuntime,
+  createAgentSessionServices,
   ModelRuntime,
   SessionManager,
   SettingsManager,
+} from "@earendil-works/pi-coding-agent";
+import type {
+  AgentSessionRuntime,
+  CompactionResult,
+  CreateAgentSessionRuntimeFactory,
+  SessionInfo,
 } from "@earendil-works/pi-coding-agent";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ConfigService } from "../config/config-service.js";
 import type { UserSpace } from "../userspace/user-space.js";
 
 const IDLE_MS = 30 * 60 * 1000;
+const MAX_RESUME_SESSIONS = 100;
 
 type AnyModel = Model<Api>;
 
@@ -30,16 +37,28 @@ interface SessionLike {
   prompt(text: string): Promise<void>;
   setModel(model: AnyModel): Promise<void>;
   getContextUsage(): ContextUsageInfo | undefined;
+  compact(customInstructions?: string): Promise<CompactionResult>;
+  abortCompaction(): void;
+  abort(): Promise<void>;
   dispose(): void;
-  messages: unknown[];
-  model?: AnyModel;
+  readonly isStreaming: boolean;
+  readonly messages: unknown[];
+  readonly model?: AnyModel;
+  readonly sessionId: string;
+  readonly sessionFile?: string;
+  readonly sessionName?: string;
 }
 
 interface CacheEntry {
-  session: SessionLike;
-  modelRuntime: ModelRuntime;
-  settingsManager: SettingsManager;
+  runtime: AgentSessionRuntime;
   lastAccess: number;
+}
+
+class QueueCancelledError extends Error {
+  constructor() {
+    super("请求已由 /abort 取消。");
+    this.name = "QueueCancelledError";
+  }
 }
 
 export interface ModelInfo {
@@ -51,35 +70,70 @@ export interface ModelInfo {
 
 export interface ChatReply {
   text: string;
+  aborted: boolean;
   model: { provider: string; id: string };
   context: ContextUsageInfo | undefined;
 }
 
 export interface SessionStatusInfo {
+  id: string;
+  file?: string;
+  name?: string;
   model: ModelInfo;
   context: ContextUsageInfo | undefined;
 }
 
+export interface SavedSessionInfo {
+  id: string;
+  path: string;
+  name?: string;
+  firstMessage: string;
+  messageCount: number;
+  created: Date;
+  modified: Date;
+  current: boolean;
+}
+
+export interface AbortResult {
+  aborted: boolean;
+  clearedQueuedRequests: boolean;
+}
+
+export interface CompactResultInfo {
+  tokensBefore: number;
+  estimatedTokensAfter?: number;
+  context: ContextUsageInfo | undefined;
+  model: ModelInfo;
+}
+
 /** 从消息列表提取最后一条 assistant 消息的文本 */
-export function extractAssistantText(messages: unknown[]): string {
+function lastAssistant(messages: unknown[]):
+  | { content?: Array<{ type?: string; text?: string }>; stopReason?: string }
+  | undefined {
   for (let i = messages.length - 1; i >= 0; i--) {
-    const m = messages[i] as
-      | { role?: string; content?: Array<{ type?: string; text?: string }> }
+    const message = messages[i] as
+      | { role?: string; content?: Array<{ type?: string; text?: string }>; stopReason?: string }
       | undefined;
-    if (m?.role === "assistant" && Array.isArray(m.content)) {
-      return m.content
-        .filter((b) => b.type === "text")
-        .map((b) => b.text ?? "")
-        .join("")
-        .trim();
-    }
+    if (message?.role === "assistant") return message;
   }
-  return "";
+  return undefined;
+}
+
+export function extractAssistantText(messages: unknown[]): string {
+  const message = lastAssistant(messages);
+  if (!Array.isArray(message?.content)) return "";
+  return message.content
+    .filter((block) => block.type === "text")
+    .map((block) => block.text ?? "")
+    .join("")
+    .trim();
 }
 
 export class ChatService {
   private cache = new Map<string, CacheEntry>();
   private userQueues = new Map<string, Promise<void>>();
+  private queueGenerations = new Map<string, number>();
+  private activeOperations = new Map<string, "chat" | "compact">();
   private sweeper: ReturnType<typeof setInterval> | null = null;
 
   constructor(
@@ -87,13 +141,17 @@ export class ChatService {
     private readonly configService: ConfigService,
   ) {}
 
+  private session(entry: CacheEntry): SessionLike {
+    return entry.runtime.session as unknown as SessionLike;
+  }
+
   private startSweeper(): void {
     if (this.sweeper) return;
     this.sweeper = setInterval(() => {
       const now = Date.now();
       for (const [key, entry] of this.cache) {
-        if (now - entry.lastAccess > IDLE_MS) {
-          entry.session.dispose();
+        if (now - entry.lastAccess > IDLE_MS && !this.session(entry).isStreaming) {
+          void entry.runtime.dispose();
           this.cache.delete(key);
         }
       }
@@ -101,52 +159,78 @@ export class ChatService {
     this.sweeper.unref?.();
   }
 
-  private async createEntry(userId: string): Promise<CacheEntry> {
-    const cwd = this.userSpace.workspace(userId);
-    const agentDir = this.userSpace.agentDir(userId);
-    const sessionManager = SessionManager.create(cwd, this.userSpace.sessionsDir(userId));
-    const settingsManager = SettingsManager.create(cwd, agentDir);
-    const modelRuntime = await this.configService.createModelRuntime(userId);
+  private async ensureDefaultModel(
+    settingsManager: SettingsManager,
+    modelRuntime: ModelRuntime,
+  ): Promise<void> {
+    if (settingsManager.getDefaultModel()) return;
+    const configured = await this.configService.getGlobalDefaultModel();
+    let chosen: { provider: string; id: string } | undefined = configured ?? undefined;
+    if (!chosen) {
+      const first = (await modelRuntime.getAvailable())[0];
+      if (first) chosen = { provider: first.provider, id: first.id };
+    }
+    if (!chosen) throw new Error("没有可用的模型：请配置 models.json 与 auth.json");
+    settingsManager.setDefaultModelAndProvider(chosen.provider, chosen.id);
+    await settingsManager.flush();
+  }
 
-    // 首次使用：优先全局默认模型，否则取第一个有凭据的可用模型
-    if (!settingsManager.getDefaultModel()) {
-      const configured = await this.configService.getGlobalDefaultModel();
-      let chosen: { provider: string; id: string } | undefined = configured ?? undefined;
-      if (!chosen) {
-        const first = (await modelRuntime.getAvailable())[0];
-        if (first) chosen = { provider: first.provider, id: first.id };
-      }
-      if (!chosen) {
-        throw new Error("没有可用的模型：请配置 models.json 与 auth.json");
-      }
-      settingsManager.setDefaultModelAndProvider(chosen.provider, chosen.id);
-      await settingsManager.flush();
+  private resolveInitialModel(
+    sessionManager: SessionManager,
+    settingsManager: SettingsManager,
+    modelRuntime: ModelRuntime,
+  ): AnyModel {
+    const restored = sessionManager.buildSessionContext().model;
+    if (restored) {
+      const restoredModel = modelRuntime.getModel(restored.provider, restored.modelId);
+      if (restoredModel) return restoredModel;
     }
 
     const provider = settingsManager.getDefaultProvider();
     const modelId = settingsManager.getDefaultModel();
-    const selectedModel = provider && modelId ? modelRuntime.getModel(provider, modelId) : undefined;
-    if (!selectedModel) {
+    const fallback = provider && modelId ? modelRuntime.getModel(provider, modelId) : undefined;
+    if (!fallback) {
       throw new Error(`默认模型不存在: ${provider ?? "(未设置)"}/${modelId ?? "(未设置)"}`);
     }
+    return fallback;
+  }
 
-    const loader = new DefaultResourceLoader({ cwd, agentDir, settingsManager });
-    await loader.reload();
-    const { session } = await createAgentSession({
-      sessionManager,
-      resourceLoader: loader,
-      settingsManager,
-      modelRuntime,
-      // 自定义 provider 必须显式传入，避免 SDK 自动选择回退为 unknown/unknown
-      model: selectedModel,
-    });
-
-    return {
-      session: session as unknown as SessionLike,
-      modelRuntime,
-      settingsManager,
-      lastAccess: Date.now(),
+  private runtimeFactory(userId: string): CreateAgentSessionRuntimeFactory {
+    return async ({ cwd, sessionManager, sessionStartEvent }) => {
+      const agentDir = this.userSpace.agentDir(userId);
+      const settingsManager = SettingsManager.create(cwd, agentDir);
+      const modelRuntime = await this.configService.createModelRuntime(userId);
+      await this.ensureDefaultModel(settingsManager, modelRuntime);
+      const services = await createAgentSessionServices({
+        cwd,
+        agentDir,
+        settingsManager,
+        modelRuntime,
+      });
+      const model = this.resolveInitialModel(sessionManager, settingsManager, modelRuntime);
+      return {
+        ...(await createAgentSessionFromServices({
+          services,
+          sessionManager,
+          sessionStartEvent,
+          // 自定义 provider 必须显式传入，避免回退为 unknown/unknown
+          model,
+        })),
+        services,
+        diagnostics: services.diagnostics,
+      };
     };
+  }
+
+  private async createEntry(userId: string): Promise<CacheEntry> {
+    const cwd = this.userSpace.workspace(userId);
+    const agentDir = this.userSpace.agentDir(userId);
+    const runtime = await createAgentSessionRuntime(this.runtimeFactory(userId), {
+      cwd,
+      agentDir,
+      sessionManager: SessionManager.create(cwd, this.userSpace.sessionsDir(userId)),
+    });
+    return { runtime, lastAccess: Date.now() };
   }
 
   private async getEntry(userId: string): Promise<CacheEntry> {
@@ -164,7 +248,13 @@ export class ChatService {
 
   private enqueueForUser<T>(userId: string, task: () => Promise<T>): Promise<T> {
     const previous = this.userQueues.get(userId) ?? Promise.resolve();
-    const result = previous.catch(() => undefined).then(task);
+    const generation = this.queueGenerations.get(userId) ?? 0;
+    const result = previous.catch(() => undefined).then(async () => {
+      if ((this.queueGenerations.get(userId) ?? 0) !== generation) {
+        throw new QueueCancelledError();
+      }
+      return task();
+    });
     const tail = result.then(
       () => undefined,
       () => undefined,
@@ -180,15 +270,64 @@ export class ChatService {
   async chat(userId: string, text: string): Promise<ChatReply> {
     return this.enqueueForUser(userId, async () => {
       const entry = await this.getEntry(userId);
-      await entry.session.prompt(text);
-      const model = entry.session.model;
+      const session = this.session(entry);
+      this.activeOperations.set(userId, "chat");
+      try {
+        await session.prompt(text);
+        const model = session.model;
+        return {
+          text: extractAssistantText(session.messages),
+          aborted: lastAssistant(session.messages)?.stopReason === "aborted",
+          model: { provider: model?.provider ?? "unknown", id: model?.id ?? "unknown" },
+          context: session.getContextUsage(),
+        };
+      } finally {
+        if (this.activeOperations.get(userId) === "chat") this.activeOperations.delete(userId);
+      }
+    });
+  }
+
+  /** 立即中止活跃生成，并取消尚未开始的旧队列任务 */
+  async abort(userId: string): Promise<AbortResult> {
+    const previous = this.userQueues.get(userId);
+    this.queueGenerations.set(userId, (this.queueGenerations.get(userId) ?? 0) + 1);
+
+    const entry = this.cache.get(userId);
+    const session = entry ? this.session(entry) : undefined;
+    const operation = this.activeOperations.get(userId);
+    if (operation === "chat") await session?.abort();
+    if (operation === "compact") session?.abortCompaction();
+    return {
+      aborted: operation !== undefined,
+      clearedQueuedRequests: previous !== undefined,
+    };
+  }
+
+  /** 使用当前模型手动压缩上下文 */
+  async compact(userId: string, instructions?: string): Promise<CompactResultInfo> {
+    return this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const session = this.session(entry);
+      if (session.messages.length === 0) throw new Error("当前会话没有可压缩的上下文。");
+      let result: CompactionResult;
+      this.activeOperations.set(userId, "compact");
+      try {
+        result = await session.compact(instructions || undefined);
+      } catch (error) {
+        if (error instanceof Error && error.message.includes("Nothing to compact")) {
+          throw new Error("当前上下文较短，暂不需要压缩。");
+        }
+        throw error;
+      } finally {
+        if (this.activeOperations.get(userId) === "compact") this.activeOperations.delete(userId);
+      }
+      const model = session.model;
+      if (!model) throw new Error("当前会话没有可用模型");
       return {
-        text: extractAssistantText(entry.session.messages),
-        model: {
-          provider: model?.provider ?? "unknown",
-          id: model?.id ?? "unknown",
-        },
-        context: entry.session.getContextUsage(),
+        tokensBefore: result.tokensBefore,
+        estimatedTokensAfter: result.estimatedTokensAfter,
+        context: session.getContextUsage(),
+        model: { provider: model.provider, id: model.id, name: model.name, current: true },
       };
     });
   }
@@ -197,8 +336,8 @@ export class ChatService {
   async listModels(userId: string): Promise<ModelInfo[]> {
     return this.enqueueForUser(userId, async () => {
       const entry = await this.getEntry(userId);
-      const current = entry.session.model;
-      const available = await entry.modelRuntime.getAvailable();
+      const current = this.session(entry).model;
+      const available = await entry.runtime.services.modelRuntime.getAvailable();
       return available.map((model) => ({
         provider: model.provider,
         id: model.id,
@@ -212,17 +351,16 @@ export class ChatService {
   async switchModel(userId: string, provider: string, modelId: string): Promise<ModelInfo> {
     return this.enqueueForUser(userId, async () => {
       const entry = await this.getEntry(userId);
-      const model = entry.modelRuntime.getModel(provider, modelId);
+      const { modelRuntime, settingsManager } = entry.runtime.services;
+      const model = modelRuntime.getModel(provider, modelId);
       if (!model) throw new Error(`模型不存在: ${provider}/${modelId}`);
-
       const hasAuth =
-        entry.modelRuntime.hasConfiguredAuth(provider) ||
-        (await entry.modelRuntime.checkAuth(provider)) !== undefined;
+        modelRuntime.hasConfiguredAuth(provider) || (await modelRuntime.checkAuth(provider)) !== undefined;
       if (!hasAuth) throw new Error(`模型 ${provider}/${modelId} 没有可用凭据`);
 
-      await entry.session.setModel(model);
-      entry.settingsManager.setDefaultModelAndProvider(provider, modelId);
-      await entry.settingsManager.flush();
+      await this.session(entry).setModel(model);
+      settingsManager.setDefaultModelAndProvider(provider, modelId);
+      await settingsManager.flush();
       entry.lastAccess = Date.now();
       return { provider, id: modelId, name: model.name, current: true };
     });
@@ -230,8 +368,7 @@ export class ChatService {
 
   async getCurrentModel(userId: string): Promise<ModelInfo> {
     return this.enqueueForUser(userId, async () => {
-      const entry = await this.getEntry(userId);
-      const model = entry.session.model;
+      const model = this.session(await this.getEntry(userId)).model;
       if (!model) throw new Error("当前会话没有可用模型");
       return { provider: model.provider, id: model.id, name: model.name, current: true };
     });
@@ -240,23 +377,80 @@ export class ChatService {
   async getSessionStatus(userId: string): Promise<SessionStatusInfo> {
     return this.enqueueForUser(userId, async () => {
       const entry = await this.getEntry(userId);
-      const model = entry.session.model;
+      const session = this.session(entry);
+      const model = session.model;
       if (!model) throw new Error("当前会话没有可用模型");
       return {
+        id: session.sessionId,
+        file: session.sessionFile,
+        name: session.sessionName,
         model: { provider: model.provider, id: model.id, name: model.name, current: true },
-        context: entry.session.getContextUsage(),
+        context: session.getContextUsage(),
       };
     });
   }
 
-  /** 串行释放当前会话；下一条消息会创建新会话 */
+  /** 列出当前用户工作区的历史会话，最近修改优先 */
+  async listSessions(userId: string): Promise<SavedSessionInfo[]> {
+    return this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const currentPath = this.session(entry).sessionFile;
+      const sessions: SessionInfo[] = await SessionManager.list(
+        this.userSpace.workspace(userId),
+        this.userSpace.sessionsDir(userId),
+      );
+      return sessions
+        .sort((a, b) => b.modified.getTime() - a.modified.getTime())
+        .slice(0, MAX_RESUME_SESSIONS)
+        .map((session) => ({
+          id: session.id,
+          path: session.path,
+          name: session.name,
+          firstMessage: session.firstMessage,
+          messageCount: session.messageCount,
+          created: session.created,
+          modified: session.modified,
+          current: session.path === currentPath,
+        }));
+    });
+  }
+
+  /** 通过用户会话列表中的稳定 session id 恢复历史会话 */
+  async resumeSession(userId: string, sessionId: string): Promise<SessionStatusInfo> {
+    return this.enqueueForUser(userId, async () => {
+      const sessions = await SessionManager.list(
+        this.userSpace.workspace(userId),
+        this.userSpace.sessionsDir(userId),
+      );
+      const selected = sessions.find((session) => session.id === sessionId);
+      if (!selected) throw new Error("会话不存在或不属于当前用户。");
+
+      const entry = await this.getEntry(userId);
+      const result = await entry.runtime.switchSession(selected.path, {
+        cwdOverride: this.userSpace.workspace(userId),
+      });
+      if (result.cancelled) throw new Error("会话恢复已取消。");
+      entry.lastAccess = Date.now();
+      const session = this.session(entry);
+      const model = session.model;
+      if (!model) throw new Error("恢复后的会话没有可用模型");
+      return {
+        id: session.sessionId,
+        file: session.sessionFile,
+        name: session.sessionName,
+        model: { provider: model.provider, id: model.id, name: model.name, current: true },
+        context: session.getContextUsage(),
+      };
+    });
+  }
+
+  /** 使用 runtime 正确创建新会话并触发扩展生命周期 */
   async resetSession(userId: string): Promise<void> {
     await this.enqueueForUser(userId, async () => {
-      const entry = this.cache.get(userId);
-      if (entry) {
-        entry.session.dispose();
-        this.cache.delete(userId);
-      }
+      const entry = await this.getEntry(userId);
+      const result = await entry.runtime.newSession();
+      if (result.cancelled) throw new Error("新会话创建已取消。");
+      entry.lastAccess = Date.now();
     });
   }
 
@@ -264,7 +458,9 @@ export class ChatService {
     if (this.sweeper) clearInterval(this.sweeper);
     await Promise.allSettled(this.userQueues.values());
     this.userQueues.clear();
-    for (const entry of this.cache.values()) entry.session.dispose();
+    this.queueGenerations.clear();
+    this.activeOperations.clear();
+    await Promise.allSettled([...this.cache.values()].map((entry) => entry.runtime.dispose()));
     this.cache.clear();
   }
 }

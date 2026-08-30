@@ -26,7 +26,9 @@ function buildStatusLine(message: OutgoingMessage, elapsedMs?: number): string {
   if (!status) return "";
 
   const parts: string[] = [];
-  if (status.state === "error") parts.push(status.label || "失败");
+  if (status.state === "error" || status.state === "info") {
+    parts.push(status.label || (status.state === "error" ? "失败" : "提示"));
+  }
   for (const field of status.fields ?? []) {
     parts.push(`${field.label} ${field.value}`);
   }
@@ -52,7 +54,7 @@ export function buildFeishuCard(message: OutgoingMessage, elapsedMs?: number): o
   if (message.interaction?.type === "picker") {
     elements.push({
       tag: "select_static",
-      element_id: "model_picker",
+      element_id: "di_picker",
       name: message.interaction.action,
       width: "fill",
       placeholder: { tag: "plain_text", content: message.interaction.placeholder },

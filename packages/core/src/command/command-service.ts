@@ -39,6 +39,22 @@ function contextValue(context: { tokens: number | null; contextWindow: number; p
   return `${compactTokens(context.tokens)}/${compactTokens(context.contextWindow)}${percent}`;
 }
 
+function sessionTitle(session: { name?: string; firstMessage: string; id: string }): string {
+  const text = session.name || session.firstMessage || `会话 ${session.id.slice(0, 8)}`;
+  return text.replace(/\s+/g, " ").trim().slice(0, 64);
+}
+
+function localDate(date: Date): string {
+  return new Intl.DateTimeFormat("zh-CN", {
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).format(date);
+}
+
 export class CommandService {
   private commands = new Map<string, CommandDef>();
 
@@ -80,9 +96,70 @@ export class CommandService {
         await ctx.chat.resetSession(ctx.user.userId);
         return {
           title: "新会话",
-          text: "已清空当前对话上下文，下一条消息将进入新会话。",
+          text: "已创建新会话，下一条消息将使用空白上下文。",
         };
       },
+    });
+
+    this.register({
+      name: "abort",
+      description: "中止当前生成并取消等待请求",
+      usage: "/abort",
+      run: async (ctx) => {
+        const result = await ctx.chat.abort(ctx.user.userId);
+        return {
+          title: "中止请求",
+          text: result.aborted
+            ? "已中止当前生成，并取消尚未开始的等待请求。"
+            : result.clearedQueuedRequests
+              ? "当前没有生成中的请求；已取消尚未开始的等待请求。"
+              : "当前没有正在生成或等待中的请求。",
+        };
+      },
+    });
+
+    this.register({
+      name: "compact",
+      description: "压缩当前会话上下文",
+      usage: "/compact [压缩重点]",
+      run: async (ctx) => {
+        try {
+          const result = await ctx.chat.compact(ctx.user.userId, ctx.args);
+          return {
+            title: "上下文已压缩",
+            text: [
+              `压缩前：${compactTokens(result.tokensBefore)} tokens`,
+              result.estimatedTokensAfter !== undefined
+                ? `压缩后估算：${compactTokens(result.estimatedTokensAfter)} tokens`
+                : "上下文摘要已写入当前会话。",
+            ].filter(Boolean).join("\n"),
+            status: {
+              state: "success",
+              label: "压缩完成",
+              fields: [
+                { label: "模型", value: modelValue(result.model) },
+                { label: "上下文", value: contextValue(result.context) },
+              ],
+            },
+          };
+        } catch (error) {
+          if (
+            error instanceof Error &&
+            (error.message === "当前上下文较短，暂不需要压缩。" ||
+              error.message === "当前会话没有可压缩的上下文。")
+          ) {
+            return { title: "无需压缩", text: error.message };
+          }
+          throw error;
+        }
+      },
+    });
+
+    this.register({
+      name: "resume",
+      description: "查看或恢复历史会话",
+      usage: "/resume [序号|sessionId]",
+      run: async (ctx) => this.handleResumeCommand(ctx),
     });
 
     this.register({
@@ -148,6 +225,57 @@ export class CommandService {
 
   isCommand(text: string): boolean {
     return text.startsWith("/");
+  }
+
+  private async handleResumeCommand(ctx: CommandContext): Promise<CommandResult> {
+    const sessions = await ctx.chat.listSessions(ctx.user.userId);
+    if (sessions.length === 0) {
+      return { title: "历史会话", text: "当前没有可恢复的历史会话。" };
+    }
+
+    const arg = ctx.args.trim();
+    if (arg) {
+      const selected = /^\d+$/.test(arg)
+        ? sessions[Number(arg) - 1]
+        : sessions.find((session) => session.id === arg || session.id.startsWith(arg));
+      if (!selected) throw new Error(`会话不存在或序号超出范围: ${arg}`);
+      const resumed = await ctx.chat.resumeSession(ctx.user.userId, selected.id);
+      return {
+        title: "会话已恢复",
+        text: [
+          `会话：${sessionTitle(selected)}`,
+          `会话 ID：${resumed.id}`,
+          `模型：${modelValue(resumed.model)}`,
+          `上下文：${contextValue(resumed.context)}`,
+        ].join("\n"),
+      };
+    }
+
+    const lines = sessions.map((session, index) =>
+      `${String(index + 1).padStart(2, " ")}. ${session.current ? "* " : "  "}${sessionTitle(session)} — ${localDate(session.modified)} — ${session.messageCount} 条消息`,
+    );
+    const current = sessions.find((session) => session.current);
+    return {
+      title: "恢复历史会话",
+      text: [
+        current ? `当前会话：${sessionTitle(current)}` : "当前会话尚未写入消息。",
+        "请选择下方会话。也可发送 `/resume 2` 按序号恢复。",
+      ].join("\n"),
+      fallbackText: [
+        "历史会话（发送 `/resume 序号` 恢复）：",
+        ...lines,
+      ].join("\n"),
+      interaction: {
+        type: "picker",
+        action: "session.select",
+        placeholder: "选择要恢复的历史会话",
+        selectedValue: current?.id,
+        options: sessions.map((session, index) => ({
+          label: `${String(index + 1).padStart(2, "0")} · ${sessionTitle(session)} · ${localDate(session.modified)}`,
+          value: session.id,
+        })),
+      },
+    };
   }
 
   private async handleModelCommand(ctx: CommandContext): Promise<CommandResult> {

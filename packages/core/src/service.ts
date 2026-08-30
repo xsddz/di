@@ -79,6 +79,8 @@ export class PiService {
     switch (action) {
       case "model.select":
         return this.command.execute(user, `/model ${value}`);
+      case "session.select":
+        return this.command.execute(user, `/resume ${value}`);
       default:
         return {
           title: "不支持的操作",
@@ -125,6 +127,13 @@ export class PiService {
     // 普通对话
     try {
       const reply = await this.chat.chat(user.userId, trimmed);
+      if (reply.aborted) {
+        return {
+          title: "请求已中止",
+          text: reply.text || "当前生成已停止。",
+          status: { state: "info", label: "已中止" },
+        };
+      }
       return {
         title: "AI 助手",
         text: reply.text || "模型没有返回文本内容。",
@@ -138,6 +147,13 @@ export class PiService {
         },
       };
     } catch (error) {
+      if (error instanceof Error && error.name === "QueueCancelledError") {
+        return {
+          title: "请求已取消",
+          text: "这条等待中的请求已由 /abort 取消。",
+          status: { state: "info", label: "已取消" },
+        };
+      }
       console.error(`[chat] user=${user.userId} error:`, error);
       return {
         title: "处理失败",
