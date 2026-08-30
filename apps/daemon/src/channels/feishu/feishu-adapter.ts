@@ -84,15 +84,18 @@ export class FeishuAdapter implements PlatformAdapter {
 
     const startedAt = Date.now();
     let cardMessageId: string | undefined;
-    try {
-      const sent = await this.channel.send(
-        message.chatId,
-        { card: buildPendingCard() },
-        { replyTo: message.messageId },
-      );
-      cardMessageId = sent.messageId;
-    } catch (error) {
-      console.error("[feishu] 发送占位卡片失败，将在完成后直接回复:", error);
+    // 只有模型对话需要等待反馈；纯命令直接计算并回复结果，不展示“正在思考”
+    if (!text.startsWith("/")) {
+      try {
+        const sent = await this.channel.send(
+          message.chatId,
+          { card: buildPendingCard() },
+          { replyTo: message.messageId },
+        );
+        cardMessageId = sent.messageId;
+      } catch (error) {
+        console.error("[feishu] 发送占位卡片失败，将在完成后直接回复:", error);
+      }
     }
 
     let result: OutgoingMessage;
@@ -133,14 +136,8 @@ export class FeishuAdapter implements PlatformAdapter {
 
     if (!event.action.option) return;
 
-    let command: string | undefined;
-    if (action === "model.select") {
-      command = `/model ${event.action.option}`;
-    } else if (action === "command.execute") {
-      const allowed = new Set(["/help", "/model", "/session", "/status", "/new"]);
-      if (allowed.has(event.action.option)) command = event.action.option;
-    }
-    if (!command) return;
+    if (action !== "model.select") return;
+    const command = `/model ${event.action.option}`;
 
     const startedAt = Date.now();
     let result: OutgoingMessage;
@@ -155,7 +152,6 @@ export class FeishuAdapter implements PlatformAdapter {
       result = {
         title: "命令执行失败",
         text: error instanceof Error ? error.message : String(error),
-        status: { state: "error", label: "执行失败" },
       };
     }
 

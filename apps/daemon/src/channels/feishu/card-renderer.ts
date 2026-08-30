@@ -21,13 +21,16 @@ function buildMainContent(message: OutgoingMessage): string {
 /** 状态压缩为一行小号灰色备注，不与正文争夺视觉焦点 */
 function buildStatusLine(message: OutgoingMessage, elapsedMs?: number): string {
   const status = message.status;
-  const parts: string[] = [];
+  // 只有模型调用、占位或异常等明确携带 status 的结果才展示运行备注。
+  // 纯命令和本地逻辑不因适配器传入 elapsedMs 而自动产生状态行。
+  if (!status) return "";
 
-  if (status?.state === "error") parts.push(status.label || "失败");
-  for (const field of status?.fields ?? []) {
+  const parts: string[] = [];
+  if (status.state === "error") parts.push(status.label || "失败");
+  for (const field of status.fields ?? []) {
     parts.push(`${field.label} ${field.value}`);
   }
-  if (status?.detail) parts.push(status.detail);
+  if (status.detail) parts.push(status.detail);
   if (elapsedMs !== undefined) parts.push(`${(elapsedMs / 1000).toFixed(1)}s`);
 
   return parts.join(" · ");

@@ -71,7 +71,7 @@ export class PiService {
   async handleUserMessage(user: UserRecord, text: string): Promise<OutgoingMessage> {
     const trimmed = text.trim();
     if (!trimmed) {
-      return { text: "（空消息）", status: { state: "info", label: "空消息" } };
+      return { text: "（空消息）" };
     }
 
     // 管理命令：需要管理员身份
@@ -80,14 +80,12 @@ export class PiService {
         return {
           title: "无权限",
           text: "仅管理员可执行管理命令。",
-          status: { state: "error", label: "权限不足" },
         };
       }
       const args = trimmed.slice("/admin".length);
       return {
         title: "管理命令",
         text: await this.admin.execute(args),
-        status: { state: "success", label: "执行完成" },
       };
     }
 
@@ -100,7 +98,6 @@ export class PiService {
         return {
           title: "命令执行失败",
           text: error instanceof Error ? error.message : String(error),
-          status: { state: "error", label: "执行失败" },
         };
       }
     }

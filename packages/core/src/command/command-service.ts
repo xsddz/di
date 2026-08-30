@@ -50,29 +50,26 @@ export class CommandService {
       name: "help",
       description: "显示可用命令",
       usage: "/help",
-      run: () =>
-        Promise.resolve({
-          title: "命令",
-          text: [
-            "请选择下方功能。",
-            "也可在当前聊天发送 `/model`、`/session`、`/status`；发送 `/new` 会清空当前上下文。",
-          ].join("\n"),
+      run: () => {
+        const lines = [...this.commands.values()].map(
+          (command) => `\`${command.usage}\` — ${command.description}`,
+        );
+        const text = [
+          ...lines,
+          "`/admin ...` — 管理命令（仅管理员）",
+        ].join("\n");
+        return Promise.resolve({
+          title: "支持的命令",
+          text,
           fallbackText: [
             "可用命令：",
-            ...[...this.commands.values()].map((c) => `  ${c.usage.padEnd(30)} ${c.description}`),
+            ...[...this.commands.values()].map(
+              (command) => `  ${command.usage.padEnd(30)} ${command.description}`,
+            ),
+            "  /admin ...                     管理命令（仅管理员）",
           ].join("\n"),
-          status: { state: "info", label: "命令帮助" },
-          interaction: {
-            type: "picker",
-            action: "command.execute",
-            placeholder: "选择命令",
-            options: [
-              { label: "01 · 选择模型", value: "/model" },
-              { label: "02 · 查看会话信息", value: "/session" },
-              { label: "03 · 查看运行状态", value: "/status" },
-            ],
-          },
-        }),
+        });
+      },
     });
 
     this.register({
@@ -84,7 +81,6 @@ export class CommandService {
         return {
           title: "新会话",
           text: "已清空当前对话上下文，下一条消息将进入新会话。",
-          status: { state: "success", label: "已重置" },
         };
       },
     });
@@ -99,24 +95,11 @@ export class CommandService {
           title: "会话信息",
           text: [
             `用户：${ctx.user.displayName}（${ctx.user.userId}）`,
-            `家目录：${ctx.userSpace.home(ctx.user.userId)}`,
-            `工作区：${ctx.userSpace.workspace(ctx.user.userId)}`,
-          ].join("\n"),
-          fallbackText: [
-            `用户：${ctx.user.displayName}（${ctx.user.userId}）`,
             `模型：${modelValue(session.model)}`,
             `上下文：${contextValue(session.context)}`,
             `家目录：${ctx.userSpace.home(ctx.user.userId)}`,
             `工作区：${ctx.userSpace.workspace(ctx.user.userId)}`,
           ].join("\n"),
-          status: {
-            state: "info",
-            label: "会话正常",
-            fields: [
-              { label: "模型", value: modelValue(session.model) },
-              { label: "上下文", value: contextValue(session.context) },
-            ],
-          },
         };
       },
     });
@@ -144,20 +127,11 @@ export class CommandService {
         const session = await ctx.chat.getSessionStatus(ctx.user.userId);
         return {
           title: "运行状态",
-          text: "服务运行正常。",
-          fallbackText: [
+          text: [
             "服务运行正常。",
             `当前模型：${modelValue(session.model)}`,
             `上下文：${contextValue(session.context)}`,
           ].join("\n"),
-          status: {
-            state: "success",
-            label: "运行正常",
-            fields: [
-              { label: "模型", value: modelValue(session.model) },
-              { label: "上下文", value: contextValue(session.context) },
-            ],
-          },
         };
       },
     });
@@ -182,7 +156,6 @@ export class CommandService {
       return {
         title: "模型选择",
         text: "当前没有可用模型，请联系管理员检查 models.json 与 auth.json。",
-        status: { state: "error", label: "无可用模型" },
       };
     }
 
@@ -208,7 +181,6 @@ export class CommandService {
       return {
         title: "模型已切换",
         text: `当前模型：${modelValue(selected)}${selected.name && selected.name !== selected.id ? `\n${selected.name}` : ""}`,
-        status: { state: "success", label: "切换成功" },
       };
     }
 
@@ -229,7 +201,6 @@ export class CommandService {
         "可用模型（发送 `/model 序号` 切换）：",
         ...lines,
       ].join("\n"),
-      status: { state: "info", label: "请选择模型" },
       interaction: {
         type: "picker",
         action: "model.select",
@@ -256,7 +227,6 @@ export class CommandService {
       return {
         title: "未知命令",
         text: `未知命令 /${name}。发送 /help 查看可用命令。`,
-        status: { state: "error", label: "命令不存在" },
       };
     }
     return def.run({ user, args, chat: this.chat, userSpace: this.userSpace });
