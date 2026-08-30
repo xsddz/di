@@ -11,7 +11,7 @@
 import * as lark from "@larksuiteoapi/node-sdk";
 import type { CardActionEvent, NormalizedMessage } from "@larksuiteoapi/node-sdk";
 import type { IncomingMessage, OutgoingMessage, PlatformAdapter } from "@di/core";
-import { buildFeishuCard, buildProcessingCard } from "./card-renderer.js";
+import { buildFeishuCard } from "./card-renderer.js";
 
 export interface FeishuAdapterOptions {
   appId: string;
@@ -83,20 +83,6 @@ export class FeishuAdapter implements PlatformAdapter {
     if (!text) return;
 
     const startedAt = Date.now();
-    let cardMessageId: string | undefined;
-
-    // 先回复一张“处理中”卡片，让用户立即看到问题与处理状态的对应关系
-    try {
-      const sent = await this.channel.send(
-        message.chatId,
-        { card: buildProcessingCard() },
-        { replyTo: message.messageId },
-      );
-      cardMessageId = sent.messageId;
-    } catch (error) {
-      console.error("[feishu] 发送处理中卡片失败，将在完成后直接回复:", error);
-    }
-
     let result: OutgoingMessage;
     try {
       result = await handler({
@@ -113,17 +99,8 @@ export class FeishuAdapter implements PlatformAdapter {
       };
     }
 
+    // 仅发送最终结果，通过 replyTo 保证答案关联原问题
     const finalCard = buildFeishuCard(result, Date.now() - startedAt);
-    if (cardMessageId) {
-      try {
-        await this.channel.updateCard(cardMessageId, finalCard);
-        return;
-      } catch (error) {
-        console.error(`[feishu] 更新卡片失败 message=${cardMessageId}，降级为新回复:`, error);
-      }
-    }
-
-    // 处理中卡片发送或更新失败时，仍通过 replyTo 保证答案关联原问题
     await this.channel.send(message.chatId, { card: finalCard }, { replyTo: message.messageId });
   }
 
@@ -138,15 +115,6 @@ export class FeishuAdapter implements PlatformAdapter {
 
     const selectedModel = event.action.option;
     const startedAt = Date.now();
-    await this.channel.updateCard(
-      event.messageId,
-      buildFeishuCard({
-        title: "正在切换模型",
-        text: `正在切换到：\n${selectedModel}`,
-        status: { state: "processing", label: "切换中" },
-      }),
-    );
-
     let result: OutgoingMessage;
     try {
       result = await handler({

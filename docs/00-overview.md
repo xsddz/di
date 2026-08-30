@@ -205,7 +205,7 @@ pi-service/
 ```
 阶段 0（已完成）：文本对话与基础交互
   飞书 WS 事件 → 身份映射 → 家目录初始化 → createAgentSession
-  → session.prompt() → replyTo 原消息状态卡片（整段回复，暂不流式）
+  → session.prompt() → replyTo 原消息极简卡片（正文 + 单行灰色运行信息，暂不流式）
   + 同用户消息队列与事件去重
   + 基础命令（/help /new /session /status）
   + 模型查看/切换（/model，飞书下拉卡片 + 文本降级）

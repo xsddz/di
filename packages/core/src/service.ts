@@ -18,6 +18,12 @@ export interface PiServiceOptions {
   dataDir?: string;
 }
 
+function compactTokens(value: number): string {
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1).replace(/\.0$/, "")}m`;
+  if (value >= 1_000) return `${(value / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
+  return String(value);
+}
+
 function formatContextUsage(context: {
   tokens: number | null;
   contextWindow: number;
@@ -25,7 +31,7 @@ function formatContextUsage(context: {
 } | undefined): string {
   if (!context || context.tokens === null) return "暂不可用";
   const percent = context.percent === null ? "" : `（${context.percent.toFixed(1)}%）`;
-  return `${context.tokens.toLocaleString("en-US")} / ${context.contextWindow.toLocaleString("en-US")} tokens ${percent}`;
+  return `${compactTokens(context.tokens)}/${compactTokens(context.contextWindow)}${percent}`;
 }
 
 export class PiService {
@@ -111,7 +117,6 @@ export class PiService {
           fields: [
             { label: "模型", value: `${reply.model.provider}/${reply.model.id}` },
             { label: "上下文", value: formatContextUsage(reply.context) },
-            { label: "会话", value: "已持久化" },
           ],
         },
       };

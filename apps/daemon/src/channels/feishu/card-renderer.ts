@@ -1,16 +1,6 @@
-import type { MessageStatusState, OutgoingMessage } from "@di/core";
+import type { OutgoingMessage } from "@di/core";
 
 const MAX_MARKDOWN_CHARS = 28_000;
-
-const STATE_STYLE: Record<
-  MessageStatusState,
-  { template: "blue" | "green" | "red"; color: "blue" | "green" | "red"; icon: string }
-> = {
-  processing: { template: "blue", color: "blue", icon: "loading_outlined" },
-  success: { template: "green", color: "green", icon: "yes_outlined" },
-  error: { template: "red", color: "red", icon: "warning_outlined" },
-  info: { template: "blue", color: "blue", icon: "info_outlined" },
-};
 
 function truncateMarkdown(text: string): string {
   if (text.length <= MAX_MARKDOWN_CHARS) return text;
@@ -21,42 +11,38 @@ function escapeInline(text: string): string {
   return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
+function buildMainContent(message: OutgoingMessage): string {
+  const text = truncateMarkdown(message.text);
+  // 普通 AI 对话不重复展示“AI 助手”；命令结果保留简短标题
+  if (!message.title || message.title === "AI 助手") return text;
+  return `**${escapeInline(message.title)}**\n\n${text}`;
+}
+
+/** 状态压缩为一行小号灰色备注，不与正文争夺视觉焦点 */
+function buildStatusLine(message: OutgoingMessage, elapsedMs?: number): string {
+  const status = message.status;
+  const parts: string[] = [];
+
+  if (status?.state === "error") parts.push(status.label || "失败");
+  for (const field of status?.fields ?? []) {
+    parts.push(`${field.label} ${field.value}`);
+  }
+  if (status?.detail) parts.push(status.detail);
+  if (elapsedMs !== undefined) parts.push(`${(elapsedMs / 1000).toFixed(1)}s`);
+
+  return parts.join(" · ");
+}
+
 /**
- * 将核心结构化消息渲染为飞书 Card 2.0。
- * 卡片固定包含主内容区和状态区，picker 映射为 select_static。
+ * 极简飞书 Card 2.0：正文 + 可选交互 + 一行灰色状态备注。
+ * 不使用 header、彩色状态块或冗余的处理中/已完成文案。
  */
 export function buildFeishuCard(message: OutgoingMessage, elapsedMs?: number): object {
-  const status = message.status ?? { state: "info" as const, label: "已响应" };
-  const style = STATE_STYLE[status.state];
-  const statusFields = [
-    ...(status.fields ?? []),
-    ...(elapsedMs === undefined
-      ? []
-      : [{ label: "耗时", value: `${(elapsedMs / 1000).toFixed(1)} 秒` }]),
-  ];
-
   const elements: object[] = [
     {
-      tag: "column_set",
-      flex_mode: "none",
-      margin: "0px 0px 12px 0px",
-      columns: [
-        {
-          tag: "column",
-          width: "weighted",
-          weight: 1,
-          background_style: "grey-50",
-          padding: "12px",
-          vertical_spacing: "4px",
-          elements: [
-            {
-              tag: "markdown",
-              content: truncateMarkdown(message.text),
-              text_size: "normal",
-            },
-          ],
-        },
-      ],
+      tag: "markdown",
+      content: buildMainContent(message),
+      text_size: "normal",
     },
   ];
 
@@ -73,94 +59,35 @@ export function buildFeishuCard(message: OutgoingMessage, elapsedMs?: number): o
         value: option.value,
       })),
       behaviors: [{ type: "callback", value: { action: message.interaction.action } }],
-      margin: "0px 0px 12px 0px",
     });
   }
 
-  elements.push({
-    tag: "column_set",
-    flex_mode: "none",
-    columns: [
-      {
-        tag: "column",
-        width: "weighted",
-        weight: 1,
-        background_style: `${style.color}-50`,
-        padding: "10px 12px",
-        vertical_spacing: "4px",
-        elements: [
-          {
-            tag: "markdown",
-            content: `**状态**  <text_tag color='${style.color}'>${escapeInline(status.label)}</text_tag>`,
-          },
-          ...(status.detail
-            ? [
-                {
-                  tag: "markdown",
-                  content: `<font color='grey'>${escapeInline(status.detail)}</font>`,
-                  text_size: "notation",
-                },
-              ]
-            : []),
-          ...(statusFields.length > 0
-            ? [
-                {
-                  tag: "div",
-                  fields: statusFields.map((field) => ({
-                    is_short: true,
-                    text: {
-                      tag: "lark_md",
-                      content: `**${escapeInline(field.label)}**\n${escapeInline(field.value)}`,
-                    },
-                  })),
-                },
-              ]
-            : []),
-        ],
+  const statusLine = buildStatusLine(message, elapsedMs);
+  if (statusLine) {
+    elements.push({
+      tag: "div",
+      text: {
+        tag: "plain_text",
+        content: statusLine,
+        text_size: "notation",
+        text_color: "grey",
+        lines: 1,
       },
-    ],
-  });
+    });
+  }
 
   return {
     schema: "2.0",
     config: {
       update_multi: true,
       width_mode: "default",
-      summary: { content: `${message.title ?? "AI 助手"}：${status.label}` },
-    },
-    header: {
-      title: { tag: "plain_text", content: message.title ?? "AI 助手" },
-      subtitle: { tag: "plain_text", content: "回复你的消息" },
-      template: style.template,
-      icon: { tag: "standard_icon", token: "myai_colorful" },
-      text_tag_list: [
-        {
-          tag: "text_tag",
-          text: { tag: "plain_text", content: status.label },
-          color: style.color,
-        },
-      ],
+      summary: { content: message.text.slice(0, 100) },
     },
     body: {
       direction: "vertical",
-      padding: "12px 12px 20px 12px",
+      padding: "12px 12px 12px 12px",
+      vertical_spacing: "8px",
       elements,
     },
   };
-}
-
-export function buildProcessingCard(): object {
-  return buildFeishuCard({
-    title: "AI 助手",
-    text: "正在处理你的请求，请稍候……",
-    status: {
-      state: "processing",
-      label: "处理中",
-      fields: [
-        { label: "模型", value: "初始化中" },
-        { label: "上下文", value: "读取中" },
-        { label: "会话", value: "已进入处理队列" },
-      ],
-    },
-  });
 }
