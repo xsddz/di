@@ -72,6 +72,9 @@ interface SessionLike {
     summarize?: boolean;
     customInstructions?: string;
   }): Promise<{ editorText?: string; cancelled: boolean; aborted?: boolean }>;
+  reload(): Promise<void>;
+  exportToHtml(outputPath?: string, options?: { themeName?: string }): Promise<string>;
+  exportToJsonl(outputPath?: string): string;
 }
 
 interface CacheEntry {
@@ -161,6 +164,12 @@ export interface TreePointInfo {
 
 export interface TreeNavigateResultInfo extends SessionStatusInfo {
   editorText?: string;
+}
+
+export interface ExportResultInfo {
+  path: string;
+  relativePath: string;
+  format: "html" | "jsonl";
 }
 
 export interface ThinkingInfo {
@@ -726,6 +735,59 @@ export class ChatService {
         context: session.getContextUsage(),
         editorText: result.editorText,
       };
+    });
+  }
+
+  /** 导出当前会话到用户工作区，不自动外发 */
+  async exportSession(
+    userId: string,
+    outputPath: string,
+    format: "html" | "jsonl",
+  ): Promise<ExportResultInfo> {
+    return this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const output = await this.userSpace.resolveWorkspaceOutputPath(userId, outputPath);
+      const path = format === "jsonl"
+        ? this.session(entry).exportToJsonl(output.path)
+        : await this.session(entry).exportToHtml(output.path);
+      entry.lastAccess = Date.now();
+      return { path, relativePath: output.relativePath, format };
+    });
+  }
+
+  /** 从已校验的用户工作区 JSONL 导入并替换当前会话 */
+  async importSession(userId: string, inputPath: string): Promise<SessionStatusInfo> {
+    return this.enqueueForUser(userId, async () => {
+      const input = await this.userSpace.readWorkspaceFile(userId, inputPath);
+      if (!input.relativePath.toLowerCase().endsWith(".jsonl")) {
+        throw new Error("只能导入 .jsonl 会话文件。");
+      }
+      const entry = await this.getEntry(userId);
+      const result = await entry.runtime.importFromJsonl(
+        input.path,
+        this.userSpace.workspace(userId),
+      );
+      if (result.cancelled) throw new Error("会话导入已取消。");
+      entry.lastAccess = Date.now();
+      const session = this.session(entry);
+      const model = session.model;
+      if (!model) throw new Error("导入后的会话没有可用模型");
+      return {
+        id: session.sessionId,
+        file: session.sessionFile,
+        name: session.sessionName,
+        model: { provider: model.provider, id: model.id, name: model.name, current: true },
+        context: session.getContextUsage(),
+      };
+    });
+  }
+
+  /** 重载当前用户的 pi 资源，不重启共享 daemon */
+  async reload(userId: string): Promise<void> {
+    await this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      await this.session(entry).reload();
+      entry.lastAccess = Date.now();
     });
   }
 

@@ -150,9 +150,11 @@ export class FeishuAdapter implements PlatformAdapter {
 
     const startedAt = Date.now();
     let cardMessageId: string | undefined;
-    // 普通对话和会调用模型的 /compact 需要等待反馈；其余本地命令直接回复。
+    // 普通对话和耗时命令需要等待反馈；其余本地命令直接回复。
     const needsPending =
-      mediaResources.length > 0 || !text.startsWith("/") || /^\/compact(?:\s|$)/i.test(text);
+      mediaResources.length > 0 ||
+      !text.startsWith("/") ||
+      /^\/(?:compact|export|import|reload)(?:\s|$)/i.test(text);
     if (needsPending) {
       try {
         const sent = await this.channel.send(
@@ -242,6 +244,20 @@ export class FeishuAdapter implements PlatformAdapter {
     ) return;
 
     const startedAt = Date.now();
+    if (action === "session.tree.confirm" && event.action.option.endsWith("|summarize")) {
+      try {
+        await this.channel.updateCard(
+          event.messageId,
+          buildFeishuCard({
+            text: "正在生成分支摘要并切换会话树…",
+            status: { state: "processing", label: "处理中" },
+          }),
+        );
+      } catch (error) {
+        console.error(`[feishu] 更新分支摘要占位卡片失败 message=${event.messageId}:`, error);
+      }
+    }
+
     let result: OutgoingMessage;
     try {
       result = await handler({

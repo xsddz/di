@@ -191,6 +191,33 @@ export class CommandService {
     });
 
     this.register({
+      name: "export",
+      description: "导出当前会话到工作区",
+      usage: "/export [相对路径.html|相对路径.jsonl]",
+      run: async (ctx) => this.handleExportCommand(ctx),
+    });
+
+    this.register({
+      name: "import",
+      description: "从工作区 JSONL 导入会话",
+      usage: "/import <相对路径.jsonl> [--confirm]",
+      run: async (ctx) => this.handleImportCommand(ctx),
+    });
+
+    this.register({
+      name: "reload",
+      description: "重载当前用户的 pi 资源",
+      usage: "/reload",
+      run: async (ctx) => {
+        await ctx.chat.reload(ctx.user.userId);
+        return {
+          title: "资源已重载",
+          text: "已重载扩展、技能、提示模板、主题和上下文文件。",
+        };
+      },
+    });
+
+    this.register({
       name: "abort",
       description: "中止当前生成并取消等待请求",
       usage: "/abort",
@@ -527,6 +554,53 @@ export class CommandService {
           value: point.entryId,
         })),
       },
+    };
+  }
+
+  private async handleExportCommand(ctx: CommandContext): Promise<CommandResult> {
+    const arg = ctx.args.trim();
+    const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const outputPath = arg || `exports/session-${timestamp}.html`;
+    const format = outputPath.toLowerCase().endsWith(".jsonl") ? "jsonl" : "html";
+    const result = await ctx.chat.exportSession(ctx.user.userId, outputPath, format);
+    return {
+      title: "会话已导出",
+      text: [
+        `文件：${result.relativePath}`,
+        `格式：${result.format.toUpperCase()}`,
+        `如需发送，请使用 \`/files ${result.relativePath}\`。`,
+      ].join("\n"),
+    };
+  }
+
+  private async handleImportCommand(ctx: CommandContext): Promise<CommandResult> {
+    const args = ctx.args.trim().split(/\s+/).filter(Boolean);
+    const confirmed = args.at(-1) === "--confirm";
+    const relativePath = confirmed ? args.slice(0, -1).join(" ") : args.join(" ");
+    if (!relativePath) throw new Error("用法：/import <工作区相对路径.jsonl> [--confirm]");
+    if (!relativePath.toLowerCase().endsWith(".jsonl")) {
+      throw new Error("只能导入 .jsonl 会话文件。");
+    }
+    const input = await ctx.userSpace.readWorkspaceFile(ctx.user.userId, relativePath);
+    if (!confirmed) {
+      return {
+        title: "确认导入会话",
+        text: [
+          `文件：${input.relativePath}`,
+          `大小：${fileSize(input.size)}`,
+          "导入会替换当前活动会话。确认后发送：",
+          `\`/import ${input.relativePath} --confirm\``,
+        ].join("\n"),
+      };
+    }
+    const imported = await ctx.chat.importSession(ctx.user.userId, input.relativePath);
+    return {
+      title: "会话已导入",
+      text: [
+        `会话 ID：${imported.id}`,
+        `模型：${modelValue(imported.model)}`,
+        `上下文：${contextValue(imported.context)}`,
+      ].join("\n"),
     };
   }
 

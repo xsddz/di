@@ -6,7 +6,7 @@
  * - /{dataDir}/homes/{userId}/workspace/   对话中文件操作的默认 cwd
  */
 import { lstat, mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
-import { isAbsolute, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 
 const AGENT_SUBDIRS = ["sessions", "skills", "extensions", "prompts", "themes"];
 const MAX_OUTGOING_FILE_BYTES = 20 * 1024 * 1024;
@@ -97,7 +97,45 @@ export class UserSpace {
     return files.sort((a, b) => b.modified.getTime() - a.modified.getTime());
   }
 
-  /** 安全读取待发送文件：必须是工作区内非符号链接普通文件，且不超过 20 MiB */
+  /** 安全解析工作区内的输出路径；拒绝绝对路径、越界和符号链接 */
+  async resolveWorkspaceOutputPath(userId: string, relativePath: string): Promise<{
+    path: string;
+    relativePath: string;
+  }> {
+    if (!relativePath || isAbsolute(relativePath)) throw new Error("输出路径必须是工作区相对路径。");
+    const workspace = await realpath(this.workspace(userId));
+    const requested = resolve(workspace, relativePath);
+    if (requested !== workspace && !requested.startsWith(workspace + sep)) {
+      throw new Error("输出路径超出工作区。");
+    }
+
+    const parentParts = relative(workspace, dirname(requested)).split(sep).filter(Boolean);
+    let cursor = workspace;
+    for (const part of parentParts) {
+      cursor = resolve(cursor, part);
+      try {
+        const info = await lstat(cursor);
+        if (info.isSymbolicLink()) throw new Error("输出路径包含符号链接。");
+        if (!info.isDirectory()) throw new Error("输出路径中的父级不是目录。");
+      } catch (error) {
+        if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+        await mkdir(cursor);
+      }
+    }
+    try {
+      const info = await lstat(requested);
+      if (info.isSymbolicLink()) throw new Error("输出文件是符号链接，禁止覆盖。");
+      if (!info.isFile()) throw new Error("输出路径不是普通文件。");
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+    }
+    return {
+      path: requested,
+      relativePath: relative(workspace, requested).split(sep).join("/"),
+    };
+  }
+
+  /** 安全读取待发送或导入的文件：必须是工作区内非符号链接普通文件，且不超过 20 MiB */
   async readWorkspaceFile(userId: string, relativePath: string): Promise<{
     path: string;
     relativePath: string;
