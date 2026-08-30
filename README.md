@@ -10,22 +10,40 @@ apps/daemon       守护进程（当前：飞书 WebSocket 长连接渠道）
 apps/cli          命令行入口（一次性对话、管理命令）
 ```
 
+## 运行环境
+
+项目通过以下文件固定开发环境：
+
+- `package.json#packageManager`：pnpm `10.28.2`
+- `.node-version` / `.nvmrc`：Node.js `24.13.0`
+- `.npmrc`：严格检查 Node.js 与 pnpm 版本
+
+Corepack 会根据 `packageManager` 字段使用项目指定的 pnpm 版本：
+
+```bash
+corepack enable
+pnpm --version       # 应为 10.28.2
+node --version       # 应为 v24.13.0
+```
+
+> pnpm 负责固定包管理器版本，但不负责安装 Node.js。Node.js 可通过 nvm、fnm、mise、asdf 或 Volta 根据 `.nvmrc` / `.node-version` 切换。
+
 ## 快速开始
 
 ```bash
-npm install
-npm run typecheck
+pnpm install --frozen-lockfile
+pnpm typecheck
 
 # CLI（本地用户，直接走核心层）
-npm run dev:cli -- user                      # 查看本地用户与家目录
-npm run dev:cli -- ask "你好"                 # 一次性对话
-npm run dev:cli -- admin model list          # 管理命令
+pnpm dev:cli user                      # 查看本地用户与家目录
+pnpm dev:cli ask "你好"                 # 一次性对话
+pnpm dev:cli admin model list          # 管理命令
 
 # daemon（飞书渠道）
 export FEISHU_APP_ID=...
 export FEISHU_APP_SECRET=...
-export PI_SERVICE_DATA_DIR=./data            # 生产环境建议 /data
-npm run dev:daemon
+export PI_SERVICE_DATA_DIR=./data         # 生产环境建议 /data
+pnpm dev:daemon
 ```
 
 ## 配置

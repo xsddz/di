@@ -10,7 +10,7 @@
     "start": "node dist/main.js"
   },
   "dependencies": {
-    "@di/core": "*",
+    "@di/core": "workspace:*",
     "commander": "^12.0.0"
   }
 }

@@ -7,7 +7,7 @@
     "start": "node dist/main.js"
   },
   "dependencies": {
-    "@di/core": "*",
+    "@di/core": "workspace:*",
     "@larksuiteoapi/node-sdk": "^1.53.0"
   }
 }
