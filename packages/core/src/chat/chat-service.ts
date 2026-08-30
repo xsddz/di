@@ -45,6 +45,8 @@ export function extractAssistantText(messages: unknown[]): string {
 
 export class ChatService {
   private cache = new Map<string, CacheEntry>();
+  /** 每用户独立的消息队列：同一会话严格串行，不同用户可并行 */
+  private userQueues = new Map<string, Promise<void>>();
   private sweeper: ReturnType<typeof setInterval> | null = null;
 
   constructor(
@@ -132,11 +134,31 @@ export class ChatService {
     return session;
   }
 
-  /** 执行一轮对话，返回 assistant 回复文本 */
+  /**
+   * 将任务加入用户专属队列。同一用户严格按消息到达顺序执行，
+   * 避免对同一个 AgentSession 并发调用 prompt()。
+   */
+  private enqueueForUser<T>(userId: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.userQueues.get(userId) ?? Promise.resolve();
+    const result = previous.catch(() => undefined).then(task);
+    const tail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.userQueues.set(userId, tail);
+    void tail.then(() => {
+      if (this.userQueues.get(userId) === tail) this.userQueues.delete(userId);
+    });
+    return result;
+  }
+
+  /** 执行一轮对话，返回 assistant 回复文本；同用户请求自动排队 */
   async chat(userId: string, text: string): Promise<string> {
-    const session = await this.getSession(userId);
-    await session.prompt(text);
-    return extractAssistantText(session.messages);
+    return this.enqueueForUser(userId, async () => {
+      const session = await this.getSession(userId);
+      await session.prompt(text);
+      return extractAssistantText(session.messages);
+    });
   }
 
   /** 立即释放某用户的缓存会话（如 /new 后由调用方决定） */
@@ -150,6 +172,9 @@ export class ChatService {
 
   async shutdown(): Promise<void> {
     if (this.sweeper) clearInterval(this.sweeper);
+    // 等待已入队任务完成后再释放会话，避免退出时中断持久化
+    await Promise.allSettled(this.userQueues.values());
+    this.userQueues.clear();
     for (const entry of this.cache.values()) entry.session.dispose();
     this.cache.clear();
   }

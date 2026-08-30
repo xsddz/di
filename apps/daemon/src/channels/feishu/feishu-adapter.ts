@@ -27,6 +27,8 @@ export class FeishuAdapter implements PlatformAdapter {
   readonly platform = "feishu";
   private wsClient: lark.WSClient | null = null;
   private apiClient: lark.Client;
+  /** 飞书可能重投未及时确认的事件；按 message_id 去重 10 分钟 */
+  private readonly seenMessages = new Map<string, number>();
 
   constructor(private readonly options: FeishuAdapterOptions) {
     this.apiClient = new lark.Client({
@@ -40,12 +42,11 @@ export class FeishuAdapter implements PlatformAdapter {
     handler: (message: IncomingMessage) => Promise<OutgoingMessage>,
   ): Promise<void> {
     const dispatcher = new lark.EventDispatcher({}).register({
-      "im.message.receive_v1": async (data: FeishuMessageEvent) => {
-        try {
-          await this.onMessage(data, handler);
-        } catch (error) {
+      "im.message.receive_v1": (data: FeishuMessageEvent) => {
+        // 事件回调必须立即返回，让 SDK 及时确认；模型处理在后台继续
+        void this.onMessage(data, handler).catch((error) => {
           console.error("[feishu] 处理消息失败:", error);
-        }
+        });
       },
     });
 
@@ -65,6 +66,11 @@ export class FeishuAdapter implements PlatformAdapter {
     const msg = data.message;
     const openId = data.sender?.sender_id?.open_id;
     if (!msg || !openId) return;
+
+    if (msg.message_id && !this.markMessageSeen(msg.message_id)) {
+      console.log(`[feishu] 忽略重复消息: ${msg.message_id}`);
+      return;
+    }
 
     // MVP：仅处理单聊文本消息
     if (msg.chat_type !== "p2p" || msg.message_type !== "text") return;
@@ -97,8 +103,21 @@ export class FeishuAdapter implements PlatformAdapter {
     });
   }
 
+  /** 首次出现返回 true，10 分钟内重复出现返回 false */
+  private markMessageSeen(messageId: string): boolean {
+    const now = Date.now();
+    const ttl = 10 * 60 * 1000;
+    for (const [id, seenAt] of this.seenMessages) {
+      if (now - seenAt > ttl) this.seenMessages.delete(id);
+    }
+    if (this.seenMessages.has(messageId)) return false;
+    this.seenMessages.set(messageId, now);
+    return true;
+  }
+
   async shutdown(): Promise<void> {
     this.wsClient?.close?.();
     this.wsClient = null;
+    this.seenMessages.clear();
   }
 }
