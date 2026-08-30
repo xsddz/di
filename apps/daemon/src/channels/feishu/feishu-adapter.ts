@@ -234,7 +234,8 @@ export class FeishuAdapter implements PlatformAdapter {
     if (
       action !== "model.select" &&
       action !== "session.select" &&
-      action !== "file.select"
+      action !== "file.select" &&
+      action !== "thinking.select"
     ) return;
 
     const startedAt = Date.now();

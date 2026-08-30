@@ -27,6 +27,7 @@ const IDLE_MS = 30 * 60 * 1000;
 const MAX_RESUME_SESSIONS = 100;
 
 type AnyModel = Model<Api>;
+export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
 export interface ContextUsageInfo {
   tokens: number | null;
@@ -38,6 +39,10 @@ interface SessionLike {
   prompt(text: string, options?: { images?: ImageContent[] }): Promise<void>;
   subscribe(listener: (event: AgentSessionEvent) => void): () => void;
   setModel(model: AnyModel): Promise<void>;
+  setThinkingLevel(level: ThinkingLevel, options?: { persist?: boolean }): void;
+  getAvailableThinkingLevels(): ThinkingLevel[];
+  supportsThinking(): boolean;
+  readonly thinkingLevel: ThinkingLevel;
   getContextUsage(): ContextUsageInfo | undefined;
   compact(customInstructions?: string): Promise<CompactionResult>;
   abortCompaction(): void;
@@ -99,6 +104,13 @@ export interface SavedSessionInfo {
 export interface AbortResult {
   aborted: boolean;
   clearedQueuedRequests: boolean;
+}
+
+export interface ThinkingInfo {
+  current: ThinkingLevel;
+  available: ThinkingLevel[];
+  supported: boolean;
+  model: ModelInfo;
 }
 
 export interface CompactResultInfo {
@@ -355,6 +367,43 @@ export class ChatService {
         tokensBefore: result.tokensBefore,
         estimatedTokensAfter: result.estimatedTokensAfter,
         context: session.getContextUsage(),
+        model: { provider: model.provider, id: model.id, name: model.name, current: true },
+      };
+    });
+  }
+
+  /** 查看当前模型的实际思考能力和等级 */
+  async getThinking(userId: string): Promise<ThinkingInfo> {
+    return this.enqueueForUser(userId, async () => {
+      const session = this.session(await this.getEntry(userId));
+      const model = session.model;
+      if (!model) throw new Error("当前会话没有可用模型");
+      return {
+        current: session.thinkingLevel,
+        available: session.getAvailableThinkingLevels(),
+        supported: session.supportsThinking(),
+        model: { provider: model.provider, id: model.id, name: model.name, current: true },
+      };
+    });
+  }
+
+  /** 切换思考等级并持久化为该用户默认值；返回模型实际接受的等级 */
+  async setThinking(userId: string, level: ThinkingLevel): Promise<ThinkingInfo> {
+    return this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const session = this.session(entry);
+      const model = session.model;
+      if (!model) throw new Error("当前会话没有可用模型");
+      const available = session.getAvailableThinkingLevels();
+      if (!available.includes(level)) {
+        throw new Error(`当前模型不支持思考等级 ${level}。可用等级：${available.join(", ") || "无"}`);
+      }
+      session.setThinkingLevel(level, { persist: true });
+      await entry.runtime.services.settingsManager.flush();
+      return {
+        current: session.thinkingLevel,
+        available: session.getAvailableThinkingLevels(),
+        supported: session.supportsThinking(),
         model: { provider: model.provider, id: model.id, name: model.name, current: true },
       };
     });

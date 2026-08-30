@@ -23,6 +23,20 @@ interface CommandDef {
   run(ctx: CommandContext): Promise<CommandResult>;
 }
 
+const THINKING_LABELS: Record<string, string> = {
+  off: "关闭",
+  minimal: "最小",
+  low: "低",
+  medium: "中",
+  high: "高",
+  xhigh: "超高",
+  max: "最大",
+};
+
+function thinkingLabel(level: string): string {
+  return THINKING_LABELS[level] ? `${THINKING_LABELS[level]}（${level}）` : level;
+}
+
 function modelValue(model: Pick<ModelInfo, "provider" | "id">): string {
   return `${model.provider}/${model.id}`;
 }
@@ -186,12 +200,16 @@ export class CommandService {
       description: "查看当前会话与空间信息",
       usage: "/session",
       run: async (ctx) => {
-        const session = await ctx.chat.getSessionStatus(ctx.user.userId);
+        const [session, thinking] = await Promise.all([
+          ctx.chat.getSessionStatus(ctx.user.userId),
+          ctx.chat.getThinking(ctx.user.userId),
+        ]);
         return {
           title: "会话信息",
           text: [
             `用户：${ctx.user.displayName}（${ctx.user.userId}）`,
             `模型：${modelValue(session.model)}`,
+            `思考：${thinking.supported ? thinkingLabel(thinking.current) : "不支持"}`,
             `上下文：${contextValue(session.context)}`,
             `家目录：${ctx.userSpace.home(ctx.user.userId)}`,
             `工作区：${ctx.userSpace.workspace(ctx.user.userId)}`,
@@ -216,6 +234,13 @@ export class CommandService {
     });
 
     this.register({
+      name: "thinking",
+      description: "查看或切换模型思考等级",
+      usage: "/thinking [等级]",
+      run: async (ctx) => this.handleThinkingCommand(ctx),
+    });
+
+    this.register({
       name: "files",
       description: "查看或发送工作区文件",
       usage: "/files [序号|相对路径]",
@@ -227,12 +252,16 @@ export class CommandService {
       description: "查看助手运行状态",
       usage: "/status",
       run: async (ctx) => {
-        const session = await ctx.chat.getSessionStatus(ctx.user.userId);
+        const [session, thinking] = await Promise.all([
+          ctx.chat.getSessionStatus(ctx.user.userId),
+          ctx.chat.getThinking(ctx.user.userId),
+        ]);
         return {
           title: "运行状态",
           text: [
             "服务运行正常。",
             `当前模型：${modelValue(session.model)}`,
+            `思考等级：${thinking.supported ? thinkingLabel(thinking.current) : "不支持"}`,
             `上下文：${contextValue(session.context)}`,
           ].join("\n"),
         };
@@ -251,6 +280,71 @@ export class CommandService {
 
   isCommand(text: string): boolean {
     return text.startsWith("/");
+  }
+
+  private async handleThinkingCommand(ctx: CommandContext): Promise<CommandResult> {
+    const current = await ctx.chat.getThinking(ctx.user.userId);
+    if (!current.supported || current.available.length === 0) {
+      return {
+        title: "思考等级",
+        text: `当前模型 ${modelValue(current.model)} 不支持可调思考等级。`,
+      };
+    }
+
+    const arg = ctx.args.trim().toLowerCase();
+    if (arg) {
+      const alias: Record<string, string> = {
+        "关闭": "off", "最小": "minimal", "低": "low", "中": "medium",
+        "高": "high", "超高": "xhigh", "最大": "max",
+      };
+      const requested = alias[arg] ?? arg;
+      const selected = /^\d+$/.test(requested)
+        ? current.available[Number(requested) - 1]
+        : current.available.find((level) => level === requested);
+      if (!selected) {
+        return {
+          title: "思考等级无效",
+          text: `当前模型可用：${current.available.map(thinkingLabel).join("、")}`,
+        };
+      }
+      const changed = await ctx.chat.setThinking(ctx.user.userId, selected);
+      return {
+        title: "思考等级已切换",
+        text: [
+          `当前等级：${thinkingLabel(changed.current)}`,
+          `当前模型：${modelValue(changed.model)}`,
+          "该等级已保存为用户默认值。",
+        ].join("\n"),
+      };
+    }
+
+    return {
+      title: "思考等级",
+      text: [
+        `当前模型：${modelValue(current.model)}`,
+        `当前等级：${thinkingLabel(current.current)}`,
+        "请选择下方等级。也可发送 `/thinking high`。",
+      ].join("\n"),
+      fallbackText: [
+        `当前模型：${modelValue(current.model)}`,
+        `当前等级：${thinkingLabel(current.current)}`,
+        "",
+        "可用等级（发送 `/thinking 等级` 切换）：",
+        ...current.available.map((level, index) =>
+          `${index + 1}. ${level === current.current ? "* " : "  "}${thinkingLabel(level)}`,
+        ),
+      ].join("\n"),
+      interaction: {
+        type: "picker",
+        action: "thinking.select",
+        placeholder: "选择思考等级",
+        selectedValue: current.current,
+        options: current.available.map((level, index) => ({
+          label: `${String(index + 1).padStart(2, "0")} · ${thinkingLabel(level)}`,
+          value: level,
+        })),
+      },
+    };
   }
 
   private async handleFilesCommand(ctx: CommandContext): Promise<CommandResult> {

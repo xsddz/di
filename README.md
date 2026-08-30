@@ -67,7 +67,7 @@ FEISHU_APP_ID="你的App ID" FEISHU_APP_SECRET="你的App Secret" pnpm dev:daemo
 - 模型对话的正文与运行信息之间使用分割线；
 - 模型对话下方用一行小号灰色备注展示当前模型、上下文 token 使用量和耗时；
 - 纯命令和本地逻辑不展示运行备注或分割线；
-- `/help` 直接展示全部支持的命令；`/model` 和 `/resume` 在飞书使用带序号的原生下拉选择器。
+- `/help` 直接展示全部支持的命令；`/model`、`/resume`、`/files` 和 `/thinking` 在飞书使用带序号的原生下拉选择器。
 
 ## 命令
 
@@ -80,6 +80,7 @@ FEISHU_APP_ID="你的App ID" FEISHU_APP_SECRET="你的App Secret" pnpm dev:daemo
 /compact [压缩重点]                压缩当前会话上下文
 /resume [序号|sessionId]           查看或恢复历史会话
 /files [序号|相对路径]               查看或发送工作区文件
+/thinking [等级]                    查看或切换模型思考等级
 /model                             查看模型并打开选择器
 /model <序号>                      按列表序号切换模型
 /model <provider>/<modelId>        按完整标识切换模型
