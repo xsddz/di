@@ -54,8 +54,10 @@ export type MessageInteraction = PickerInteraction;
 export interface OutgoingMessage {
   /** 卡片/消息标题；渠道不支持时可忽略 */
   title?: string;
-  /** 主要回复文本 */
+  /** 主要回复文本（卡片渠道使用简洁版本） */
   text: string;
+  /** 文本渠道可使用的完整降级内容；未提供时使用 text */
+  fallbackText?: string;
   /** 固定状态区 */
   status?: MessageStatus;
   /** 可选的渠道原生交互 */

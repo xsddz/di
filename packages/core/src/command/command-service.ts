@@ -52,8 +52,9 @@ export class CommandService {
       usage: "/help",
       run: () =>
         Promise.resolve({
-          title: "命令帮助",
-          text: [
+          title: "命令",
+          text: "请选择要执行的命令，也可以直接发送命令文本。",
+          fallbackText: [
             "可用命令：",
             ...[...this.commands.values()].map((c) => `  ${c.usage.padEnd(30)} ${c.description}`),
           ].join("\n"),
@@ -61,13 +62,11 @@ export class CommandService {
           interaction: {
             type: "picker",
             action: "command.execute",
-            placeholder: "选择要执行的命令",
+            placeholder: "选择命令",
             options: [
-              { label: "选择模型", value: "/model" },
-              { label: "查看会话信息", value: "/session" },
-              { label: "查看运行状态", value: "/status" },
-              { label: "开始新会话", value: "/new" },
-              { label: "重新查看帮助", value: "/help" },
+              { label: "01 · 选择模型", value: "/model" },
+              { label: "02 · 查看会话信息", value: "/session" },
+              { label: "03 · 查看运行状态", value: "/status" },
             ],
           },
         }),
@@ -96,6 +95,11 @@ export class CommandService {
         return {
           title: "会话信息",
           text: [
+            `用户：${ctx.user.displayName}（${ctx.user.userId}）`,
+            `家目录：${ctx.userSpace.home(ctx.user.userId)}`,
+            `工作区：${ctx.userSpace.workspace(ctx.user.userId)}`,
+          ].join("\n"),
+          fallbackText: [
             `用户：${ctx.user.displayName}（${ctx.user.userId}）`,
             `模型：${modelValue(session.model)}`,
             `上下文：${contextValue(session.context)}`,
@@ -137,8 +141,9 @@ export class CommandService {
         const session = await ctx.chat.getSessionStatus(ctx.user.userId);
         return {
           title: "运行状态",
-          text: [
-            "助手运行正常。",
+          text: "服务运行正常。",
+          fallbackText: [
+            "服务运行正常。",
             `当前模型：${modelValue(session.model)}`,
             `上下文：${contextValue(session.context)}`,
           ].join("\n"),
@@ -199,8 +204,8 @@ export class CommandService {
       }
       return {
         title: "模型已切换",
-        text: `当前模型已切换为：\n${modelValue(selected)}${selected.name ? `\n${selected.name}` : ""}`,
-        status: { state: "success", label: "切换成功", detail: `模型 ${modelValue(selected)}` },
+        text: `当前模型：${modelValue(selected)}${selected.name && selected.name !== selected.id ? `\n${selected.name}` : ""}`,
+        status: { state: "success", label: "切换成功" },
       };
     }
 
@@ -213,18 +218,22 @@ export class CommandService {
       title: "模型选择",
       text: [
         `当前模型：${modelValue(current)}`,
+        "请选择下方模型；文本渠道可发送 `/model 序号` 进行切换。",
+      ].join("\n"),
+      fallbackText: [
+        `当前模型：${modelValue(current)}`,
         "",
-        "可用模型（文本渠道可发送 `/model 序号`）：",
+        "可用模型（发送 `/model 序号` 切换）：",
         ...lines,
       ].join("\n"),
-      status: { state: "info", label: "请选择模型", detail: `当前 ${modelValue(current)}` },
+      status: { state: "info", label: "请选择模型" },
       interaction: {
         type: "picker",
         action: "model.select",
         placeholder: "选择要使用的模型",
         selectedValue: modelValue(current),
-        options: models.map((model) => ({
-          label: `${model.provider} · ${model.name || model.id}`,
+        options: models.map((model, index) => ({
+          label: `${String(index + 1).padStart(2, "0")} · [${model.provider}] ${model.name || model.id}`,
           value: modelValue(model),
         })),
       },
