@@ -9,6 +9,7 @@ import {
   createAgentSessionRuntime,
   createAgentSessionServices,
   ModelRuntime,
+  resolveModelScopeWithDiagnostics,
   SessionManager,
   SettingsManager,
 } from "@earendil-works/pi-coding-agent";
@@ -38,12 +39,14 @@ export interface ContextUsageInfo {
 interface SessionLike {
   prompt(text: string, options?: { images?: ImageContent[] }): Promise<void>;
   subscribe(listener: (event: AgentSessionEvent) => void): () => void;
-  setModel(model: AnyModel): Promise<void>;
+  setModel(model: AnyModel, options?: { persist?: boolean }): Promise<void>;
   setThinkingLevel(level: ThinkingLevel, options?: { persist?: boolean }): void;
   getAvailableThinkingLevels(): ThinkingLevel[];
   supportsThinking(): boolean;
   readonly thinkingLevel: ThinkingLevel;
+  readonly scopedModels: ReadonlyArray<{ model: AnyModel; thinkingLevel?: ThinkingLevel }>;
   getContextUsage(): ContextUsageInfo | undefined;
+  getSessionStats(): SessionStatsInfo;
   compact(customInstructions?: string): Promise<CompactionResult>;
   abortCompaction(): void;
   abort(): Promise<void>;
@@ -88,6 +91,25 @@ export interface SessionStatusInfo {
   name?: string;
   model: ModelInfo;
   context: ContextUsageInfo | undefined;
+}
+
+export interface SessionStatsInfo {
+  sessionFile: string | undefined;
+  sessionId: string;
+  userMessages: number;
+  assistantMessages: number;
+  toolCalls: number;
+  toolResults: number;
+  totalMessages: number;
+  tokens: {
+    input: number;
+    output: number;
+    cacheRead: number;
+    cacheWrite: number;
+    total: number;
+  };
+  cost: number;
+  contextUsage?: ContextUsageInfo;
 }
 
 export interface SavedSessionInfo {
@@ -222,6 +244,10 @@ export class ChatService {
         modelRuntime,
       });
       const model = this.resolveInitialModel(sessionManager, settingsManager, modelRuntime);
+      const enabledModels = settingsManager.getEnabledModels();
+      const scopedModels = enabledModels?.length
+        ? (await resolveModelScopeWithDiagnostics(enabledModels, modelRuntime)).scopedModels
+        : [];
       return {
         ...(await createAgentSessionFromServices({
           services,
@@ -229,6 +255,7 @@ export class ChatService {
           sessionStartEvent,
           // 自定义 provider 必须显式传入，避免回退为 unknown/unknown
           model,
+          scopedModels,
         })),
         services,
         diagnostics: services.diagnostics,
@@ -387,7 +414,7 @@ export class ChatService {
     });
   }
 
-  /** 切换思考等级并持久化为该用户默认值；返回模型实际接受的等级 */
+  /** 按 pi /thinking 原生语义切换当前会话等级，不修改用户默认值 */
   async setThinking(userId: string, level: ThinkingLevel): Promise<ThinkingInfo> {
     return this.enqueueForUser(userId, async () => {
       const entry = await this.getEntry(userId);
@@ -398,8 +425,7 @@ export class ChatService {
       if (!available.includes(level)) {
         throw new Error(`当前模型不支持思考等级 ${level}。可用等级：${available.join(", ") || "无"}`);
       }
-      session.setThinkingLevel(level, { persist: true });
-      await entry.runtime.services.settingsManager.flush();
+      session.setThinkingLevel(level, { persist: false });
       return {
         current: session.thinkingLevel,
         available: session.getAvailableThinkingLevels(),
@@ -409,12 +435,15 @@ export class ChatService {
     });
   }
 
-  /** 返回用户当前可用模型及当前选中项 */
+  /** 返回 pi 当前会话 scope 内的模型；未设置 scope 时返回全部可用模型 */
   async listModels(userId: string): Promise<ModelInfo[]> {
     return this.enqueueForUser(userId, async () => {
       const entry = await this.getEntry(userId);
-      const current = this.session(entry).model;
-      const available = await entry.runtime.services.modelRuntime.getAvailable();
+      const session = this.session(entry);
+      const current = session.model;
+      const available = session.scopedModels.length > 0
+        ? session.scopedModels.map((item) => item.model)
+        : await entry.runtime.services.modelRuntime.getAvailable();
       return available.map((model) => ({
         provider: model.provider,
         id: model.id,
@@ -424,20 +453,25 @@ export class ChatService {
     });
   }
 
-  /** 切换当前会话模型并持久化为该用户的默认模型 */
+  /** 按 pi /model 原生语义切换当前会话模型，不修改用户默认值 */
   async switchModel(userId: string, provider: string, modelId: string): Promise<ModelInfo> {
     return this.enqueueForUser(userId, async () => {
       const entry = await this.getEntry(userId);
-      const { modelRuntime, settingsManager } = entry.runtime.services;
+      const { modelRuntime } = entry.runtime.services;
       const model = modelRuntime.getModel(provider, modelId);
       if (!model) throw new Error(`模型不存在: ${provider}/${modelId}`);
+      const scoped = this.session(entry).scopedModels;
+      if (
+        scoped.length > 0 &&
+        !scoped.some((item) => item.model.provider === model.provider && item.model.id === model.id)
+      ) {
+        throw new Error(`模型不在当前会话允许的模型范围内: ${provider}/${modelId}`);
+      }
       const hasAuth =
         modelRuntime.hasConfiguredAuth(provider) || (await modelRuntime.checkAuth(provider)) !== undefined;
       if (!hasAuth) throw new Error(`模型 ${provider}/${modelId} 没有可用凭据`);
 
-      await this.session(entry).setModel(model);
-      settingsManager.setDefaultModelAndProvider(provider, modelId);
-      await settingsManager.flush();
+      await this.session(entry).setModel(model, { persist: false });
       entry.lastAccess = Date.now();
       return { provider, id: modelId, name: model.name, current: true };
     });
@@ -448,6 +482,13 @@ export class ChatService {
       const model = this.session(await this.getEntry(userId)).model;
       if (!model) throw new Error("当前会话没有可用模型");
       return { provider: model.provider, id: model.id, name: model.name, current: true };
+    });
+  }
+
+  async getSessionStats(userId: string): Promise<SessionStatsInfo> {
+    return this.enqueueForUser(userId, async () => {
+      const session = this.session(await this.getEntry(userId));
+      return session.getSessionStats();
     });
   }
 

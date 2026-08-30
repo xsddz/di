@@ -47,6 +47,11 @@ function compactTokens(value: number): string {
   return String(value);
 }
 
+function sessionFile(value: string | undefined): string {
+  if (!value) return "内存会话";
+  return value.split(/[\\/]/).at(-1) || value;
+}
+
 function contextValue(context: { tokens: number | null; contextWindow: number; percent: number | null } | undefined): string {
   if (!context || context.tokens === null) return "暂不可用";
   const percent = context.percent === null ? "" : `（${context.percent.toFixed(1)}%）`;
@@ -197,22 +202,28 @@ export class CommandService {
 
     this.register({
       name: "session",
-      description: "查看当前会话与空间信息",
+      description: "查看当前会话统计",
       usage: "/session",
       run: async (ctx) => {
-        const [session, thinking] = await Promise.all([
-          ctx.chat.getSessionStatus(ctx.user.userId),
-          ctx.chat.getThinking(ctx.user.userId),
-        ]);
+        const stats = await ctx.chat.getSessionStats(ctx.user.userId);
+        const input = stats.tokens.input + stats.tokens.cacheRead + stats.tokens.cacheWrite;
         return {
           title: "会话信息",
           text: [
-            `用户：${ctx.user.displayName}（${ctx.user.userId}）`,
-            `模型：${modelValue(session.model)}`,
-            `思考：${thinking.supported ? thinkingLabel(thinking.current) : "不支持"}`,
-            `上下文：${contextValue(session.context)}`,
-            `家目录：${ctx.userSpace.home(ctx.user.userId)}`,
-            `工作区：${ctx.userSpace.workspace(ctx.user.userId)}`,
+            ...(stats.sessionFile ? [`文件：${sessionFile(stats.sessionFile)}`] : ["文件：内存会话"]),
+            `ID：${stats.sessionId}`,
+            "",
+            "消息",
+            `总计：${stats.totalMessages}`,
+            `用户：${stats.userMessages}`,
+            `助手：${stats.assistantMessages}`,
+            `工具：${stats.toolCalls} 次调用，${stats.toolResults} 条结果`,
+            "",
+            "Tokens",
+            `输入：${input.toLocaleString()}`,
+            `输出：${stats.tokens.output.toLocaleString()}`,
+            `总计：${stats.tokens.total.toLocaleString()}`,
+            ...(stats.cost > 0 ? ["", `费用：$${stats.cost.toFixed(3)}`] : []),
           ].join("\n"),
         };
       },
@@ -313,7 +324,7 @@ export class CommandService {
         text: [
           `当前等级：${thinkingLabel(changed.current)}`,
           `当前模型：${modelValue(changed.model)}`,
-          "该等级已保存为用户默认值。",
+          "仅当前会话生效。",
         ].join("\n"),
       };
     }
@@ -469,13 +480,24 @@ export class CommandService {
         selected = models[Number(arg) - 1];
         if (!selected) throw new Error(`模型序号超出范围: ${arg}`);
       } else {
-        const slash = arg.indexOf("/");
-        if (slash <= 0 || slash === arg.length - 1) {
-          throw new Error("模型格式应为 provider/modelId，例如 my-proxy/glm-5.3-flash");
+        const normalized = arg.toLowerCase();
+        const canonical = models.filter(
+          (model) => modelValue(model).toLowerCase() === normalized,
+        );
+        const byId = models.filter((model) => model.id.toLowerCase() === normalized);
+        selected = canonical.length === 1
+          ? canonical[0]
+          : canonical.length === 0 && byId.length === 1
+            ? byId[0]
+            : undefined;
+        if (!selected) {
+          throw new Error(`模型不存在或标识不唯一: ${arg}`);
         }
-        const provider = arg.slice(0, slash);
-        const id = arg.slice(slash + 1);
-        selected = await ctx.chat.switchModel(ctx.user.userId, provider, id);
+        selected = await ctx.chat.switchModel(
+          ctx.user.userId,
+          selected.provider,
+          selected.id,
+        );
       }
 
       if (!selected.current) {
