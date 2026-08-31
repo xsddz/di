@@ -82,6 +82,7 @@ FEISHU_APP_ID="你的App ID" FEISHU_APP_SECRET="你的App Secret" pnpm dev:daemo
 /model                             查看模型并打开选择器
 /model <序号> [--default]          按列表序号切换；可保存默认模型
 /model <provider>/<modelId> [--default]
+/login [provider]                  使用 pi 认证；OAuth 可在支持的渠道继续
 /logout [provider]                 删除 /login 保存的用户凭据
 /provider                          查看用户自定义供应商
 /provider add <名称> <Base URL> [模型ID,模型ID]
@@ -105,7 +106,7 @@ FEISHU_APP_ID="你的App ID" FEISHU_APP_SECRET="你的App Secret" pnpm dev:daemo
 }
 ```
 
-用户私钥放 `{DATA_DIR}/homes/{userId}/.pi/agent/auth.json`，优先于全局。pi 已内置的供应商直接使用 `/login` 与 `/model`（安全登录入口尚在实现），不重复添加。`/provider` 只补充 pi 没有的自定义兼容端点管理：用户填写名称、Base URL 和可选模型 ID，底层 `api` 协议由系统识别；无法可靠判断时才提供简短选择。添加/编辑会尝试公网 HTTPS 模型发现，失败时保留用户填写的模型 ID（未填写则允许空列表），并在确认后原子写入。API Key 不应通过普通聊天消息提交。`/model` 默认只切换当前会话，追加 `--default` 时调用 pi 的持久化模型切换；`/thinking ... --default` 保存 pi 全局默认思考等级。`/logout` 只删除 `/login` 存储的用户凭据，不影响环境变量或 `models.json`。
+用户私钥放 `{DATA_DIR}/homes/{userId}/.pi/agent/auth.json`，优先于全局。pi 已内置的供应商直接使用 `/login` 与 `/model`，不重复添加。`/login` 直接调用 pi `ModelRuntime.login()`：支持的 OAuth/device flow 可由飞书进度卡片继续；API Key 不通过普通聊天收集，需要安全页面或可信 CLI。`/provider` 只补充 pi 没有的自定义兼容端点管理：用户填写名称、Base URL 和可选模型 ID，底层 `api` 协议由系统识别；无法可靠判断时才提供简短选择。添加/编辑会尝试公网 HTTPS 模型发现，失败时保留用户填写的模型 ID（未填写则允许空列表），并在确认后原子写入。API Key 不应通过普通聊天消息提交。`/model` 默认只切换当前会话，追加 `--default` 时调用 pi 的持久化模型切换；`/thinking ... --default` 保存 pi 全局默认思考等级。`/logout` 只删除 `/login` 存储的用户凭据，不影响环境变量或 `models.json`。
 
 ## 状态
 

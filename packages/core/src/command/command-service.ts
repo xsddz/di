@@ -3,7 +3,7 @@
  *
  * 核心返回结构化结果；飞书将 picker 渲染为原生下拉卡片，CLI 则使用文本。
  */
-import type { OutgoingMessage } from "../adapter/types.js";
+import type { OutgoingMessage, PlatformRequestContext } from "../adapter/types.js";
 import type { ChatService, ModelInfo } from "../chat/chat-service.js";
 import type { UserRecord } from "../identity/identity-service.js";
 import type { ProviderDraft, ProviderProtocolChoice, ProviderService } from "../provider/provider-service.js";
@@ -14,6 +14,7 @@ export interface CommandContext {
   args: string;
   chat: ChatService;
   userSpace: UserSpace;
+  requestContext?: PlatformRequestContext;
 }
 
 export type CommandResult = OutgoingMessage;
@@ -321,6 +322,12 @@ export class CommandService {
       run: async (ctx) => this.handleThinkingCommand(ctx),
     });
     this.register({
+      name: "login",
+      description: "使用 pi 配置供应商认证",
+      usage: "/login [provider]",
+      run: async (ctx) => this.handleLoginCommand(ctx),
+    });
+    this.register({
       name: "logout",
       description: "删除 pi /login 保存的供应商凭据",
       usage: "/logout [provider]",
@@ -492,6 +499,71 @@ export class CommandService {
         : this.providerDraftResult(result);
     }
     throw new Error("用法：/provider [add|edit|remove]；发送 /provider 查看列表。");
+  }
+
+  private async handleLoginCommand(ctx: CommandContext): Promise<CommandResult> {
+    const providerRef = ctx.args.trim().toLowerCase();
+    const methods = await ctx.chat.listLoginMethods(ctx.user.userId);
+    if (!providerRef) {
+      const providers = new Map<string, typeof methods>();
+      for (const method of methods) {
+        providers.set(method.providerId, [...(providers.get(method.providerId) ?? []), method]);
+      }
+      return {
+        title: "供应商登录",
+        text: "请选择供应商。OAuth 可直接继续；API Key 不通过普通聊天收集。",
+        fallbackText: [
+          "可配置认证的供应商（发送 /login <provider>）：",
+          ...[...providers.entries()].map(([id, items]) =>
+            `- ${id} — ${items[0]?.providerName ?? id} — ${items.map((item) => item.type === "oauth" ? "OAuth" : "API Key").join("/")}`,
+          ),
+        ].join("\n"),
+        interaction: {
+          type: "picker",
+          action: "auth.login.select",
+          placeholder: "选择供应商",
+          options: [...providers.entries()].map(([id, items]) => ({
+            label: `${items[0]?.providerName ?? id} · ${items.map((item) => item.type === "oauth" ? "OAuth" : "API Key").join("/")}`,
+            value: id,
+          })),
+        },
+      };
+    }
+    const selected = methods.filter((item) =>
+      item.providerId.toLowerCase() === providerRef || item.providerName.toLowerCase() === providerRef,
+    );
+    if (selected.length === 0) throw new Error(`找不到可登录的供应商：${providerRef}`);
+    const oauth = selected.find((item) => item.type === "oauth");
+    if (!oauth) {
+      return {
+        title: `${selected[0]!.providerName} 登录`,
+        text: selected.some((item) => item.type === "api_key" && item.interactive)
+          ? "该供应商使用 API Key。为避免密钥进入聊天记录、Agent 上下文和日志，请使用安全登录页面或可信 CLI；不要在消息中发送 API Key。"
+          : "该供应商的认证由环境变量、云凭据或外部配置提供，pi 没有可在聊天中执行的登录步骤。",
+      };
+    }
+    if (!ctx.requestContext?.onProgress) {
+      return {
+        title: `${oauth.providerName} OAuth 登录`,
+        text: "当前渠道不能安全展示认证进度，请使用可信 CLI 完成 pi /login。",
+      };
+    }
+    const formatEvent = (event: import("@earendil-works/pi-ai").AuthEvent): string => {
+      if (event.type === "auth_url") return [event.instructions, `授权地址：${event.url}`].filter(Boolean).join("\n");
+      if (event.type === "device_code") return [`设备码：${event.userCode}`, `打开：${event.verificationUri}`].join("\n");
+      if (event.type === "info") return [event.message, ...(event.links ?? []).map((link) => `${link.label ?? "链接"}：${link.url}`)].join("\n");
+      return event.message;
+    };
+    const loggedIn = await ctx.chat.loginOAuth(ctx.user.userId, oauth.providerId, async (event) => {
+      await ctx.requestContext?.onProgress?.({
+        text: formatEvent(event),
+        status: { state: "processing", label: "等待认证" },
+      });
+    });
+    return {
+      title: "登录成功",
+      text: `已通过 pi 登录 ${loggedIn.providerName}。可使用 /model 选择模型。`,
+    };
   }
 
   private async handleLogoutCommand(ctx: CommandContext): Promise<CommandResult> {
@@ -933,7 +1005,7 @@ export class CommandService {
     };
   }
 
-  async execute(user: UserRecord, text: string): Promise<CommandResult> {
+  async execute(user: UserRecord, text: string, requestContext?: PlatformRequestContext): Promise<CommandResult> {
     const trimmed = text.trim();
     if (!this.isCommand(trimmed)) throw new Error("not a command");
     const body = trimmed.slice(1);
@@ -948,6 +1020,6 @@ export class CommandService {
         text: `未知命令 /${name}。发送 /help 查看可用命令。`,
       };
     }
-    return def.run({ user, args, chat: this.chat, userSpace: this.userSpace });
+    return def.run({ user, args, chat: this.chat, userSpace: this.userSpace, requestContext });
   }
 }

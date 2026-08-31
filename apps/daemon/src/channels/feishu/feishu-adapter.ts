@@ -235,13 +235,22 @@ export class FeishuAdapter implements PlatformAdapter {
 
     if (
       action !== "model.select" &&
+      action !== "model.select.default" &&
       action !== "session.select" &&
       action !== "session.fork" &&
       action !== "session.tree" &&
       action !== "session.tree.confirm" &&
       action !== "file.delivery.confirm" &&
       action !== "file.delivery.cancel" &&
-      action !== "thinking.select"
+      action !== "thinking.select" &&
+      action !== "thinking.select.default" &&
+      action !== "auth.login.select" &&
+      action !== "auth.logout.select" &&
+      action !== "auth.logout.confirm" &&
+      action !== "auth.logout.cancel" &&
+      action !== "provider.protocol" &&
+      action !== "provider.save" &&
+      action !== "provider.cancel"
     ) return;
 
     const startedAt = Date.now();
@@ -259,6 +268,9 @@ export class FeishuAdapter implements PlatformAdapter {
       }
     }
 
+    const progressUpdater = action === "auth.login.select"
+      ? this.createProgressUpdater(event.messageId, startedAt)
+      : undefined;
     let result: OutgoingMessage;
     try {
       result = await handler({
@@ -268,7 +280,7 @@ export class FeishuAdapter implements PlatformAdapter {
         displayName: event.operator.name,
         action,
         value: interactionValue,
-      });
+      }, progressUpdater ? { onProgress: (progress) => progressUpdater.push(progress) } : undefined);
     } catch (error) {
       result = {
         title: "命令执行失败",
@@ -276,6 +288,7 @@ export class FeishuAdapter implements PlatformAdapter {
       };
     }
 
+    await progressUpdater?.flush();
     try {
       await this.sendOutgoingAttachments(event.chatId, result, event.messageId);
     } catch (error) {

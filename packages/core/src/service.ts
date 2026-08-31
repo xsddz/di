@@ -102,7 +102,7 @@ export class PiService {
     await this.userSpace.ensureHome(user.userId);
 
     if (message.type === "interaction") {
-      return this.handleInteraction(user, message.action, message.value);
+      return this.handleInteraction(user, message.action, message.value, context);
     }
     if (message.type === "attachment") {
       return this.handleAttachments(user, message.attachments, message.text, context);
@@ -199,6 +199,7 @@ export class PiService {
     user: UserRecord,
     action: string,
     value: string,
+    context?: PlatformRequestContext,
   ): Promise<OutgoingMessage> {
     switch (action) {
       case "model.select":
@@ -244,6 +245,8 @@ export class PiService {
         return this.command.execute(user, `/thinking ${value}`);
       case "thinking.select.default":
         return this.command.execute(user, `/thinking ${value} --default`);
+      case "auth.login.select":
+        return this.command.execute(user, `/login ${value}`, context);
       case "auth.logout.select":
         return this.command.execute(user, `/logout ${value}`);
       case "auth.logout.confirm":
@@ -296,7 +299,7 @@ export class PiService {
     // 用户命令
     if (this.command.isCommand(trimmed)) {
       try {
-        return await this.command.execute(user, trimmed);
+        return await this.command.execute(user, trimmed, context);
       } catch (error) {
         console.error(`[command] user=${user.userId} error:`, error);
         return {

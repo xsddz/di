@@ -22,6 +22,7 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { Api, ImageContent, Model } from "@earendil-works/pi-ai";
 import type { ConfigService } from "../config/config-service.js";
+import type { AuthEvent, AuthPrompt } from "@earendil-works/pi-ai";
 import type { FileDeliveryService, FileDeliveryProposal } from "../delivery/file-delivery-service.js";
 import type { UserSpace } from "../userspace/user-space.js";
 
@@ -101,6 +102,14 @@ export interface StoredCredentialInfo {
   providerId: string;
   providerName: string;
   type: "api_key" | "oauth";
+}
+
+export interface LoginMethodInfo {
+  providerId: string;
+  providerName: string;
+  type: "api_key" | "oauth";
+  configured: boolean;
+  interactive: boolean;
 }
 
 export interface ChatReply {
@@ -566,6 +575,81 @@ export class ChatService {
       await this.session(entry).setModel(model, { persist });
       entry.lastAccess = Date.now();
       return { provider, id: modelId, name: model.name, current: true };
+    });
+  }
+
+  /** 列出 pi ModelRuntime 实际注册的登录方式。 */
+  async listLoginMethods(userId: string): Promise<LoginMethodInfo[]> {
+    return this.enqueueForUser(userId, async () => {
+      await this.userSpace.ensureHome(userId);
+      const runtime = await this.configService.createModelRuntime(userId);
+      const methods: LoginMethodInfo[] = [];
+      for (const provider of runtime.getProviders()) {
+        const status = runtime.getProviderAuthStatus(provider.id).configured;
+        if (provider.auth.oauth) {
+          methods.push({
+            providerId: provider.id,
+            providerName: provider.name,
+            type: "oauth",
+            configured: status,
+            interactive: true,
+          });
+        }
+        if (provider.auth.apiKey) {
+          methods.push({
+            providerId: provider.id,
+            providerName: provider.name,
+            type: "api_key",
+            configured: status,
+            interactive: Boolean(provider.auth.apiKey.login),
+          });
+        }
+      }
+      return methods.sort((a, b) => a.providerName.localeCompare(b.providerName));
+    });
+  }
+
+  /** 直接复用 pi ModelRuntime.login()；聊天渠道绝不接受 secret/text/manual_code 输入。 */
+  async loginOAuth(
+    userId: string,
+    providerId: string,
+    notify: (event: AuthEvent) => Promise<void>,
+  ): Promise<LoginMethodInfo> {
+    return this.enqueueForUser(userId, async () => {
+      await this.userSpace.ensureHome(userId);
+      const runtime = await this.configService.createModelRuntime(userId);
+      const provider = runtime.getProvider(providerId);
+      if (!provider?.auth.oauth) throw new Error(`供应商 ${providerId} 不支持 OAuth 登录。`);
+      const prompt = async (request: AuthPrompt): Promise<string> => {
+        if (request.type === "select" && request.options.length === 1) return request.options[0].id;
+        throw new Error(
+          request.type === "secret"
+            ? "该登录流程需要秘密输入，普通聊天不会接收此内容；请使用安全登录页面或可信 CLI。"
+            : "该 OAuth 流程需要额外输入，当前聊天渠道尚不能安全完成；请使用可信 CLI。",
+        );
+      };
+      await runtime.login(providerId, "oauth", {
+        signal: AbortSignal.timeout(10 * 60 * 1000),
+        prompt,
+        notify: (event) => {
+          void notify(event).catch((error) => {
+            console.warn(`[auth] 无法展示 ${providerId} 登录进度:`, error);
+          });
+        },
+      });
+      await runtime.refresh({ providers: [providerId], signal: AbortSignal.timeout(15_000) });
+      const cached = this.cache.get(userId);
+      if (cached) {
+        this.cache.delete(userId);
+        await cached.runtime.dispose();
+      }
+      return {
+        providerId,
+        providerName: provider.name,
+        type: "oauth",
+        configured: true,
+        interactive: true,
+      };
     });
   }
 

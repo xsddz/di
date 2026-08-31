@@ -42,6 +42,7 @@ export {
   type ContextUsageInfo,
   type ModelInfo,
   type StoredCredentialInfo,
+  type LoginMethodInfo,
   type SessionStatusInfo,
 } from "./chat/chat-service.js";
 export { CommandService, type CommandContext, type CommandResult } from "./command/command-service.js";

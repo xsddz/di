@@ -152,7 +152,8 @@
 | `/reload` | ✅ | 重载当前用户的扩展、技能、提示模板、主题和上下文文件 | 使用占位卡片后展示结果 |
 | `/help` | ✅ | 显示全部已支持命令 | 一次性完整列表，无二阶段交互 |
 | `/abort` | ✅ | 中止当前生成并取消尚未开始的等待请求 | 直接回复中止结果；可打断正在更新的占位卡片 |
-| `/logout [provider]` | ✅ | 调用 pi `ModelRuntime.logout()` 删除 `/login` 保存的凭据；不影响环境变量或 models.json | 供应商选择器 + 明确确认 |
+| `/login [provider]` | 🟡 | 调用 pi `ModelRuntime.login()`；OAuth/device flow 可执行，API Key 和额外秘密输入不进入普通聊天 | 供应商选择器；认证 URL、设备码和进度通过占位卡片展示 |
+| `/logout [provider]` | ✅ | 调用 pi `ModelRuntime.logout()` 删除 `/login` 保存的用户凭据；不影响全局凭据、环境变量或 models.json | 供应商选择器 + 明确确认 |
 | `/provider` | ✅ | 查看用户自定义供应商及认证状态 | 直接展示列表 |
 | `/provider add/edit ...` | ✅ | 自定义兼容端点填写名称、Base URL 和可选模型 ID；底层协议自动识别，无法判断时再选择；发现失败回退到用户输入 | 协议选择上报 `provider.protocol`；保存上报 `provider.save` / `provider.cancel` |
 | `/provider remove <id>` | ✅ | 显式 `--confirm` 后删除用户配置 | 不提供易误触的直接删除按钮 |
@@ -174,7 +175,7 @@
 | `/skills` | ⏳ | 查看、启用和管理技能 |
 | `/extensions` | ⏳ | 查看和管理扩展 |
 | `/prompts` | ⏳ | 查看和执行提示模板 |
-| `/login` | ⏳ | 复用 pi OAuth/device flow；API Key 使用安全页面或可信 CLI，普通聊天不接收密钥 |
+| API Key 安全登录页面 | ⏳ | `/login` 已拒绝聊天密钥输入，仍需一次性安全页面接续 pi API-key login |
 
 终端专属的 `/hotkeys`、`/quit`、`/trust` 和 `!command` 不计划直接迁移到聊天渠道。
 
