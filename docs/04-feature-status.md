@@ -135,11 +135,11 @@
 |------|------|----------|--------------|
 | `/new` | ✅ | 创建并切换到新的持久化空白会话 | 直接发送命令 |
 | `/compact [压缩重点]` | ✅ | 使用当前模型压缩上下文 | 使用占位卡片，完成后展示压缩结果和运行备注 |
-| `/model` | ✅ | 显示当前允许范围内的模型列表 | 模型下拉选择器 |
+| `/model [--default]` | ✅ | 显示当前允许范围内的模型列表；可进入保存默认模型模式 | 分别上报 `model.select` / `model.select.default` |
 | `/model <序号>` | ✅ | 按列表序号切换 | 不适用 |
-| `/model <provider>/<modelId>` | ✅ | 按完整标识切换 | 模型选择回调上报 `model.select` |
-| `/thinking` | ✅ | 显示当前模型实际支持的思考等级 | 思考等级下拉选择器 |
-| `/thinking <等级|序号>` | ✅ | 切换当前会话思考等级 | 选择回调上报 `thinking.select` |
+| `/model <provider>/<modelId> [--default]` | ✅ | 按完整标识切换；可调用 pi 持久化默认模型 | 模型选择回调上报 `model.select` |
+| `/thinking [--default]` | ✅ | 显示当前模型实际支持的思考等级；可进入保存全局默认值模式 | 分别上报 `thinking.select` / `thinking.select.default` |
+| `/thinking <等级|序号> [--default]` | ✅ | 切换当前会话等级；可保存 pi 全局默认思考等级 | 选择回调上报 `thinking.select` |
 | `/resume` | ✅ | 显示最近历史会话 | 会话下拉选择器 |
 | `/resume <序号|sessionId>` | ✅ | 恢复指定历史会话 | 会话选择回调上报 `session.select` |
 | `/session` | ✅ | 会话统计：文件、ID、消息数、工具调用、token 和费用 | 直接展示结果 |
@@ -152,6 +152,7 @@
 | `/reload` | ✅ | 重载当前用户的扩展、技能、提示模板、主题和上下文文件 | 使用占位卡片后展示结果 |
 | `/help` | ✅ | 显示全部已支持命令 | 一次性完整列表，无二阶段交互 |
 | `/abort` | ✅ | 中止当前生成并取消尚未开始的等待请求 | 直接回复中止结果；可打断正在更新的占位卡片 |
+| `/logout [provider]` | ✅ | 调用 pi `ModelRuntime.logout()` 删除 `/login` 保存的凭据；不影响环境变量或 models.json | 供应商选择器 + 明确确认 |
 | `/provider` | ✅ | 查看用户自定义供应商及认证状态 | 直接展示列表 |
 | `/provider add/edit ...` | ✅ | 自定义兼容端点填写名称、Base URL 和可选模型 ID；底层协议自动识别，无法判断时再选择；发现失败回退到用户输入 | 协议选择上报 `provider.protocol`；保存上报 `provider.save` / `provider.cancel` |
 | `/provider remove <id>` | ✅ | 显式 `--confirm` 后删除用户配置 | 不提供易误触的直接删除按钮 |
@@ -163,7 +164,7 @@
 
 1. 校验模型存在且在当前允许范围内；
 2. 校验 provider 是否有可用凭据；
-3. 调用当前 `AgentSession.setModel()`，仅更新当前会话模型，不修改默认模型。
+3. 默认调用当前 `AgentSession.setModel(..., { persist: false })`；显式 `--default` 时使用 `{ persist: true }` 保存 pi 默认模型。
 
 ### 尚未实现的用户命令
 
@@ -173,7 +174,7 @@
 | `/skills` | ⏳ | 查看、启用和管理技能 |
 | `/extensions` | ⏳ | 查看和管理扩展 |
 | `/prompts` | ⏳ | 查看和执行提示模板 |
-| `/login` / `/logout` | ⏳ | 通过 OAuth/device flow 或安全页面管理认证；普通聊天不接收 API Key |
+| `/login` | ⏳ | 复用 pi OAuth/device flow；API Key 使用安全页面或可信 CLI，普通聊天不接收密钥 |
 
 终端专属的 `/hotkeys`、`/quit`、`/trust` 和 `!command` 不计划直接迁移到聊天渠道。
 

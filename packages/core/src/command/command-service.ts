@@ -311,14 +311,20 @@ export class CommandService {
     this.register({
       name: "model",
       description: "查看或切换模型",
-      usage: "/model [序号|provider/modelId]",
+      usage: "/model [序号|provider/modelId] [--default]",
       run: modelCommand,
     });
     this.register({
       name: "thinking",
       description: "查看或切换模型思考等级",
-      usage: "/thinking [等级]",
+      usage: "/thinking [等级] [--default]",
       run: async (ctx) => this.handleThinkingCommand(ctx),
+    });
+    this.register({
+      name: "logout",
+      description: "删除 pi /login 保存的供应商凭据",
+      usage: "/logout [provider]",
+      run: async (ctx) => this.handleLogoutCommand(ctx),
     });
     this.register({
       name: "provider",
@@ -488,7 +494,76 @@ export class CommandService {
     throw new Error("用法：/provider [add|edit|remove]；发送 /provider 查看列表。");
   }
 
+  private async handleLogoutCommand(ctx: CommandContext): Promise<CommandResult> {
+    const args = ctx.args.trim().split(/\s+/).filter(Boolean);
+    const confirmed = args.at(-1) === "--confirm";
+    const providerId = confirmed ? args[0] : args[0];
+    const credentials = await ctx.chat.listStoredCredentials(ctx.user.userId);
+    if (credentials.length === 0) {
+      return {
+        title: "退出登录",
+        text: "没有由 /login 保存的凭据。环境变量和 models.json 中的认证配置不会被 /logout 删除。",
+      };
+    }
+    if (!providerId) {
+      return {
+        title: "选择要退出的供应商",
+        text: "请选择由 /login 保存过凭据的供应商。",
+        fallbackText: [
+          "已保存凭据（发送 /logout <provider> 后确认）：",
+          ...credentials.map((item, index) => `${index + 1}. ${item.providerId} — ${item.providerName} — ${item.type === "oauth" ? "OAuth" : "API Key"}`),
+        ].join("\n"),
+        interaction: {
+          type: "picker",
+          action: "auth.logout.select",
+          placeholder: "选择供应商",
+          options: credentials.map((item) => ({
+            label: `${item.providerName} · ${item.type === "oauth" ? "OAuth" : "API Key"}`,
+            value: item.providerId,
+          })),
+        },
+      };
+    }
+    const selected = credentials.find((item, index) =>
+      item.providerId === providerId || (/^\d+$/.test(providerId) && index === Number(providerId) - 1),
+    );
+    if (!selected) throw new Error(`没有由 /login 保存的供应商凭据：${providerId}`);
+    if (!confirmed) {
+      return {
+        title: "确认退出登录",
+        text: [
+          `供应商：${selected.providerName}（${selected.providerId}）`,
+          selected.type === "oauth" ? "将删除已保存的 OAuth 凭据。" : "将删除已保存的 API Key。",
+          "环境变量和 models.json 中的配置不会改变。",
+        ].join("\n"),
+        fallbackText: [
+          `确认退出 ${selected.providerName}：`,
+          `发送 /logout ${selected.providerId} --confirm`,
+          "环境变量和 models.json 中的配置不会改变。",
+        ].join("\n"),
+        interaction: {
+          type: "confirmation",
+          confirmAction: "auth.logout.confirm",
+          cancelAction: "auth.logout.cancel",
+          token: selected.providerId,
+          confirmLabel: "确认退出",
+          cancelLabel: "取消",
+        },
+      };
+    }
+    const removed = await ctx.chat.logout(ctx.user.userId, selected.providerId);
+    return {
+      title: "已退出登录",
+      text: removed.type === "oauth"
+        ? `已删除 ${removed.providerName} 的 OAuth 凭据。`
+        : `已删除 ${removed.providerName} 保存的 API Key。环境变量和 models.json 中的配置未改变。`,
+    };
+  }
+
   private async handleThinkingCommand(ctx: CommandContext): Promise<CommandResult> {
+    const rawArgs = ctx.args.trim().split(/\s+/).filter(Boolean);
+    const persist = rawArgs.includes("--default");
+    const argText = rawArgs.filter((item) => item !== "--default").join(" ");
     const current = await ctx.chat.getThinking(ctx.user.userId);
     if (!current.supported || current.available.length === 0) {
       return {
@@ -497,7 +572,7 @@ export class CommandService {
       };
     }
 
-    const arg = ctx.args.trim().toLowerCase();
+    const arg = argText.toLowerCase();
     if (arg) {
       const alias: Record<string, string> = {
         "关闭": "off", "最小": "minimal", "低": "low", "中": "medium",
@@ -513,13 +588,13 @@ export class CommandService {
           text: `当前模型可用：${current.available.map(thinkingLabel).join("、")}`,
         };
       }
-      const changed = await ctx.chat.setThinking(ctx.user.userId, selected);
+      const changed = await ctx.chat.setThinking(ctx.user.userId, selected, persist);
       return {
         title: "思考等级已切换",
         text: [
           `当前等级：${thinkingLabel(changed.current)}`,
           `当前模型：${modelValue(changed.model)}`,
-          "仅当前会话生效。",
+          persist ? "已保存为全局默认思考等级。" : "仅当前会话生效。",
         ].join("\n"),
       };
     }
@@ -529,7 +604,9 @@ export class CommandService {
       text: [
         `当前模型：${modelValue(current.model)}`,
         `当前等级：${thinkingLabel(current.current)}`,
-        "请选择下方等级。也可发送 `/thinking high`。",
+        persist
+          ? "请选择下方等级并保存为全局默认值。"
+          : "请选择下方等级。也可发送 `/thinking high`。",
       ].join("\n"),
       fallbackText: [
         `当前模型：${modelValue(current.model)}`,
@@ -542,7 +619,7 @@ export class CommandService {
       ].join("\n"),
       interaction: {
         type: "picker",
-        action: "thinking.select",
+        action: persist ? "thinking.select.default" : "thinking.select",
         placeholder: "选择思考等级",
         selectedValue: current.current,
         options: current.available.map((level, index) => ({
@@ -781,7 +858,9 @@ export class CommandService {
       };
     }
 
-    const arg = ctx.args.trim();
+    const rawArgs = ctx.args.trim().split(/\s+/).filter(Boolean);
+    const persist = rawArgs.includes("--default");
+    const arg = rawArgs.filter((item) => item !== "--default").join(" ");
     if (arg && arg !== "list" && arg !== "current") {
       let selected: ModelInfo | undefined;
       if (/^\d+$/.test(arg)) {
@@ -805,15 +884,20 @@ export class CommandService {
           ctx.user.userId,
           selected.provider,
           selected.id,
+          persist,
         );
       }
 
-      if (!selected.current) {
-        selected = await ctx.chat.switchModel(ctx.user.userId, selected.provider, selected.id);
+      if (!selected.current || persist) {
+        selected = await ctx.chat.switchModel(ctx.user.userId, selected.provider, selected.id, persist);
       }
       return {
         title: "模型已切换",
-        text: `当前模型：${modelValue(selected)}${selected.name && selected.name !== selected.id ? `\n${selected.name}` : ""}`,
+        text: [
+          `当前模型：${modelValue(selected)}`,
+          selected.name && selected.name !== selected.id ? selected.name : undefined,
+          persist ? "已保存为默认模型。" : "仅当前会话生效。",
+        ].filter(Boolean).join("\n"),
       };
     }
 
@@ -826,7 +910,9 @@ export class CommandService {
       title: "模型选择",
       text: [
         `当前模型：${modelValue(current)}`,
-        "请选择下方模型。也可在当前聊天发送 `/model 3` 按序号切换。",
+        persist
+          ? "请选择下方模型并保存为默认模型。"
+          : "请选择下方模型。也可在当前聊天发送 `/model 3` 按序号切换。",
       ].join("\n"),
       fallbackText: [
         `当前模型：${modelValue(current)}`,
@@ -836,7 +922,7 @@ export class CommandService {
       ].join("\n"),
       interaction: {
         type: "picker",
-        action: "model.select",
+        action: persist ? "model.select.default" : "model.select",
         placeholder: "选择要使用的模型",
         selectedValue: modelValue(current),
         options: models.map((model, index) => ({

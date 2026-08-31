@@ -203,6 +203,8 @@ export class PiService {
     switch (action) {
       case "model.select":
         return this.command.execute(user, `/model ${value}`);
+      case "model.select.default":
+        return this.command.execute(user, `/model ${value} --default`);
       case "session.select":
         return this.command.execute(user, `/resume ${value}`);
       case "session.fork":
@@ -240,6 +242,14 @@ export class PiService {
         };
       case "thinking.select":
         return this.command.execute(user, `/thinking ${value}`);
+      case "thinking.select.default":
+        return this.command.execute(user, `/thinking ${value} --default`);
+      case "auth.logout.select":
+        return this.command.execute(user, `/logout ${value}`);
+      case "auth.logout.confirm":
+        return this.command.execute(user, `/logout ${value} --confirm`);
+      case "auth.logout.cancel":
+        return { title: "退出登录", text: "已取消。" };
       case "provider.protocol": {
         const separator = value.lastIndexOf("|");
         if (separator <= 0) return { title: "不支持的操作", text: "供应商协议选择参数无效。" };

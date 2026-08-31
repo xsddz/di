@@ -97,6 +97,12 @@ export interface ModelInfo {
   current: boolean;
 }
 
+export interface StoredCredentialInfo {
+  providerId: string;
+  providerName: string;
+  type: "api_key" | "oauth";
+}
+
 export interface ChatReply {
   text: string;
   aborted: boolean;
@@ -500,8 +506,8 @@ export class ChatService {
     });
   }
 
-  /** 按 pi /thinking 原生语义切换当前会话等级，不修改用户默认值 */
-  async setThinking(userId: string, level: ThinkingLevel): Promise<ThinkingInfo> {
+  /** 按 pi /thinking 原生语义切换等级；persist=true 等价于选择器的保存默认值操作。 */
+  async setThinking(userId: string, level: ThinkingLevel, persist = false): Promise<ThinkingInfo> {
     return this.enqueueForUser(userId, async () => {
       const entry = await this.getEntry(userId);
       const session = this.session(entry);
@@ -511,7 +517,7 @@ export class ChatService {
       if (!available.includes(level)) {
         throw new Error(`当前模型不支持思考等级 ${level}。可用等级：${available.join(", ") || "无"}`);
       }
-      session.setThinkingLevel(level, { persist: false });
+      session.setThinkingLevel(level, { persist });
       return {
         current: session.thinkingLevel,
         available: session.getAvailableThinkingLevels(),
@@ -539,8 +545,8 @@ export class ChatService {
     });
   }
 
-  /** 按 pi /model 原生语义切换当前会话模型，不修改用户默认值 */
-  async switchModel(userId: string, provider: string, modelId: string): Promise<ModelInfo> {
+  /** 按 pi /model 原生语义切换模型；persist=true 等价于选择器的保存默认值操作。 */
+  async switchModel(userId: string, provider: string, modelId: string, persist = false): Promise<ModelInfo> {
     return this.enqueueForUser(userId, async () => {
       const entry = await this.getEntry(userId);
       const { modelRuntime } = entry.runtime.services;
@@ -557,9 +563,46 @@ export class ChatService {
         modelRuntime.hasConfiguredAuth(provider) || (await modelRuntime.checkAuth(provider)) !== undefined;
       if (!hasAuth) throw new Error(`模型 ${provider}/${modelId} 没有可用凭据`);
 
-      await this.session(entry).setModel(model, { persist: false });
+      await this.session(entry).setModel(model, { persist });
       entry.lastAccess = Date.now();
       return { provider, id: modelId, name: model.name, current: true };
+    });
+  }
+
+  /** 列出 pi /login 保存的凭据；环境变量和 models.json 内配置不会出现在这里。 */
+  async listStoredCredentials(userId: string): Promise<StoredCredentialInfo[]> {
+    return this.enqueueForUser(userId, async () => {
+      await this.userSpace.ensureHome(userId);
+      const runtime = await this.configService.createModelRuntime(userId);
+      const credentials = await runtime.listCredentials({ signal: AbortSignal.timeout(15_000) });
+      return credentials.map((item) => ({
+        providerId: item.providerId,
+        providerName: runtime.getProvider(item.providerId)?.name ?? item.providerId,
+        type: item.type,
+      }));
+    });
+  }
+
+  /** 直接复用 pi ModelRuntime.logout() 删除用户存储凭据。 */
+  async logout(userId: string, providerId: string): Promise<StoredCredentialInfo> {
+    return this.enqueueForUser(userId, async () => {
+      await this.userSpace.ensureHome(userId);
+      const runtime = await this.configService.createModelRuntime(userId);
+      const credentials = await runtime.listCredentials({ signal: AbortSignal.timeout(15_000) });
+      const credential = credentials.find((item) => item.providerId === providerId);
+      if (!credential) throw new Error(`没有由 /login 保存的供应商凭据：${providerId}`);
+      const result: StoredCredentialInfo = {
+        providerId,
+        providerName: runtime.getProvider(providerId)?.name ?? providerId,
+        type: credential.type,
+      };
+      await runtime.logout(providerId, { signal: AbortSignal.timeout(15_000) });
+      const cached = this.cache.get(userId);
+      if (cached) {
+        this.cache.delete(userId);
+        await cached.runtime.dispose();
+      }
+      return result;
     });
   }
 
