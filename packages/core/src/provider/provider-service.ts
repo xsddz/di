@@ -1,0 +1,340 @@
+import { randomUUID } from "node:crypto";
+import { lookup } from "node:dns/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { isIP } from "node:net";
+import { dirname } from "node:path";
+import type { Api, Credential } from "@earendil-works/pi-ai";
+import type { ConfigService } from "../config/config-service.js";
+import type { UserSpace } from "../userspace/user-space.js";
+
+const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+const SUPPORTED_APIS = new Set<Api>([
+  "openai-completions",
+  "openai-responses",
+  "anthropic-messages",
+  "google-generative-ai",
+]);
+const PENDING_TTL_MS = 10 * 60 * 1000;
+
+export interface UserModelDefinition {
+  id: string;
+  name?: string;
+}
+
+export interface UserProviderConfig {
+  name?: string;
+  baseUrl: string;
+  api: Api;
+  authHeader?: boolean;
+  models: UserModelDefinition[];
+}
+
+interface UserModelsConfig {
+  providers?: Record<string, UserProviderConfig>;
+  [key: string]: unknown;
+}
+
+export interface ProviderInfo extends UserProviderConfig {
+  id: string;
+  authConfigured: boolean;
+}
+
+export interface ProviderDraft {
+  operation: "add" | "edit";
+  providerId: string;
+  api: Api;
+  baseUrl: string;
+  requestedModels: string[];
+  models: UserModelDefinition[];
+  discovery: "success" | "failed" | "unsupported";
+  discoveryError?: string;
+  missingRequestedModels: string[];
+  authConfigured: boolean;
+  token: string;
+  expiresAt: number;
+}
+
+interface PendingDraft extends ProviderDraft {
+  userId: string;
+}
+
+async function readModels(path: string): Promise<UserModelsConfig> {
+  try {
+    return JSON.parse(await readFile(path, "utf-8")) as UserModelsConfig;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return {};
+    throw error;
+  }
+}
+
+async function writeModels(path: string, config: UserModelsConfig): Promise<void> {
+  await mkdir(dirname(path), { recursive: true });
+  const tmp = `${path}.${randomUUID()}.tmp`;
+  await writeFile(tmp, JSON.stringify(config, null, 2), { encoding: "utf-8", mode: 0o600 });
+  await rename(tmp, path);
+}
+
+function normalizeBaseUrl(value: string): string {
+  const url = new URL(value);
+  if (url.protocol !== "https:" && url.protocol !== "http:") {
+    throw new Error("Base URL 只支持 http:// 或 https://。");
+  }
+  url.username = "";
+  url.password = "";
+  return url.toString().replace(/\/$/, "");
+}
+
+function normalizeModelIds(values: string[]): string[] {
+  return [...new Set(values.map((value) => value.trim()).filter(Boolean))].slice(0, 200);
+}
+
+function discoveryUrl(baseUrl: string, api: Api): string | undefined {
+  const root = baseUrl.replace(/\/$/, "");
+  if (api === "openai-completions" || api === "openai-responses") return `${root}/models`;
+  if (api === "anthropic-messages") return `${root.endsWith("/v1") ? root : `${root}/v1`}/models`;
+  if (api === "google-generative-ai") return `${root}/models`;
+  return undefined;
+}
+
+function isPrivateAddress(address: string): boolean {
+  if (address === "::1" || address === "::" || address.startsWith("fe80:") || address.startsWith("fc") || address.startsWith("fd")) return true;
+  const mapped = address.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i)?.[1];
+  const ipv4 = mapped ?? (isIP(address) === 4 ? address : undefined);
+  if (!ipv4) return false;
+  const [a, b] = ipv4.split(".").map(Number);
+  return a === 0 || a === 10 || a === 127 || a >= 224 ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 100 && b >= 64 && b <= 127);
+}
+
+async function assertPublicDiscoveryUrl(value: string): Promise<void> {
+  const url = new URL(value);
+  if (url.protocol !== "https:") throw new Error("自动发现仅访问公网 HTTPS 地址");
+  const addresses = await lookup(url.hostname, { all: true, verbatim: true });
+  if (addresses.length === 0 || addresses.some((entry) => isPrivateAddress(entry.address))) {
+    throw new Error("自动发现拒绝访问本机、内网或保留地址");
+  }
+}
+
+function extractModels(payload: unknown): UserModelDefinition[] {
+  const object = payload as { data?: unknown; models?: unknown } | undefined;
+  const list = Array.isArray(object?.data)
+    ? object.data
+    : Array.isArray(object?.models)
+      ? object.models
+      : [];
+  const models = new Map<string, UserModelDefinition>();
+  for (const item of list) {
+    if (typeof item === "string") {
+      const id = item.trim();
+      if (id) models.set(id, { id });
+      continue;
+    }
+    if (!item || typeof item !== "object") continue;
+    const entry = item as {
+      id?: unknown;
+      name?: unknown;
+      displayName?: unknown;
+      display_name?: unknown;
+    };
+    const id = (typeof entry.id === "string"
+      ? entry.id
+      : typeof entry.name === "string"
+        ? entry.name.replace(/^models\//, "")
+        : "").trim();
+    if (!id) continue;
+    const name = typeof entry.displayName === "string"
+      ? entry.displayName.trim()
+      : typeof entry.display_name === "string"
+        ? entry.display_name.trim()
+        : undefined;
+    models.set(id, { id, ...(name && name !== id ? { name } : {}) });
+    if (models.size >= 200) break;
+  }
+  return [...models.values()];
+}
+
+function authHeaders(credential: Credential | undefined, api: Api): Record<string, string> {
+  if (!credential || credential.type !== "api_key" || !credential.key) return {};
+  if (api === "google-generative-ai") return { "x-goog-api-key": credential.key };
+  if (api === "anthropic-messages") return {
+    "x-api-key": credential.key,
+    "anthropic-version": "2023-06-01",
+  };
+  return { Authorization: `Bearer ${credential.key}` };
+}
+
+export class ProviderService {
+  private readonly pending = new Map<string, PendingDraft>();
+
+  constructor(
+    private readonly userSpace: UserSpace,
+    private readonly config: ConfigService,
+  ) {}
+
+  private sweep(): void {
+    const now = Date.now();
+    for (const [token, draft] of this.pending) {
+      if (draft.expiresAt <= now) this.pending.delete(token);
+    }
+  }
+
+  async list(userId: string): Promise<ProviderInfo[]> {
+    const config = await readModels(this.userSpace.userModelsPath(userId));
+    const runtime = await this.config.createModelRuntime(userId);
+    return Object.entries(config.providers ?? {}).map(([id, provider]) => ({
+      id,
+      ...provider,
+      models: provider.models ?? [],
+      authConfigured: runtime.getProviderAuthStatus(id).configured,
+    }));
+  }
+
+  async get(userId: string, providerId: string): Promise<ProviderInfo | undefined> {
+    return (await this.list(userId)).find((provider) => provider.id === providerId);
+  }
+
+  private async discover(
+    userId: string,
+    providerId: string,
+    api: Api,
+    baseUrl: string,
+  ): Promise<{ models: UserModelDefinition[]; status: ProviderDraft["discovery"]; error?: string }> {
+    const url = discoveryUrl(baseUrl, api);
+    if (!url) return { models: [], status: "unsupported" };
+    const runtime = await this.config.createModelRuntime(userId);
+    let credential: Credential | undefined;
+    try {
+      const result = await runtime.getAuth(providerId, { signal: AbortSignal.timeout(5_000) });
+      if (result?.auth.apiKey) credential = { type: "api_key", key: result.auth.apiKey };
+    } catch {
+      // 新供应商在写入 models.json 前可能尚未注册。
+    }
+    // 回退到链式 CredentialStore 直接读取，仍保持用户优先、全局兜底。
+    credential ??= await this.config.createCredentialStore(userId).read(providerId);
+    try {
+      await assertPublicDiscoveryUrl(url);
+      const response = await fetch(url, {
+        headers: { Accept: "application/json", ...authHeaders(credential, api) },
+        redirect: "error",
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return { models: extractModels(await response.json()), status: "success" };
+    } catch (error) {
+      return {
+        models: [],
+        status: "failed",
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  async prepare(
+    userId: string,
+    operation: "add" | "edit",
+    providerId: string,
+    apiValue: string,
+    baseUrlValue: string,
+    requestedModelIds: string[],
+  ): Promise<ProviderDraft> {
+    this.sweep();
+    const id = providerId.trim().toLowerCase();
+    if (!PROVIDER_ID_PATTERN.test(id)) throw new Error("Provider ID 只能包含小写字母、数字、点、下划线和连字符。");
+    if (!SUPPORTED_APIS.has(apiValue as Api)) throw new Error("不支持的 API 类型。");
+    const api = apiValue as Api;
+    const baseUrl = normalizeBaseUrl(baseUrlValue);
+    const current = await this.get(userId, id);
+    if (operation === "add" && current) throw new Error(`供应商已存在: ${id}`);
+    if (operation === "edit" && !current) throw new Error(`供应商不存在: ${id}`);
+
+    const requestedModels = normalizeModelIds(
+      requestedModelIds.length > 0
+        ? requestedModelIds
+        : operation === "edit"
+          ? (current?.models ?? []).map((model) => model.id)
+          : [],
+    );
+    const discovered = await this.discover(userId, id, api, baseUrl);
+    const discoveredIds = new Set(discovered.models.map((model) => model.id));
+    const models = discovered.status === "success"
+      ? [...discovered.models, ...requestedModels
+          .filter((modelId) => !discoveredIds.has(modelId))
+          .map((modelId) => ({ id: modelId }))]
+      : requestedModels.map((modelId) => ({ id: modelId }));
+    const draft: PendingDraft = {
+      userId,
+      operation,
+      providerId: id,
+      api,
+      baseUrl,
+      requestedModels,
+      models,
+      discovery: discovered.status,
+      discoveryError: discovered.error,
+      missingRequestedModels: discovered.status === "success"
+        ? requestedModels.filter((modelId) => !discoveredIds.has(modelId))
+        : [],
+      authConfigured: current?.authConfigured ?? false,
+      token: `pv_${randomUUID()}`,
+      expiresAt: Date.now() + PENDING_TTL_MS,
+    };
+    for (const [token, item] of this.pending) {
+      if (item.userId === userId) this.pending.delete(token);
+    }
+    this.pending.set(draft.token, draft);
+    return draft;
+  }
+
+  async commit(userId: string, token: string): Promise<ProviderInfo> {
+    this.sweep();
+    const draft = this.pending.get(token);
+    if (!draft || draft.userId !== userId) throw new Error("供应商配置请求不存在或已过期。");
+    this.pending.delete(token);
+    const path = this.userSpace.userModelsPath(userId);
+    const original = await readModels(path);
+    const providers = { ...(original.providers ?? {}) };
+    const providerConfig: UserProviderConfig = {
+      baseUrl: draft.baseUrl,
+      api: draft.api,
+      models: draft.models,
+    };
+    providers[draft.providerId] = providerConfig;
+    const config: UserModelsConfig = { ...original, providers };
+    await writeModels(path, config);
+
+    // 让 pi 自己解析最终 models.json；失败时原子回滚到保存前配置。
+    try {
+      const runtime = await this.config.createModelRuntime(userId);
+      if (runtime.getError()) throw new Error(runtime.getError());
+    } catch (error) {
+      await writeModels(path, original);
+      throw error;
+    }
+    const runtime = await this.config.createModelRuntime(userId);
+    return {
+      id: draft.providerId,
+      ...providerConfig,
+      authConfigured: runtime.getProviderAuthStatus(draft.providerId).configured,
+    };
+  }
+
+  cancel(userId: string, token: string): boolean {
+    this.sweep();
+    const draft = this.pending.get(token);
+    if (!draft || draft.userId !== userId) return false;
+    this.pending.delete(token);
+    return true;
+  }
+
+  async remove(userId: string, providerId: string): Promise<boolean> {
+    const path = this.userSpace.userModelsPath(userId);
+    const config = await readModels(path);
+    if (!config.providers?.[providerId]) return false;
+    delete config.providers[providerId];
+    await writeModels(path, config);
+    return true;
+  }
+}

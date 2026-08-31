@@ -796,6 +796,14 @@ export class ChatService {
     });
   }
 
+  /** 丢弃当前用户缓存；下次请求按最新 models.json/auth.json 重建 runtime。 */
+  async invalidate(userId: string): Promise<void> {
+    const entry = this.cache.get(userId);
+    if (!entry) return;
+    this.cache.delete(userId);
+    await entry.runtime.dispose();
+  }
+
   /** 重载当前用户的 pi 资源，不重启共享 daemon */
   async reload(userId: string): Promise<void> {
     await this.enqueueForUser(userId, async () => {

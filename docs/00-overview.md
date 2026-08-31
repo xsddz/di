@@ -217,7 +217,8 @@ pi-service/
   补充命令（/compact /resume /abort 等直接迁移类）
 
 阶段 2：管理与安全完善
-  管理对话命令 + 用户配置（自有 API Key、自定义 provider）
+  自定义 provider 配置（/provider，已完成）+ 安全认证入口（待完成）
+  管理对话命令 + 用户自有 API Key
   bash 安全包装 + 审计日志
   会话/目录配额与清理策略
 

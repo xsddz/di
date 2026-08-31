@@ -6,6 +6,7 @@
 import type { OutgoingMessage } from "../adapter/types.js";
 import type { ChatService, ModelInfo } from "../chat/chat-service.js";
 import type { UserRecord } from "../identity/identity-service.js";
+import type { ProviderDraft, ProviderService } from "../provider/provider-service.js";
 import type { UserSpace } from "../userspace/user-space.js";
 
 export interface CommandContext {
@@ -86,6 +87,7 @@ export class CommandService {
   constructor(
     private readonly chat: ChatService,
     private readonly userSpace: UserSpace,
+    private readonly provider: ProviderService,
   ) {
     this.register({
       name: "help",
@@ -308,6 +310,12 @@ export class CommandService {
       usage: "/thinking [等级]",
       run: async (ctx) => this.handleThinkingCommand(ctx),
     });
+    this.register({
+      name: "provider",
+      description: "管理用户自定义模型供应商",
+      usage: "/provider [add|edit|remove]",
+      run: async (ctx) => this.handleProviderCommand(ctx),
+    });
 
   }
 
@@ -322,6 +330,115 @@ export class CommandService {
 
   isCommand(text: string): boolean {
     return text.startsWith("/");
+  }
+
+  private providerDraftResult(draft: ProviderDraft): CommandResult {
+    const discovery = draft.discovery === "success"
+      ? `成功，发现 ${draft.models.length} 个模型`
+      : draft.discovery === "unsupported"
+        ? "当前 API 类型不支持自动发现"
+        : `失败${draft.discoveryError ? `（${draft.discoveryError}）` : ""}`;
+    const warnings = draft.missingRequestedModels.length > 0
+      ? [`未在发现结果中找到：${draft.missingRequestedModels.join("、")}（仍会按用户输入保存）`]
+      : [];
+    return {
+      title: "确认供应商配置",
+      text: [
+        `供应商：${draft.providerId}`,
+        `API：${draft.api}`,
+        `Base URL：${draft.baseUrl}`,
+        `模型发现：${discovery}`,
+        `将保存模型：${draft.models.length > 0 ? draft.models.map((item) => item.id).join("、") : "空列表"}`,
+        ...warnings,
+        draft.authConfigured ? "认证：已配置" : "认证：尚未配置；保存后请使用安全认证流程，勿在聊天中发送 API Key。",
+      ].join("\n"),
+      fallbackText: [
+        `供应商配置待确认：${draft.providerId}`,
+        `API：${draft.api}`,
+        `Base URL：${draft.baseUrl}`,
+        `模型发现：${discovery}`,
+        `模型：${draft.models.map((item) => item.id).join(", ") || "（空）"}`,
+        `确认：/provider save ${draft.token}`,
+        `取消：/provider cancel ${draft.token}`,
+      ].join("\n"),
+      interaction: {
+        type: "confirmation",
+        confirmLabel: "确认保存",
+        cancelLabel: "取消",
+        confirmAction: "provider.save",
+        cancelAction: "provider.cancel",
+        token: draft.token,
+      },
+    };
+  }
+
+  private async handleProviderCommand(ctx: CommandContext): Promise<CommandResult> {
+    const [subcommandRaw = "list", ...rest] = ctx.args.trim().split(/\s+/).filter(Boolean);
+    const subcommand = subcommandRaw.toLowerCase();
+    if (subcommand === "list") {
+      const providers = await this.provider.list(ctx.user.userId);
+      return {
+        title: "自定义供应商",
+        text: providers.length > 0
+          ? providers.map((item) => `${item.id} · ${item.api} · ${item.models.length} 个模型 · ${item.authConfigured ? "已认证" : "未认证"}`).join("\n")
+          : "当前没有用户自定义供应商。",
+        fallbackText: providers.length > 0
+          ? ["用户自定义供应商：", ...providers.map((item) => `- ${item.id}: ${item.api}, ${item.baseUrl}, ${item.models.length} models, ${item.authConfigured ? "authenticated" : "not authenticated"}`)].join("\n")
+          : "当前没有用户自定义供应商。\n添加：/provider add <id> <api> <baseUrl> [模型ID,模型ID]",
+      };
+    }
+    if (subcommand === "save") {
+      const token = rest[0];
+      if (!token) throw new Error("缺少供应商配置确认 token。");
+      const saved = await this.provider.commit(ctx.user.userId, token);
+      await ctx.chat.invalidate(ctx.user.userId);
+      return {
+        title: "供应商已保存",
+        text: [
+          `${saved.id} · ${saved.api}`,
+          `模型：${saved.models.map((item) => item.id).join("、") || "空列表"}`,
+          saved.authConfigured
+            ? "认证已配置。可使用 /model 选择模型。"
+            : "尚未认证。请通过可信 CLI 或后续安全登录页面配置 API Key，勿在聊天中发送密钥。",
+        ].join("\n"),
+      };
+    }
+    if (subcommand === "cancel") {
+      const token = rest[0];
+      return { title: "供应商配置", text: token && this.provider.cancel(ctx.user.userId, token) ? "已取消。" : "请求不存在或已过期。" };
+    }
+    if (subcommand === "remove") {
+      const providerId = rest[0];
+      const confirmed = rest[1] === "--confirm";
+      if (!providerId) throw new Error("用法：/provider remove <id> [--confirm]");
+      const current = await this.provider.get(ctx.user.userId, providerId);
+      if (!current) throw new Error(`供应商不存在: ${providerId}`);
+      if (!confirmed) {
+        return {
+          title: "确认删除供应商",
+          text: [`供应商：${providerId}`, `模型：${current.models.length} 个`, `确认后发送：\`/provider remove ${providerId} --confirm\``].join("\n"),
+        };
+      }
+      await this.provider.remove(ctx.user.userId, providerId);
+      await ctx.chat.invalidate(ctx.user.userId);
+      return { title: "供应商已删除", text: providerId };
+    }
+    if (subcommand === "add" || subcommand === "edit") {
+      const [providerId, api, baseUrl, modelList = ""] = rest;
+      if (!providerId || !api || !baseUrl) {
+        throw new Error(`用法：/provider ${subcommand} <id> <api> <baseUrl> [模型ID,模型ID]`);
+      }
+      const draft = await this.provider.prepare(
+        ctx.user.userId,
+        subcommand,
+        providerId,
+        api,
+        baseUrl,
+        modelList.split(","),
+      );
+      return this.providerDraftResult(draft);
+    }
+    throw new Error("用法：/provider [add|edit|remove]；发送 /provider 查看列表。");
   }
 
   private async handleThinkingCommand(ctx: CommandContext): Promise<CommandResult> {

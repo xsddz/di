@@ -152,6 +152,9 @@
 | `/reload` | ✅ | 重载当前用户的扩展、技能、提示模板、主题和上下文文件 | 使用占位卡片后展示结果 |
 | `/help` | ✅ | 显示全部已支持命令 | 一次性完整列表，无二阶段交互 |
 | `/abort` | ✅ | 中止当前生成并取消尚未开始的等待请求 | 直接回复中止结果；可打断正在更新的占位卡片 |
+| `/provider` | ✅ | 查看用户自定义供应商及认证状态 | 直接展示列表 |
+| `/provider add/edit ...` | ✅ | 校验基础配置，自动发现模型；失败时回退到用户输入 | 保存前使用确认卡片，回调上报 `provider.save` / `provider.cancel` |
+| `/provider remove <id>` | ✅ | 显式 `--confirm` 后删除用户配置 | 不提供易误触的直接删除按钮 |
 | `/admin ...` | 🟡 | 管理员对话入口 | 暂无专用管理卡片 |
 
 ### `/model` 行为
@@ -170,7 +173,7 @@
 | `/skills` | ⏳ | 查看、启用和管理技能 |
 | `/extensions` | ⏳ | 查看和管理扩展 |
 | `/prompts` | ⏳ | 查看和执行提示模板 |
-| `/login` / `/logout` | ⏳ | 用户通过对话管理 provider 认证 |
+| `/login` / `/logout` | ⏳ | 通过 OAuth/device flow 或安全页面管理认证；普通聊天不接收 API Key |
 
 终端专属的 `/hotkeys`、`/quit`、`/trust` 和 `!command` 不计划直接迁移到聊天渠道。
 
@@ -204,7 +207,8 @@
 | 用户消息串行化 | ✅ | 防止同一 AgentSession 并发 prompt |
 | 模型动态切换 | ✅ | 按 pi `/model` 语义仅对当前会话生效，不修改默认模型 |
 | 上下文使用量 | ✅ | 使用 `AgentSession.getContextUsage()` |
-| 全局 + 用户模型配置 | ✅ | 用户 provider 覆盖全局同名 provider |
+| 全局 + 用户模型配置 | ✅ | 用户 provider 覆盖全局同名 provider；`/provider` 原子管理用户配置 |
+| 自定义模型发现 | ✅ | 支持 OpenAI、Anthropic、Google 风格端点；仅访问公网 HTTPS，失败可保存用户输入或空列表 |
 | 用户凭据优先 | ✅ | 用户 auth.json → 全局 auth.json |
 | 多会话选择 | ✅ | 每用户一个活跃 runtime，可通过 `/resume` 列出并替换为历史会话 |
 | 跨渠道统一身份 | 🟡 | 数据结构支持；自动 union_id 合并尚未实现 |

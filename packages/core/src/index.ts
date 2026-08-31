@@ -28,6 +28,13 @@ export {
   type FileDeliveryProposal,
 } from "./delivery/file-delivery-service.js";
 export {
+  ProviderService,
+  type ProviderInfo,
+  type ProviderDraft,
+  type UserProviderConfig,
+  type UserModelDefinition,
+} from "./provider/provider-service.js";
+export {
   ChatService,
   extractAssistantText,
   type ChatReply,

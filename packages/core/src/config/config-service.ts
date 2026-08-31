@@ -29,6 +29,14 @@ async function readJson(path: string): Promise<ModelsConfig> {
 export class ConfigService {
   constructor(private readonly userSpace: UserSpace) {}
 
+  /** 用户优先、全局兜底的 pi CredentialStore；写入始终落到用户 auth.json。 */
+  createCredentialStore(userId: string): ChainedCredentialStore {
+    return new ChainedCredentialStore(
+      this.userSpace.userAuthPath(userId),
+      this.userSpace.globalAuthPath(),
+    );
+  }
+
   /**
    * 合并全局 + 用户 models.json，返回应传给 ModelRuntime 的 modelsPath。
    * - 两者都无 → null（仅内置模型）
@@ -71,10 +79,7 @@ export class ConfigService {
   async createModelRuntime(userId: string): Promise<ModelRuntime> {
     const modelsPath = await this.resolveModelsPath(userId);
     return ModelRuntime.create({
-      credentials: new ChainedCredentialStore(
-        this.userSpace.userAuthPath(userId),
-        this.userSpace.globalAuthPath(),
-      ),
+      credentials: this.createCredentialStore(userId),
       modelsPath,
       modelsStorePath: `${this.userSpace.agentDir(userId)}/models-store.json`,
       refreshOnCreate: false,

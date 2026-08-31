@@ -16,6 +16,7 @@ import { CommandService } from "./command/command-service.js";
 import { ConfigService } from "./config/config-service.js";
 import { FileDeliveryService } from "./delivery/file-delivery-service.js";
 import { IdentityService, type UserRecord } from "./identity/identity-service.js";
+import { ProviderService } from "./provider/provider-service.js";
 import { UserSpace } from "./userspace/user-space.js";
 import { writeFile } from "node:fs/promises";
 import { basename, extname, resolve } from "node:path";
@@ -68,6 +69,7 @@ export class PiService {
   readonly identity: IdentityService;
   readonly config: ConfigService;
   readonly fileDelivery: FileDeliveryService;
+  readonly provider: ProviderService;
   readonly chat: ChatService;
   readonly command: CommandService;
   readonly admin: AdminService;
@@ -78,8 +80,9 @@ export class PiService {
     this.identity = new IdentityService(resolve(dataDir, "users.json"));
     this.config = new ConfigService(this.userSpace);
     this.fileDelivery = new FileDeliveryService(this.userSpace);
+    this.provider = new ProviderService(this.userSpace, this.config);
     this.chat = new ChatService(this.userSpace, this.config, this.fileDelivery);
-    this.command = new CommandService(this.chat, this.userSpace);
+    this.command = new CommandService(this.chat, this.userSpace, this.provider);
     this.admin = new AdminService(this.identity, this.config);
   }
 
@@ -237,6 +240,10 @@ export class PiService {
         };
       case "thinking.select":
         return this.command.execute(user, `/thinking ${value}`);
+      case "provider.save":
+        return this.command.execute(user, `/provider save ${value}`);
+      case "provider.cancel":
+        return this.command.execute(user, `/provider cancel ${value}`);
       default:
         return {
           title: "不支持的操作",
