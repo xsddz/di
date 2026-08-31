@@ -154,6 +154,7 @@
 | `/abort` | ✅ | 中止当前生成并取消尚未开始的等待请求 | 直接回复中止结果；可打断正在更新的占位卡片 |
 | `/login [provider]` | 🟡 | 调用 pi `ModelRuntime.login()`；OAuth/device flow 可执行，API Key 和额外秘密输入不进入普通聊天 | 供应商选择器；认证 URL、设备码和进度通过占位卡片展示 |
 | `/logout [provider]` | ✅ | 调用 pi `ModelRuntime.logout()` 删除 `/login` 保存的用户凭据；不影响全局凭据、环境变量或 models.json | 供应商选择器 + 明确确认 |
+| `/scoped-models` | ✅ | 当前 runtime 立即更新 `setScopedModels()`；显式保存写入 pi `enabledModels`，恢复全部时删除该字段 | 分页模型选择器，上报 `models.scope.toggle` |
 | `/provider` | ✅ | 查看用户自定义供应商及认证状态 | 直接展示列表 |
 | `/provider add/edit ...` | ✅ | 自定义兼容端点填写名称、Base URL 和可选模型 ID；底层协议自动识别，无法判断时再选择；发现失败回退到用户输入 | 协议选择上报 `provider.protocol`；保存上报 `provider.save` / `provider.cancel` |
 | `/provider remove <id>` | ✅ | 显式 `--confirm` 后删除用户配置 | 不提供易误触的直接删除按钮 |

@@ -244,6 +244,7 @@ export class FeishuAdapter implements PlatformAdapter {
       action !== "file.delivery.cancel" &&
       action !== "thinking.select" &&
       action !== "thinking.select.default" &&
+      action !== "models.scope.toggle" &&
       action !== "auth.login.select" &&
       action !== "auth.logout.select" &&
       action !== "auth.logout.confirm" &&

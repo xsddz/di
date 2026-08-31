@@ -82,6 +82,7 @@ FEISHU_APP_ID="你的App ID" FEISHU_APP_SECRET="你的App Secret" pnpm dev:daemo
 /model                             查看模型并打开选择器
 /model <序号> [--default]          按列表序号切换；可保存默认模型
 /model <provider>/<modelId> [--default]
+/scoped-models                    管理 pi enabledModels 模型作用域
 /login [provider]                  使用 pi 认证；OAuth 可在支持的渠道继续
 /logout [provider]                 删除 /login 保存的用户凭据
 /provider                          查看用户自定义供应商

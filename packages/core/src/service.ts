@@ -245,6 +245,11 @@ export class PiService {
         return this.command.execute(user, `/thinking ${value}`);
       case "thinking.select.default":
         return this.command.execute(user, `/thinking ${value} --default`);
+      case "models.scope.toggle":
+        if (value.startsWith("__page__:")) return this.command.execute(user, `/scoped-models page ${value.slice(9)}`);
+        if (value === "__save__") return this.command.execute(user, "/scoped-models save");
+        if (value === "__reset_save__") return this.command.execute(user, "/scoped-models reset --save");
+        return this.command.execute(user, `/scoped-models toggle ${value}`);
       case "auth.login.select":
         return this.command.execute(user, `/login ${value}`, context);
       case "auth.logout.select":

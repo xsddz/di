@@ -322,6 +322,12 @@ export class CommandService {
       run: async (ctx) => this.handleThinkingCommand(ctx),
     });
     this.register({
+      name: "scoped-models",
+      description: "管理 pi 模型作用域 enabledModels",
+      usage: "/scoped-models [toggle|save|reset]",
+      run: async (ctx) => this.handleScopedModelsCommand(ctx),
+    });
+    this.register({
       name: "login",
       description: "使用 pi 配置供应商认证",
       usage: "/login [provider]",
@@ -499,6 +505,82 @@ export class CommandService {
         : this.providerDraftResult(result);
     }
     throw new Error("用法：/provider [add|edit|remove]；发送 /provider 查看列表。");
+  }
+
+  private modelScopeResult(scope: Awaited<ReturnType<ChatService["getModelScope"]>>, page = 1): CommandResult {
+    const enabledCount = scope.models.filter((model) => model.enabled).length;
+    const pageSize = 96;
+    const pageCount = Math.max(1, Math.ceil(scope.models.length / pageSize));
+    const currentPage = Math.min(Math.max(1, page), pageCount);
+    const pageModels = scope.models.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+    const lines = scope.models.map((model, index) =>
+      `${String(index + 1).padStart(2, "0")}. ${model.enabled ? "✓" : "○"} ${modelValue(model)}${model.current ? " · 当前" : ""}`,
+    );
+    return {
+      title: "模型作用域",
+      text: [
+        scope.allEnabled ? `已启用全部 ${scope.models.length} 个模型。` : `已启用 ${enabledCount}/${scope.models.length} 个模型。`,
+        ...(pageCount > 1 ? [`第 ${currentPage}/${pageCount} 页。`] : []),
+        "选择一个模型可立即切换启用状态；修改后使用“保存”写入 pi enabledModels。",
+        ...(scope.diagnostics.length > 0 ? [`配置提示：${scope.diagnostics.join("；")}`] : []),
+      ].join("\n"),
+      fallbackText: [
+        scope.allEnabled ? `已启用全部 ${scope.models.length} 个模型。` : `已启用 ${enabledCount}/${scope.models.length} 个模型。`,
+        ...lines,
+        "",
+        "切换：/scoped-models toggle <序号|provider/modelId>",
+        "保存：/scoped-models save",
+        "恢复全部并保存：/scoped-models reset --save",
+      ].join("\n"),
+      interaction: {
+        type: "picker",
+        action: "models.scope.toggle",
+        placeholder: "切换模型启用状态",
+        options: [
+          ...pageModels.map((model, index) => ({
+            label: `${model.enabled ? "✓" : "○"} ${String((currentPage - 1) * pageSize + index + 1).padStart(2, "0")} · [${model.provider}] ${model.name || model.id}`,
+            value: modelValue(model),
+          })),
+          ...(currentPage > 1 ? [{ label: "上一页", value: `__page__:${currentPage - 1}` }] : []),
+          ...(currentPage < pageCount ? [{ label: "下一页", value: `__page__:${currentPage + 1}` }] : []),
+          { label: "保存当前选择", value: "__save__" },
+          { label: "恢复并保存全部模型", value: "__reset_save__" },
+        ],
+      },
+    };
+  }
+
+  private async handleScopedModelsCommand(ctx: CommandContext): Promise<CommandResult> {
+    const [subcommand = "list", ...rest] = ctx.args.trim().split(/\s+/).filter(Boolean);
+    if (subcommand === "list") return this.modelScopeResult(await ctx.chat.getModelScope(ctx.user.userId));
+    if (subcommand === "page") {
+      const page = Number(rest[0]);
+      if (!Number.isInteger(page) || page < 1) throw new Error("页码无效。");
+      return this.modelScopeResult(await ctx.chat.getModelScope(ctx.user.userId), page);
+    }
+    if (subcommand === "save") {
+      const scope = await ctx.chat.saveModelScope(ctx.user.userId);
+      return { ...this.modelScopeResult(scope), title: "模型作用域已保存" };
+    }
+    if (subcommand === "reset") {
+      const persist = rest.includes("--save");
+      const scope = await ctx.chat.resetModelScope(ctx.user.userId, persist);
+      return {
+        ...this.modelScopeResult(scope),
+        title: persist ? "已恢复并保存全部模型" : "当前会话已恢复全部模型",
+      };
+    }
+    if (subcommand === "toggle") {
+      const reference = rest.join(" ");
+      if (!reference) throw new Error("用法：/scoped-models toggle <序号|provider/modelId>");
+      const scope = await ctx.chat.getModelScope(ctx.user.userId);
+      const selected = /^\d+$/.test(reference)
+        ? scope.models[Number(reference) - 1]
+        : scope.models.find((model) => modelValue(model) === reference);
+      if (!selected) throw new Error(`模型不存在或序号超出范围：${reference}`);
+      return this.modelScopeResult(await ctx.chat.toggleScopedModel(ctx.user.userId, selected.provider, selected.id));
+    }
+    throw new Error("用法：/scoped-models [toggle <模型>|save|reset [--save]]");
   }
 
   private async handleLoginCommand(ctx: CommandContext): Promise<CommandResult> {

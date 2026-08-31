@@ -48,6 +48,7 @@ interface SessionLike {
   supportsThinking(): boolean;
   readonly thinkingLevel: ThinkingLevel;
   readonly scopedModels: ReadonlyArray<{ model: AnyModel; thinkingLevel?: ThinkingLevel }>;
+  setScopedModels(scopedModels: Array<{ model: AnyModel; thinkingLevel?: ThinkingLevel }>): void;
   getContextUsage(): ContextUsageInfo | undefined;
   getSessionStats(): SessionStatsInfo;
   compact(customInstructions?: string): Promise<CompactionResult>;
@@ -110,6 +111,13 @@ export interface LoginMethodInfo {
   type: "api_key" | "oauth";
   configured: boolean;
   interactive: boolean;
+}
+
+export interface ModelScopeInfo {
+  models: Array<ModelInfo & { enabled: boolean }>;
+  allEnabled: boolean;
+  configuredPatterns?: string[];
+  diagnostics: string[];
 }
 
 export interface ChatReply {
@@ -534,6 +542,99 @@ export class ChatService {
         model: { provider: model.provider, id: model.id, name: model.name, current: true },
       };
     });
+  }
+
+  /** 返回 pi enabledModels 与当前 session scopedModels 的统一状态。 */
+  async getModelScope(userId: string): Promise<ModelScopeInfo> {
+    return this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const session = this.session(entry);
+      const { modelRuntime, settingsManager } = entry.runtime.services;
+      const models = [...modelRuntime.getAvailableSnapshot()];
+      const configuredPatterns = settingsManager.getEnabledModels();
+      const resolved = configuredPatterns?.length
+        ? await resolveModelScopeWithDiagnostics(configuredPatterns, modelRuntime)
+        : { scopedModels: [], diagnostics: [] };
+      const activeIds = session.scopedModels.length > 0
+        ? new Set(session.scopedModels.map((item) => `${item.model.provider}/${item.model.id}`))
+        : undefined;
+      return {
+        models: models.map((model) => ({
+          provider: model.provider,
+          id: model.id,
+          name: model.name,
+          current: model.provider === session.model?.provider && model.id === session.model?.id,
+          enabled: activeIds ? activeIds.has(`${model.provider}/${model.id}`) : true,
+        })),
+        allEnabled: !activeIds,
+        configuredPatterns: configuredPatterns ? [...configuredPatterns] : undefined,
+        diagnostics: resolved.diagnostics.map((item) => item.message),
+      };
+    });
+  }
+
+  /** 等价于 pi scoped-models 选择器 onChange：立即更新当前 session，不持久化。 */
+  async toggleScopedModel(userId: string, provider: string, modelId: string): Promise<ModelScopeInfo> {
+    await this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const session = this.session(entry);
+      const allModels = [...entry.runtime.services.modelRuntime.getAvailableSnapshot()];
+      const target = allModels.find((model) => model.provider === provider && model.id === modelId);
+      if (!target) throw new Error(`模型不存在或当前不可用：${provider}/${modelId}`);
+      const enabledIds = new Set(
+        session.scopedModels.length > 0
+          ? session.scopedModels.map((item) => `${item.model.provider}/${item.model.id}`)
+          : allModels.map((model) => `${model.provider}/${model.id}`),
+      );
+      const targetId = `${provider}/${modelId}`;
+      if (enabledIds.has(targetId)) {
+        if (enabledIds.size === 1) throw new Error("至少需要保留一个模型；如需恢复全部模型，请使用重置。");
+        enabledIds.delete(targetId);
+      } else {
+        enabledIds.add(targetId);
+      }
+      if (enabledIds.size === allModels.length) {
+        session.setScopedModels([]);
+      } else {
+        const patterns = [...enabledIds];
+        const resolved = await resolveModelScopeWithDiagnostics(patterns, entry.runtime.services.modelRuntime);
+        session.setScopedModels(resolved.scopedModels.map((item) => ({
+          model: item.model,
+          thinkingLevel: item.thinkingLevel,
+        })));
+      }
+      entry.lastAccess = Date.now();
+    });
+    return this.getModelScope(userId);
+  }
+
+  /** 等价于 pi scoped-models 选择器 onPersist。 */
+  async saveModelScope(userId: string): Promise<ModelScopeInfo> {
+    await this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const session = this.session(entry);
+      const patterns = session.scopedModels.length > 0
+        ? session.scopedModels.map((item) => `${item.model.provider}/${item.model.id}${item.thinkingLevel ? `:${item.thinkingLevel}` : ""}`)
+        : undefined;
+      entry.runtime.services.settingsManager.setEnabledModels(patterns);
+      await entry.runtime.services.settingsManager.flush();
+      entry.lastAccess = Date.now();
+    });
+    return this.getModelScope(userId);
+  }
+
+  /** 全部启用并按 pi 语义清除 enabledModels。 */
+  async resetModelScope(userId: string, persist: boolean): Promise<ModelScopeInfo> {
+    await this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      this.session(entry).setScopedModels([]);
+      if (persist) {
+        entry.runtime.services.settingsManager.setEnabledModels(undefined);
+        await entry.runtime.services.settingsManager.flush();
+      }
+      entry.lastAccess = Date.now();
+    });
+    return this.getModelScope(userId);
   }
 
   /** 返回 pi 当前会话 scope 内的模型；未设置 scope 时返回全部可用模型 */
