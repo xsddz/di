@@ -16,6 +16,17 @@ const SUPPORTED_APIS = new Set<Api>([
 ]);
 const PENDING_TTL_MS = 10 * 60 * 1000;
 
+const API_ALIASES: Record<string, Api> = {
+  "openai-chat": "openai-completions",
+  "openai-completions": "openai-completions",
+  "openai-responses": "openai-responses",
+  anthropic: "anthropic-messages",
+  "anthropic-messages": "anthropic-messages",
+  gemini: "google-generative-ai",
+  google: "google-generative-ai",
+  "google-generative-ai": "google-generative-ai",
+};
+
 export interface UserModelDefinition {
   id: string;
   name?: string;
@@ -39,7 +50,16 @@ export interface ProviderInfo extends UserProviderConfig {
   authConfigured: boolean;
 }
 
+export interface ProviderProtocolChoice {
+  kind: "protocol-choice";
+  token: string;
+  providerId: string;
+  baseUrl: string;
+  expiresAt: number;
+}
+
 export interface ProviderDraft {
+  kind: "draft";
   operation: "add" | "edit";
   providerId: string;
   api: Api;
@@ -56,6 +76,12 @@ export interface ProviderDraft {
 
 interface PendingDraft extends ProviderDraft {
   userId: string;
+}
+
+interface PendingProtocolChoice extends ProviderProtocolChoice {
+  userId: string;
+  operation: "add" | "edit";
+  requestedModels: string[];
 }
 
 async function readModels(path: string): Promise<UserModelsConfig> {
@@ -168,6 +194,7 @@ function authHeaders(credential: Credential | undefined, api: Api): Record<strin
 
 export class ProviderService {
   private readonly pending = new Map<string, PendingDraft>();
+  private readonly pendingProtocols = new Map<string, PendingProtocolChoice>();
 
   constructor(
     private readonly userSpace: UserSpace,
@@ -178,6 +205,9 @@ export class ProviderService {
     const now = Date.now();
     for (const [token, draft] of this.pending) {
       if (draft.expiresAt <= now) this.pending.delete(token);
+    }
+    for (const [token, choice] of this.pendingProtocols) {
+      if (choice.expiresAt <= now) this.pendingProtocols.delete(token);
     }
   }
 
@@ -232,7 +262,70 @@ export class ProviderService {
     }
   }
 
-  async prepare(
+  private inferApi(baseUrl: string): Api | undefined {
+    const url = new URL(baseUrl);
+    const host = url.hostname.toLowerCase();
+    if (host === "api.anthropic.com" || host.endsWith(".anthropic.com")) return "anthropic-messages";
+    if (host === "generativelanguage.googleapis.com") return "google-generative-ai";
+    return undefined;
+  }
+
+  async prepareAuto(
+    userId: string,
+    operation: "add" | "edit",
+    providerId: string,
+    baseUrlValue: string,
+    requestedModelIds: string[],
+  ): Promise<ProviderDraft | ProviderProtocolChoice> {
+    this.sweep();
+    const id = providerId.trim().toLowerCase();
+    if (!PROVIDER_ID_PATTERN.test(id)) throw new Error("Provider ID 只能包含小写字母、数字、点、下划线和连字符。");
+    const baseUrl = normalizeBaseUrl(baseUrlValue);
+    const current = await this.get(userId, id);
+    if (operation === "add" && current) throw new Error(`供应商已存在: ${id}`);
+    if (operation === "edit" && !current) throw new Error(`供应商不存在: ${id}`);
+    const runtime = await this.config.createModelRuntime(userId);
+    if (operation === "add" && runtime.getProvider(id)) {
+      throw new Error(`“${id}”是 pi 内置供应商，请使用 /login ${id} 配置认证，再使用 /model 选择模型。`);
+    }
+    const api = operation === "edit" ? current?.api : this.inferApi(baseUrl);
+    if (api) return this.prepare(userId, operation, id, api, baseUrl, requestedModelIds);
+
+    const choice: PendingProtocolChoice = {
+      kind: "protocol-choice",
+      userId,
+      operation,
+      providerId: id,
+      baseUrl,
+      requestedModels: requestedModelIds,
+      token: `pp_${randomUUID()}`,
+      expiresAt: Date.now() + PENDING_TTL_MS,
+    };
+    for (const [token, item] of this.pendingProtocols) {
+      if (item.userId === userId) this.pendingProtocols.delete(token);
+    }
+    this.pendingProtocols.set(choice.token, choice);
+    return choice;
+  }
+
+  async chooseProtocol(userId: string, token: string, apiValue: string): Promise<ProviderDraft> {
+    this.sweep();
+    const choice = this.pendingProtocols.get(token);
+    if (!choice || choice.userId !== userId) throw new Error("协议选择请求不存在或已过期。");
+    const api = API_ALIASES[apiValue.toLowerCase()];
+    if (!api) throw new Error("不支持的接口兼容类型。");
+    this.pendingProtocols.delete(token);
+    return this.prepare(
+      userId,
+      choice.operation,
+      choice.providerId,
+      api,
+      choice.baseUrl,
+      choice.requestedModels,
+    );
+  }
+
+  private async prepare(
     userId: string,
     operation: "add" | "edit",
     providerId: string,
@@ -265,6 +358,7 @@ export class ProviderService {
           .map((modelId) => ({ id: modelId }))]
       : requestedModels.map((modelId) => ({ id: modelId }));
     const draft: PendingDraft = {
+      kind: "draft",
       userId,
       operation,
       providerId: id,

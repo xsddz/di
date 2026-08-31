@@ -153,7 +153,7 @@
 | `/help` | ✅ | 显示全部已支持命令 | 一次性完整列表，无二阶段交互 |
 | `/abort` | ✅ | 中止当前生成并取消尚未开始的等待请求 | 直接回复中止结果；可打断正在更新的占位卡片 |
 | `/provider` | ✅ | 查看用户自定义供应商及认证状态 | 直接展示列表 |
-| `/provider add/edit ...` | ✅ | 校验基础配置，自动发现模型；失败时回退到用户输入 | 保存前使用确认卡片，回调上报 `provider.save` / `provider.cancel` |
+| `/provider add/edit ...` | ✅ | 自定义兼容端点填写名称、Base URL 和可选模型 ID；底层协议自动识别，无法判断时再选择；发现失败回退到用户输入 | 协议选择上报 `provider.protocol`；保存上报 `provider.save` / `provider.cancel` |
 | `/provider remove <id>` | ✅ | 显式 `--confirm` 后删除用户配置 | 不提供易误触的直接删除按钮 |
 | `/admin ...` | 🟡 | 管理员对话入口 | 暂无专用管理卡片 |
 

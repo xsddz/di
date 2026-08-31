@@ -240,6 +240,11 @@ export class PiService {
         };
       case "thinking.select":
         return this.command.execute(user, `/thinking ${value}`);
+      case "provider.protocol": {
+        const separator = value.lastIndexOf("|");
+        if (separator <= 0) return { title: "不支持的操作", text: "供应商协议选择参数无效。" };
+        return this.command.execute(user, `/provider protocol ${value.slice(0, separator)} ${value.slice(separator + 1)}`);
+      }
       case "provider.save":
         return this.command.execute(user, `/provider save ${value}`);
       case "provider.cancel":

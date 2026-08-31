@@ -6,7 +6,7 @@
 import type { OutgoingMessage } from "../adapter/types.js";
 import type { ChatService, ModelInfo } from "../chat/chat-service.js";
 import type { UserRecord } from "../identity/identity-service.js";
-import type { ProviderDraft, ProviderService } from "../provider/provider-service.js";
+import type { ProviderDraft, ProviderProtocolChoice, ProviderService } from "../provider/provider-service.js";
 import type { UserSpace } from "../userspace/user-space.js";
 
 export interface CommandContext {
@@ -36,6 +36,16 @@ const THINKING_LABELS: Record<string, string> = {
 
 function thinkingLabel(level: string): string {
   return THINKING_LABELS[level] ? `${THINKING_LABELS[level]}（${level}）` : level;
+}
+
+function providerApiLabel(api: string): string {
+  const labels: Record<string, string> = {
+    "openai-completions": "OpenAI 兼容（Chat Completions）",
+    "openai-responses": "OpenAI Responses",
+    "anthropic-messages": "Anthropic 兼容（Messages）",
+    "google-generative-ai": "Google Gemini",
+  };
+  return labels[api] ?? api;
 }
 
 function modelValue(model: Pick<ModelInfo, "provider" | "id">): string {
@@ -332,6 +342,37 @@ export class CommandService {
     return text.startsWith("/");
   }
 
+  private providerProtocolResult(choice: ProviderProtocolChoice): CommandResult {
+    return {
+      title: "选择接口兼容类型",
+      text: [
+        `供应商：${choice.providerId}`,
+        `Base URL：${choice.baseUrl}`,
+        "无法仅根据地址可靠判断接口类型，请选择服务商文档声明的兼容类型。",
+      ].join("\n"),
+      fallbackText: [
+        `供应商：${choice.providerId}`,
+        `Base URL：${choice.baseUrl}`,
+        "请选择接口兼容类型：",
+        `1. OpenAI Chat Completions — /provider protocol ${choice.token} openai-chat`,
+        `2. OpenAI Responses — /provider protocol ${choice.token} openai-responses`,
+        `3. Anthropic Messages — /provider protocol ${choice.token} anthropic`,
+        `4. Google Gemini — /provider protocol ${choice.token} gemini`,
+      ].join("\n"),
+      interaction: {
+        type: "picker",
+        action: "provider.protocol",
+        placeholder: "选择接口兼容类型",
+        options: [
+          { label: "OpenAI Chat Completions（多数兼容服务）", value: `${choice.token}|openai-chat` },
+          { label: "OpenAI Responses", value: `${choice.token}|openai-responses` },
+          { label: "Anthropic Messages", value: `${choice.token}|anthropic` },
+          { label: "Google Gemini", value: `${choice.token}|gemini` },
+        ],
+      },
+    };
+  }
+
   private providerDraftResult(draft: ProviderDraft): CommandResult {
     const discovery = draft.discovery === "success"
       ? `成功，发现 ${draft.models.length} 个模型`
@@ -345,7 +386,7 @@ export class CommandService {
       title: "确认供应商配置",
       text: [
         `供应商：${draft.providerId}`,
-        `API：${draft.api}`,
+        `接口：${providerApiLabel(draft.api)}`,
         `Base URL：${draft.baseUrl}`,
         `模型发现：${discovery}`,
         `将保存模型：${draft.models.length > 0 ? draft.models.map((item) => item.id).join("、") : "空列表"}`,
@@ -354,7 +395,7 @@ export class CommandService {
       ].join("\n"),
       fallbackText: [
         `供应商配置待确认：${draft.providerId}`,
-        `API：${draft.api}`,
+        `接口：${providerApiLabel(draft.api)}`,
         `Base URL：${draft.baseUrl}`,
         `模型发现：${discovery}`,
         `模型：${draft.models.map((item) => item.id).join(", ") || "（空）"}`,
@@ -380,12 +421,17 @@ export class CommandService {
       return {
         title: "自定义供应商",
         text: providers.length > 0
-          ? providers.map((item) => `${item.id} · ${item.api} · ${item.models.length} 个模型 · ${item.authConfigured ? "已认证" : "未认证"}`).join("\n")
+          ? providers.map((item) => `${item.id} · ${providerApiLabel(item.api)} · ${item.models.length} 个模型 · ${item.authConfigured ? "已认证" : "未认证"}`).join("\n")
           : "当前没有用户自定义供应商。",
         fallbackText: providers.length > 0
-          ? ["用户自定义供应商：", ...providers.map((item) => `- ${item.id}: ${item.api}, ${item.baseUrl}, ${item.models.length} models, ${item.authConfigured ? "authenticated" : "not authenticated"}`)].join("\n")
-          : "当前没有用户自定义供应商。\n添加：/provider add <id> <api> <baseUrl> [模型ID,模型ID]",
+          ? ["用户自定义供应商：", ...providers.map((item) => `- ${item.id}: ${providerApiLabel(item.api)}, ${item.baseUrl}, ${item.models.length} 个模型, ${item.authConfigured ? "已认证" : "未认证"}`)].join("\n")
+          : "当前没有用户自定义供应商。\n添加：/provider add <名称> <Base URL> [模型ID,模型ID]",
       };
+    }
+    if (subcommand === "protocol") {
+      const [token, api] = rest;
+      if (!token || !api) throw new Error("缺少协议选择参数。");
+      return this.providerDraftResult(await this.provider.chooseProtocol(ctx.user.userId, token, api));
     }
     if (subcommand === "save") {
       const token = rest[0];
@@ -395,7 +441,7 @@ export class CommandService {
       return {
         title: "供应商已保存",
         text: [
-          `${saved.id} · ${saved.api}`,
+          `${saved.id} · ${providerApiLabel(saved.api)}`,
           `模型：${saved.models.map((item) => item.id).join("、") || "空列表"}`,
           saved.authConfigured
             ? "认证已配置。可使用 /model 选择模型。"
@@ -424,19 +470,20 @@ export class CommandService {
       return { title: "供应商已删除", text: providerId };
     }
     if (subcommand === "add" || subcommand === "edit") {
-      const [providerId, api, baseUrl, modelList = ""] = rest;
-      if (!providerId || !api || !baseUrl) {
-        throw new Error(`用法：/provider ${subcommand} <id> <api> <baseUrl> [模型ID,模型ID]`);
+      const [providerId, baseUrl, modelList = ""] = rest;
+      if (!providerId || !baseUrl) {
+        throw new Error(`用法：/provider ${subcommand} <名称> <Base URL> [模型ID,模型ID]`);
       }
-      const draft = await this.provider.prepare(
+      const result = await this.provider.prepareAuto(
         ctx.user.userId,
         subcommand,
         providerId,
-        api,
         baseUrl,
         modelList.split(","),
       );
-      return this.providerDraftResult(draft);
+      return result.kind === "protocol-choice"
+        ? this.providerProtocolResult(result)
+        : this.providerDraftResult(result);
     }
     throw new Error("用法：/provider [add|edit|remove]；发送 /provider 查看列表。");
   }

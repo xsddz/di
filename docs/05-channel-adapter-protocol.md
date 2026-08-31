@@ -138,6 +138,7 @@ interface IncomingInteraction {
 | `file.delivery.confirm` | 一次性文件发送 token | 确认并消费文件发送提案 |
 | `file.delivery.cancel` | 一次性文件发送 token | 取消并失效文件发送提案 |
 | `thinking.select` | `off/minimal/low/medium/high/xhigh/max` 中当前模型支持的一项 | 切换当前会话思考等级 |
+| `provider.protocol` | `token|api` | 自定义端点无法自动判定时选择 pi 底层兼容协议 |
 | `provider.save` | 一次性供应商配置 token | 确认并写入当前用户 models.json |
 | `provider.cancel` | 一次性供应商配置 token | 取消并失效待保存配置 |
 
@@ -372,7 +373,7 @@ interface PlatformCapabilities {
 | Card 2.0、分割线、灰色备注、picker 与 confirmation 渲染 | `card-renderer.ts` |
 | 正文增量卡片更新、1 秒节流、快照合并和串行化 | `feishu-adapter.ts` |
 | card.action.trigger 解析 | `feishu-adapter.ts` |
-| `model.select`、`session.select`、`session.fork`、`session.tree`、`session.tree.confirm`、`file.delivery.confirm`、`file.delivery.cancel`、`thinking.select`、`provider.save`、`provider.cancel` 结构化上报 | `feishu-adapter.ts` |
+| `model.select`、`session.select`、`session.fork`、`session.tree`、`session.tree.confirm`、`file.delivery.confirm`、`file.delivery.cancel`、`thinking.select`、`provider.protocol`、`provider.save`、`provider.cancel` 结构化上报 | `feishu-adapter.ts` |
 
 core 只看见：
 
@@ -393,7 +394,7 @@ core 只看见：
 { type: "interaction", platform: "feishu", platformUserId,
   action: "model.select" | "session.select" | "session.fork" | "session.tree" |
     "session.tree.confirm" | "file.delivery.confirm" | "file.delivery.cancel" |
-    "thinking.select" | "provider.save" | "provider.cancel",
+    "thinking.select" | "provider.protocol" | "provider.save" | "provider.cancel",
   value: string }
 ```
 

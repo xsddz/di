@@ -83,8 +83,8 @@ FEISHU_APP_ID="你的App ID" FEISHU_APP_SECRET="你的App Secret" pnpm dev:daemo
 /model <序号>                      按列表序号切换模型
 /model <provider>/<modelId>        按完整标识切换模型
 /provider                          查看用户自定义供应商
-/provider add <id> <api> <url> [模型ID,模型ID]
-/provider edit <id> <api> <url> [模型ID,模型ID]
+/provider add <名称> <Base URL> [模型ID,模型ID]
+/provider edit <名称> <Base URL> [模型ID,模型ID]
 /provider remove <id>              删除前显示显式确认命令
 /admin ...                         管理命令（仅管理员）
 ```
@@ -104,7 +104,7 @@ FEISHU_APP_ID="你的App ID" FEISHU_APP_SECRET="你的App Secret" pnpm dev:daemo
 }
 ```
 
-用户私钥放 `{DATA_DIR}/homes/{userId}/.pi/agent/auth.json`，优先于全局。`/provider` 只管理用户 `models.json`：添加/编辑会优先尝试公网 HTTPS 模型发现，失败时保留用户填写的模型 ID（未填写则允许空列表），并在确认后原子写入。API Key 不应通过普通聊天消息提交。`/model` 默认只切换当前会话，不修改默认模型。
+用户私钥放 `{DATA_DIR}/homes/{userId}/.pi/agent/auth.json`，优先于全局。pi 已内置的供应商直接使用 `/login` 与 `/model`（安全登录入口尚在实现），不重复添加。`/provider` 只补充 pi 没有的自定义兼容端点管理：用户填写名称、Base URL 和可选模型 ID，底层 `api` 协议由系统识别；无法可靠判断时才提供简短选择。添加/编辑会尝试公网 HTTPS 模型发现，失败时保留用户填写的模型 ID（未填写则允许空列表），并在确认后原子写入。API Key 不应通过普通聊天消息提交。`/model` 默认只切换当前会话，不修改默认模型。
 
 ## 状态
 

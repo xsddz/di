@@ -31,6 +31,7 @@ export {
   ProviderService,
   type ProviderInfo,
   type ProviderDraft,
+  type ProviderProtocolChoice,
   type UserProviderConfig,
   type UserModelDefinition,
 } from "./provider/provider-service.js";
