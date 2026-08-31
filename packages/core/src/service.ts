@@ -245,6 +245,11 @@ export class PiService {
         return this.command.execute(user, `/thinking ${value}`);
       case "thinking.select.default":
         return this.command.execute(user, `/thinking ${value} --default`);
+      case "settings.toggle": {
+        const separator = value.lastIndexOf("|");
+        if (separator <= 0) return { title: "不支持的操作", text: "设置参数无效。" };
+        return this.command.execute(user, `/settings ${value.slice(0, separator)} ${value.slice(separator + 1)}`);
+      }
       case "models.scope.toggle":
         if (value.startsWith("__page__:")) return this.command.execute(user, `/scoped-models page ${value.slice(9)}`);
         if (value === "__save__") return this.command.execute(user, "/scoped-models save");

@@ -322,6 +322,12 @@ export class CommandService {
       run: async (ctx) => this.handleThinkingCommand(ctx),
     });
     this.register({
+      name: "settings",
+      description: "查看或修改安全的 pi 用户设置",
+      usage: "/settings [设置项]",
+      run: async (ctx) => this.handleSettingsCommand(ctx),
+    });
+    this.register({
       name: "scoped-models",
       description: "管理 pi 模型作用域 enabledModels",
       usage: "/scoped-models [toggle|save|reset]",
@@ -505,6 +511,55 @@ export class CommandService {
         : this.providerDraftResult(result);
     }
     throw new Error("用法：/provider [add|edit|remove]；发送 /provider 查看列表。");
+  }
+
+  private settingsResult(settings: Awaited<ReturnType<ChatService["getSafeSettings"]>>): CommandResult {
+    const items = [
+      { key: "autoCompact", label: "自动压缩上下文", value: settings.autoCompact },
+      { key: "autoRetry", label: "模型错误自动重试", value: settings.autoRetry },
+      { key: "blockImages", label: "禁止向模型发送图片", value: settings.blockImages },
+    ];
+    return {
+      title: "用户设置",
+      text: [
+        ...items.map((item) => `${item.label}：${item.value ? "开启" : "关闭"}`),
+        "选择一项可立即切换并写入 pi settings.json。模型、思考等级、作用域和认证使用各自命令管理。",
+      ].join("\n"),
+      fallbackText: [
+        "用户设置：",
+        ...items.map((item, index) => `${index + 1}. ${item.label}: ${item.value ? "on" : "off"} — /settings ${item.key} ${item.value ? "off" : "on"}`),
+      ].join("\n"),
+      interaction: {
+        type: "picker",
+        action: "settings.toggle",
+        placeholder: "选择要切换的设置",
+        options: items.map((item) => ({
+          label: `${item.value ? "✓" : "○"} ${item.label}`,
+          value: `${item.key}|${item.value ? "off" : "on"}`,
+        })),
+      },
+    };
+  }
+
+  private async handleSettingsCommand(ctx: CommandContext): Promise<CommandResult> {
+    const args = ctx.args.trim().split(/\s+/).filter(Boolean);
+    if (args.length === 0) return this.settingsResult(await ctx.chat.getSafeSettings(ctx.user.userId));
+    const aliases: Record<string, import("../chat/chat-service.js").SafeSettingKey> = {
+      autoCompact: "autoCompact",
+      "auto-compact": "autoCompact",
+      autoRetry: "autoRetry",
+      "auto-retry": "autoRetry",
+      blockImages: "blockImages",
+      "block-images": "blockImages",
+    };
+    const key = aliases[args[0] ?? ""];
+    if (!key) throw new Error("不支持的设置项。发送 /settings 查看安全白名单。");
+    const value = (args[1] ?? "").toLowerCase();
+    if (value !== "on" && value !== "off") throw new Error(`用法：/settings ${args[0]} <on|off>`);
+    return {
+      ...this.settingsResult(await ctx.chat.setSafeSetting(ctx.user.userId, key, value === "on")),
+      title: "设置已更新",
+    };
   }
 
   private modelScopeResult(scope: Awaited<ReturnType<ChatService["getModelScope"]>>, page = 1): CommandResult {

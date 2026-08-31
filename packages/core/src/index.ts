@@ -44,6 +44,8 @@ export {
   type StoredCredentialInfo,
   type LoginMethodInfo,
   type ModelScopeInfo,
+  type SafeSettingKey,
+  type SafeSettingsInfo,
   type SessionStatusInfo,
 } from "./chat/chat-service.js";
 export { CommandService, type CommandContext, type CommandResult } from "./command/command-service.js";

@@ -56,6 +56,9 @@ interface SessionLike {
   abort(): Promise<void>;
   dispose(): void;
   readonly isStreaming: boolean;
+  readonly autoCompactionEnabled: boolean;
+  setAutoCompactionEnabled(enabled: boolean): void;
+  setAutoRetryEnabled(enabled: boolean): void;
   readonly messages: unknown[];
   readonly model?: AnyModel;
   readonly sessionId: string;
@@ -118,6 +121,14 @@ export interface ModelScopeInfo {
   allEnabled: boolean;
   configuredPatterns?: string[];
   diagnostics: string[];
+}
+
+export type SafeSettingKey = "autoCompact" | "autoRetry" | "blockImages";
+
+export interface SafeSettingsInfo {
+  autoCompact: boolean;
+  autoRetry: boolean;
+  blockImages: boolean;
 }
 
 export interface ChatReply {
@@ -416,6 +427,8 @@ export class ChatService {
     return this.enqueueForUser(userId, async () => {
       const entry = await this.getEntry(userId);
       const session = this.session(entry);
+      const settings = entry.runtime.services.settingsManager;
+      const promptImages = settings.getBlockImages() ? undefined : images;
       this.activeOperations.set(userId, "chat");
       let progressTail = Promise.resolve();
       let fileDelivery: FileDeliveryProposal | undefined;
@@ -446,7 +459,7 @@ export class ChatService {
         }
       });
       try {
-        await session.prompt(text, images?.length ? { images } : undefined);
+        await session.prompt(text, promptImages?.length ? { images: promptImages } : undefined);
         const model = session.model;
         return {
           text: extractAssistantText(session.messages),
@@ -542,6 +555,37 @@ export class ChatService {
         model: { provider: model.provider, id: model.id, name: model.name, current: true },
       };
     });
+  }
+
+  /** 聊天服务安全白名单设置；值全部来自 pi SettingsManager/AgentSession。 */
+  async getSafeSettings(userId: string): Promise<SafeSettingsInfo> {
+    return this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const session = this.session(entry);
+      const settings = entry.runtime.services.settingsManager;
+      return {
+        autoCompact: session.autoCompactionEnabled,
+        autoRetry: settings.getRetryEnabled(),
+        blockImages: settings.getBlockImages(),
+      };
+    });
+  }
+
+  /** 直接调用 pi setter，并 flush 用户 settings.json。 */
+  async setSafeSetting(userId: string, key: SafeSettingKey, enabled: boolean): Promise<SafeSettingsInfo> {
+    await this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const session = this.session(entry);
+      const settings = entry.runtime.services.settingsManager;
+      if (key === "autoCompact") session.setAutoCompactionEnabled(enabled);
+      else if (key === "autoRetry") {
+        settings.setRetryEnabled(enabled);
+        session.setAutoRetryEnabled(enabled);
+      } else settings.setBlockImages(enabled);
+      await settings.flush();
+      entry.lastAccess = Date.now();
+    });
+    return this.getSafeSettings(userId);
   }
 
   /** 返回 pi enabledModels 与当前 session scopedModels 的统一状态。 */
