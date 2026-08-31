@@ -146,7 +146,7 @@
 | `/name [名称]` | ✅ | 查看或设置当前会话名称 | 直接展示结果 |
 | `/fork [序号|entryId]` | ✅ | 从历史用户消息之前创建独立会话 | 历史消息下拉选择器，回调上报 `session.fork` |
 | `/clone` | ✅ | 从当前叶节点克隆为独立会话 | 直接展示结果 |
-| `/tree [序号|entryId]` | ✅ | 浏览并切换当前会话树节点，可选择是否生成被放弃分支的摘要 | 两步下拉，依次上报 `session.tree`、`session.tree.confirm` |
+| `/tree [序号|entryId]` | ✅ | 浏览并切换节点；遵循 pi `branchSummary.skipPrompt`，支持不摘要、摘要及自定义摘要指令 | 两步下拉上报 `session.tree`、`session.tree.confirm`；自定义指令使用文本命令 |
 | `/export [相对路径]` | ✅ | 导出 HTML 或 JSONL 到用户工作区，不自动外发 | 使用占位卡片；完成后可要求助手发送 |
 | `/import <相对路径.jsonl> [--confirm]` | ✅ | 校验工作区文件；必须显式确认后才替换当前会话 | 确认提示只读，不提供易误触控件 |
 | `/reload` | ✅ | 重载当前用户的扩展、技能、提示模板、主题和上下文文件 | 使用占位卡片后展示结果 |

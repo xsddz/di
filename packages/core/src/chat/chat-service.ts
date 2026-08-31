@@ -966,6 +966,14 @@ export class ChatService {
     });
   }
 
+  /** pi /tree 是否跳过“生成分支摘要”询问；只读取公开设置。 */
+  async getBranchSummarySkipPrompt(userId: string): Promise<boolean> {
+    return this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      return entry.runtime.services.settingsManager.getBranchSummarySkipPrompt();
+    });
+  }
+
   /** 列出当前会话树节点，保持 pi 树结构顺序 */
   async listTreePoints(userId: string): Promise<TreePointInfo[]> {
     return this.enqueueForUser(userId, async () => {

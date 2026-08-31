@@ -899,36 +899,43 @@ export class CommandService {
       if (!selected) throw new Error(`会话树节点不存在或序号超出范围: ${reference}`);
       if (selected.current) return { title: "会话树", text: "当前已经位于该节点。" };
       if (mode === "ask") {
-        return {
-          title: "切换会话树",
-          text: `目标节点：${selected.label}\n请选择是否为被放弃的当前分支生成摘要。`,
-          fallbackText: [
-            `目标节点：${selected.label}`,
-            `发送 \`/tree ${selected.entryId} no-summary\` 直接切换。`,
-            `发送 \`/tree ${selected.entryId} summarize\` 生成分支摘要后切换。`,
-          ].join("\n"),
-          interaction: {
-            type: "picker",
-            action: "session.tree.confirm",
-            placeholder: "选择分支处理方式",
-            options: [
-              { label: "不生成摘要，直接切换", value: `${selected.entryId}|no-summary` },
-              { label: "生成摘要后切换", value: `${selected.entryId}|summarize` },
-            ],
-          },
-        };
+        const skipPrompt = await ctx.chat.getBranchSummarySkipPrompt(ctx.user.userId);
+        if (!skipPrompt) {
+          return {
+            title: "切换会话树",
+            text: `目标节点：${selected.label}\n请选择是否为被放弃的当前分支生成摘要。`,
+            fallbackText: [
+              `目标节点：${selected.label}`,
+              `发送 \`/tree ${selected.entryId} no-summary\` 直接切换。`,
+              `发送 \`/tree ${selected.entryId} summarize\` 生成分支摘要后切换。`,
+              `发送 \`/tree ${selected.entryId} summarize <自定义指令>\` 使用自定义摘要要求。`,
+            ].join("\n"),
+            interaction: {
+              type: "picker",
+              action: "session.tree.confirm",
+              placeholder: "选择分支处理方式",
+              options: [
+                { label: "不生成摘要，直接切换", value: `${selected.entryId}|no-summary` },
+                { label: "生成摘要后切换", value: `${selected.entryId}|summarize` },
+              ],
+            },
+          };
+        }
       }
-      if (mode !== "no-summary" && mode !== "summarize") {
-        throw new Error("用法：/tree <序号|entryId> [no-summary|summarize]");
+      if (mode !== "ask" && mode !== "no-summary" && mode !== "summarize") {
+        throw new Error("用法：/tree <序号|entryId> [no-summary|summarize [自定义指令]]");
       }
+      const summarize = mode === "summarize";
+      const customInstructions = summarize ? arg.split(/\s+/).slice(2).join(" ").trim() || undefined : undefined;
       const navigated = await ctx.chat.navigateTree(ctx.user.userId, selected.entryId, {
-        summarize: mode === "summarize",
+        summarize,
+        customInstructions,
       });
       return {
         title: "会话树已切换",
         text: [
           `节点：${selected.label}`,
-          `分支摘要：${mode === "summarize" ? "已生成" : "未生成"}`,
+          `分支摘要：${summarize ? customInstructions ? "已按自定义指令生成" : "已生成" : "未生成"}`,
           `模型：${modelValue(navigated.model)}`,
           `上下文：${contextValue(navigated.context)}`,
           ...(navigated.editorText ? ["", "待编辑消息：", navigated.editorText] : []),
