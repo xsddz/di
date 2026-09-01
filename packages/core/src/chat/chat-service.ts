@@ -18,6 +18,7 @@ import type {
   AgentSessionRuntime,
   CompactionResult,
   CreateAgentSessionRuntimeFactory,
+  SessionEntry,
   SessionInfo,
 } from "@earendil-works/pi-coding-agent";
 import type { Api, ImageContent, Model } from "@earendil-works/pi-ai";
@@ -147,9 +148,16 @@ export interface SessionStatusInfo {
   context: ContextUsageInfo | undefined;
 }
 
+export interface SessionUsageBreakdownInfo {
+  key: string;
+  cost: number;
+  tokens: number;
+}
+
 export interface SessionStatsInfo {
   sessionFile: string | undefined;
   sessionId: string;
+  sessionName?: string;
   userMessages: number;
   assistantMessages: number;
   toolCalls: number;
@@ -164,6 +172,12 @@ export interface SessionStatsInfo {
   };
   cost: number;
   contextUsage?: ContextUsageInfo;
+  usageBreakdown?: SessionUsageBreakdownInfo[];
+  cacheWaste?: {
+    missedTokens: number;
+    missedCost: number;
+    missCount: number;
+  };
 }
 
 export interface SavedSessionInfo {
@@ -845,9 +859,85 @@ export class ChatService {
 
   async getSessionStats(userId: string): Promise<SessionStatsInfo> {
     return this.enqueueForUser(userId, async () => {
-      const session = this.session(await this.getEntry(userId));
-      return session.getSessionStats();
+      const entry = await this.getEntry(userId);
+      const session = this.session(entry);
+      const stats = session.getSessionStats();
+      const entries = entry.runtime.session.sessionManager.getEntries() as SessionEntry[];
+      return {
+        ...stats,
+        sessionName: session.sessionName,
+        usageBreakdown: this.projectUsageBreakdown(entries),
+        cacheWaste: this.projectCacheWaste(entries, entry.runtime.services.modelRuntime),
+      };
     });
+  }
+
+  /** pi /session 的 provider/model 费用拆分口径；公开 API 未导出其内部 formatter。 */
+  private projectUsageBreakdown(entries: SessionEntry[]): SessionUsageBreakdownInfo[] {
+    const totals = new Map<string, { cost: number; tokens: number }>();
+    for (const entry of entries) {
+      let key: string | undefined;
+      let usage: import("@earendil-works/pi-ai").Usage | undefined;
+      if (entry.type === "message" && entry.message.role === "assistant") {
+        key = `${entry.message.provider}/${entry.message.responseModel ?? entry.message.model}`;
+        usage = entry.message.usage;
+      } else if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.usage) {
+        key = "工具/摘要";
+        usage = entry.message.usage;
+      } else if ((entry.type === "branch_summary" || entry.type === "compaction") && entry.usage) {
+        key = "工具/摘要";
+        usage = entry.usage;
+      }
+      if (!key || !usage) continue;
+      const current = totals.get(key) ?? { cost: 0, tokens: 0 };
+      current.cost += usage.cost.total;
+      current.tokens += usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
+      totals.set(key, current);
+    }
+    return [...totals.entries()]
+      .map(([key, value]) => ({ key, ...value }))
+      .filter((item) => item.cost > 0 || item.tokens > 0)
+      .sort((a, b) => b.cost - a.cost);
+  }
+
+  /** pi 0.84.4 cache re-billed 口径投影：摘要/压缩后重置，忽略 <=1024 token 噪声。 */
+  private projectCacheWaste(entries: SessionEntry[], models: ModelRuntime): NonNullable<SessionStatsInfo["cacheWaste"]> {
+    let previous: { promptTokens: number; modelKey: string; timestamp: number; reportedCache: boolean } | undefined;
+    const totals = { missedTokens: 0, missedCost: 0, missCount: 0 };
+    for (const entry of entries) {
+      if (entry.type === "compaction" || entry.type === "branch_summary") {
+        previous = undefined;
+        continue;
+      }
+      if (entry.type !== "message" || entry.message.role !== "assistant") continue;
+      const message = entry.message;
+      const usage = message.usage;
+      const promptTokens = usage.input + usage.cacheRead + usage.cacheWrite;
+      if (previous && promptTokens > 0 && (usage.cacheRead + usage.cacheWrite > 0 || previous.reportedCache)) {
+        const missedTokens = Math.min(previous.promptTokens, promptTokens) - usage.cacheRead;
+        if (missedTokens > 1024) {
+          const paidTokens = usage.input + usage.cacheWrite;
+          const paidPerToken = paidTokens > 0
+            ? (usage.cost.input + usage.cost.cacheWrite) / paidTokens
+            : 0;
+          const readPerToken = usage.cacheRead > 0
+            ? usage.cost.cacheRead / usage.cacheRead
+            : (models.getModel(message.provider, message.model)?.cost.cacheRead ?? 0) / 1_000_000;
+          totals.missedTokens += missedTokens;
+          totals.missedCost += missedTokens * Math.max(0, paidPerToken - readPerToken);
+          totals.missCount += 1;
+        }
+      }
+      if (promptTokens > 0) {
+        previous = {
+          promptTokens,
+          modelKey: `${message.provider}/${message.model}`,
+          timestamp: message.timestamp,
+          reportedCache: (previous?.reportedCache ?? false) || usage.cacheRead + usage.cacheWrite > 0,
+        };
+      }
+    }
+    return totals;
   }
 
   async getSessionStatus(userId: string): Promise<SessionStatusInfo> {

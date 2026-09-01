@@ -285,9 +285,31 @@ export class CommandService {
       run: async (ctx) => {
         const stats = await ctx.chat.getSessionStats(ctx.user.userId);
         const input = stats.tokens.input + stats.tokens.cacheRead + stats.tokens.cacheWrite;
+        const cacheLines = input > 0 && (stats.tokens.cacheRead > 0 || stats.tokens.cacheWrite > 0)
+          ? [
+              `  已缓存：${stats.tokens.cacheRead.toLocaleString()}（${((stats.tokens.cacheRead / input) * 100).toFixed(1)}%）`,
+              `  未缓存：${(stats.tokens.input + stats.tokens.cacheWrite).toLocaleString()}${stats.tokens.cacheWrite > 0 ? `（其中写入缓存 ${stats.tokens.cacheWrite.toLocaleString()}）` : ""}`,
+            ]
+          : [];
+        const breakdown = stats.usageBreakdown ?? [];
+        const cacheWaste = stats.cacheWaste;
+        const costLines = stats.cost > 0 || (cacheWaste?.missedTokens ?? 0) > 0
+          ? [
+              "",
+              "费用",
+              `总计：$${stats.cost.toFixed(3)}`,
+              ...(breakdown.length > 1
+                ? breakdown.map((item) => `  ${item.key}：$${item.cost.toFixed(3)}（${compactTokens(item.tokens)} tokens）`)
+                : []),
+              ...((cacheWaste?.missedTokens ?? 0) > 0
+                ? [`缓存重复计费：${cacheWaste!.missedCost >= 0.0001 ? `$${cacheWaste!.missedCost.toFixed(3)}，` : ""}${cacheWaste!.missedTokens.toLocaleString()} tokens，${cacheWaste!.missCount} 次`]
+                : []),
+            ]
+          : [];
         return {
           title: "会话信息",
           text: [
+            ...(stats.sessionName ? [`名称：${stats.sessionName}`] : []),
             ...(stats.sessionFile ? [`文件：${sessionFile(stats.sessionFile)}`] : ["文件：内存会话"]),
             `ID：${stats.sessionId}`,
             "",
@@ -299,9 +321,10 @@ export class CommandService {
             "",
             "Tokens",
             `输入：${input.toLocaleString()}`,
+            ...cacheLines,
             `输出：${stats.tokens.output.toLocaleString()}`,
             `总计：${stats.tokens.total.toLocaleString()}`,
-            ...(stats.cost > 0 ? ["", `费用：$${stats.cost.toFixed(3)}`] : []),
+            ...costLines,
           ].join("\n"),
         };
       },
