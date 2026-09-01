@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * CLI 入口：直接 import 核心模块，不经过 daemon 进程（docs/00-overview.md §2）。
+ * CLI 入口：通过进程内 CliAdapter 复用渠道协议，不经过 daemon 进程。
  *
  * 命令：
  *   di ask <message...>          一次性对话（本地用户）
@@ -9,6 +9,7 @@
  */
 import { Command } from "commander";
 import { PiService } from "@di/core";
+import { CliAdapter } from "./cli-adapter.js";
 
 const program = new Command();
 program.name("di").description("多用户 AI 助手服务 CLI").version("0.1.0");
@@ -19,11 +20,11 @@ program
   .argument("<message...>", "消息内容")
   .action(async (message: string[]) => {
     const service = new PiService();
+    const cli = new CliAdapter({ message: message.join(" ") });
     try {
-      const user = await service.getLocalUser();
-      const reply = await service.handleUserMessage(user, message.join(" "));
-      console.log(reply.fallbackText ?? reply.text);
+      await cli.initialize((incoming, context) => service.handleChannelMessage(incoming, context));
     } finally {
+      await cli.shutdown();
       await service.shutdown();
     }
   });

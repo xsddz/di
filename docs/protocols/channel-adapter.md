@@ -1,6 +1,6 @@
 # 渠道适配协议（PlatformAdapter v1）
 
-本文档定义核心服务与飞书、Slack、Discord、桌面端等外部渠道之间的稳定边界。实现一个新渠道时，应以本文和 `packages/core/src/adapter/types.ts` 为准。具体 action、value schema、确认和重放规则见[结构化交互协议](./interaction.md)；认证秘密输入见[Secret Input 协议](./secret-input.md)。
+本文档定义核心服务与 CLI、飞书、Slack、Discord、桌面端等渠道之间的稳定边界。CLI 可以是进程内、按调用启动的内置 Adapter；远程渠道通常由 daemon 装载。实现一个渠道时，应以本文和 `packages/core/src/adapter/types.ts` 为准。具体 action、value schema、确认和重放规则见[结构化交互协议](./interaction.md)；认证秘密输入见[Secret Input 协议](./secret-input.md)。
 
 ## 一、目标
 
@@ -190,7 +190,7 @@ interface ConfirmationInteraction {
 | 飞书 | Card 2.0 `select_static` | Card 2.0 主按钮 + 取消按钮，回调走 `card.action.trigger` |
 | Slack | Block Kit `static_select` | Block Kit actions 按钮 |
 | Discord | String Select Menu | Buttons |
-| CLI | 打印 `fallbackText` 编号列表，用户输入命令 + 序号 | 不消费 token，只显示无法确认的 `fallbackText` |
+| CLI | 打印 `fallbackText` 编号列表，命令参数或交互式 stdin 选择 | 交互终端可显式 y/n 并结构化回传；非交互模式不得自动确认 |
 | 不支持交互的平台 | 输出 `fallbackText`，由后续文本消息完成选择 | 输出 `fallbackText`，不得自动执行有副作用的操作 |
 
 `confirmation` 规则：
@@ -237,6 +237,7 @@ interface PlatformAdapter {
 ```ts
 interface PlatformRequestContext {
   onProgress?: (progress: OutgoingProgress) => Promise<void>;
+  requestSecret?: (request: SecretInputRequest) => Promise<string>;
 }
 
 interface OutgoingProgress {
@@ -249,6 +250,7 @@ interface OutgoingProgress {
 规则：
 
 - Adapter 支持更新时才提供 `onProgress`；
+- Adapter 只有满足 Secret Input 协议时才提供 `requestSecret`；CLI 应使用不回显终端输入，远程渠道使用受控秘密表单；
 - core 可产生高频快照，渠道必须自行节流、合并和串行更新；
 - 进度更新失败不得中止核心模型请求；
 - 最终 `OutgoingMessage` 是权威结果，必须覆盖中间快照；
@@ -289,7 +291,7 @@ interface PlatformCapabilities {
 
 ### 4.4 `initialize()`
 
-必须完成：
+常驻远程渠道必须完成：
 
 1. 初始化 SDK；
 2. 注册消息与交互事件；
@@ -297,6 +299,8 @@ interface PlatformCapabilities {
 4. 把平台事件标准化后调用 handler；
 5. 将 `OutgoingMessage` 渲染并发送；
 6. 耗时处理不得阻塞平台要求的事件确认窗口。
+
+进程内一次性渠道（如 CLI）可以在单次调用中初始化、提交一个或多个标准消息、渲染结果并立即关闭；不要求常驻监听，也不得因此依赖 daemon。
 
 ### 4.5 `shutdown()`
 
@@ -383,7 +387,15 @@ core 只看见：
 
 ---
 
-## 七、新渠道接入步骤
+## 七、渠道装载与启停
+
+- CLI 是内置、本地、按调用启动的渠道，默认可用，但不作为 daemon 的常驻 stdin 监听器。
+- 飞书、Slack、Discord 等远程渠道由 daemon 的渠道注册表装载。
+- 每个远程渠道必须有显式 `enabled` 配置；凭据存在只代表可以启动，不等价于启用。
+- 启用但缺少必需配置时 daemon 应明确报错；禁用时不初始化 SDK、不建立连接。
+- 所有入口使用同一个 core handler；CLI 不得复制命令、认证或结果降级逻辑。
+
+## 八、新渠道接入步骤
 
 以 Slack 为例：
 
@@ -407,7 +419,7 @@ apps/daemon/src/channels/slack/
 
 ---
 
-## 八、符合性检查清单
+## 九、符合性检查清单
 
 ### 边界
 
@@ -445,7 +457,7 @@ apps/daemon/src/channels/slack/
 
 ---
 
-## 九、协议演进规则
+## 十、协议演进规则
 
 - 当前协议版本：**v1**；
 - 新增可选字段属于兼容演进；

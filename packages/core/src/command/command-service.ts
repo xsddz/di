@@ -108,7 +108,12 @@ export class CommandService {
         const lines = [...this.commands.values()].map(
           (command) => `\`${command.usage}\` — ${command.description}`,
         );
-        const dynamic = await ctx.chat.listPiSlashCommands(ctx.user.userId);
+        let dynamic: Awaited<ReturnType<ChatService["listPiSlashCommands"]>> = [];
+        try {
+          dynamic = await ctx.chat.listPiSlashCommands(ctx.user.userId);
+        } catch {
+          // 静态帮助不依赖模型或凭据；runtime 不可创建时只省略动态 pi 资源命令。
+        }
         const dynamicLines = dynamic.map((command) =>
           `\`/${command.name}\` — ${command.description || (command.kind === "skill" ? "pi Skill" : command.kind === "prompt" ? "pi Prompt Template" : "pi Extension command")}`,
         );

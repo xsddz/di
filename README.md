@@ -39,17 +39,20 @@ pnpm dev:cli user                      # 查看本地用户与家目录
 pnpm dev:cli ask "你好"                 # 一次性对话
 pnpm dev:cli admin model list          # 管理命令
 
-# daemon（飞书渠道；环境变量仅对本次命令生效）
+# daemon（显式启用飞书渠道；环境变量仅对本次命令生效）
+FEISHU_ENABLED="true" \
 FEISHU_APP_ID="你的App ID" \
 FEISHU_APP_SECRET="你的App Secret" \
 PI_SERVICE_DATA_DIR="./data" \
 pnpm dev:daemon
 
 # 使用默认数据目录 ./data 时可省略 PI_SERVICE_DATA_DIR
-FEISHU_APP_ID="你的App ID" FEISHU_APP_SECRET="你的App Secret" pnpm dev:daemon
+FEISHU_ENABLED="true" FEISHU_APP_ID="你的App ID" FEISHU_APP_SECRET="你的App Secret" pnpm dev:daemon
 ```
 
-## 飞书渠道配置
+## 渠道配置
+
+CLI 是默认可用的进程内渠道，`di ask` 直接 import core 并遵循 `PlatformAdapter`，不需要启动 daemon。远程渠道由 daemon 显式启用；飞书使用 `FEISHU_ENABLED=true`，禁用时不会初始化 SDK 或建立连接，启用但缺少凭据时启动失败。
 
 飞书开发者后台需要完成：
 

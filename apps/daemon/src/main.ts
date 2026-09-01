@@ -2,27 +2,28 @@
  * daemon 入口：装配核心服务与各渠道适配器。
  *
  * 环境变量：
- *   FEISHU_APP_ID / FEISHU_APP_SECRET   飞书应用凭证（启用飞书渠道）
+ *   FEISHU_ENABLED                      是否启用飞书渠道（true/false，默认 false）
+ *   FEISHU_APP_ID / FEISHU_APP_SECRET   飞书应用凭证
  *   PI_SERVICE_DATA_DIR                 数据根目录（默认 ./data）
  */
-import { PiService } from "@di/core";
+import { PiService, type PlatformAdapter } from "@di/core";
 import { FeishuAdapter } from "./channels/feishu/feishu-adapter.js";
 
 async function main(): Promise<void> {
   const service = new PiService();
 
-  const channels: Array<{ name: string; start: () => Promise<void> }> = [];
+  const channels: Array<{ name: string; adapter: PlatformAdapter }> = [];
 
-  const { FEISHU_APP_ID, FEISHU_APP_SECRET } = process.env;
-  if (FEISHU_APP_ID && FEISHU_APP_SECRET) {
+  const { FEISHU_ENABLED, FEISHU_APP_ID, FEISHU_APP_SECRET } = process.env;
+  const feishuEnabled = FEISHU_ENABLED?.toLowerCase() === "true";
+  if (feishuEnabled) {
+    if (!FEISHU_APP_ID || !FEISHU_APP_SECRET) {
+      throw new Error("飞书渠道已启用，但缺少 FEISHU_APP_ID 或 FEISHU_APP_SECRET。");
+    }
     const feishu = new FeishuAdapter({ appId: FEISHU_APP_ID, appSecret: FEISHU_APP_SECRET });
-    channels.push({
-      name: "feishu",
-      start: () =>
-        feishu.initialize((message, context) => service.handleChannelMessage(message, context)),
-    });
+    channels.push({ name: "feishu", adapter: feishu });
   } else {
-    console.warn("[daemon] 未配置 FEISHU_APP_ID/FEISHU_APP_SECRET，跳过飞书渠道");
+    console.log("[daemon] 飞书渠道未启用");
   }
 
   if (channels.length === 0) {
@@ -31,7 +32,7 @@ async function main(): Promise<void> {
   }
 
   for (const channel of channels) {
-    await channel.start();
+    await channel.adapter.initialize((message, context) => service.handleChannelMessage(message, context));
     console.log(`[daemon] 渠道已启动: ${channel.name}`);
   }
 
@@ -41,6 +42,7 @@ async function main(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     console.log(`[daemon] 收到 ${signal}，正在退出…`);
+    await Promise.allSettled(channels.map((channel) => channel.adapter.shutdown()));
     await service.shutdown();
     process.exit(0);
   };
