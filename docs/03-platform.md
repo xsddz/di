@@ -1,6 +1,6 @@
 # Pi 多用户服务系列（三）：渠道集成
 
-本文档说明如何将 pi agent 扩展到飞书等聊天平台，实现通过机器人进行对话，支持文件收发。适用于 pi 0.84+。本系列的总体设计与决策记录见[总体设计](./00-overview.md)。
+本文档说明如何将 pi agent 扩展到飞书等聊天平台，实现通过机器人进行对话，支持文件收发。适用于 pi 0.84+。本系列的总体设计与决策记录见[总体设计](./overview.md)。
 
 ## 概述
 
@@ -50,7 +50,7 @@ pi 的关键组件都是**实例级组件**，非全局单例：
 
 ## 二、通用平台适配器接口
 
-渠道接入遵循独立的 [PlatformAdapter v1 协议](./05-channel-adapter-protocol.md)，代码真源为 `packages/core/src/adapter/types.ts`。
+渠道接入遵循独立的 [PlatformAdapter v1 协议](./channel-adapter-protocol.md)，代码真源为 `packages/core/src/adapter/types.ts`。
 
 核心接口：
 
@@ -105,7 +105,7 @@ interface IncomingInteraction {
 }
 ```
 
-渠道负责平台原始事件、资源 key 下载和富交互；核心只接收标准化文本、base64 附件或结构化 action。完整职责边界、能力声明、降级策略与接入检查清单见[渠道适配协议](./05-channel-adapter-protocol.md)。
+渠道负责平台原始事件、资源 key 下载和富交互；核心只接收标准化文本、base64 附件或结构化 action。完整职责边界、能力声明、降级策略与接入检查清单见[渠道适配协议](./channel-adapter-protocol.md)。
 
 ---
 
@@ -363,7 +363,7 @@ async function createUserSession(userId: string, cwd: string) {
 | `file` | 入站文件分析与用户确认后的出站发送均已实现 |
 | `confirm` | 卡片确认按钮（待实现） |
 
-不支持卡片的渠道可降级为「编号列表 + 回复序号」。命令迁移映射详见[总体设计](./00-overview.md)。
+不支持卡片的渠道可降级为「编号列表 + 回复序号」。命令迁移映射详见[总体设计](./overview.md)。
 
 ---
 
@@ -383,7 +383,7 @@ async function createUserSession(userId: string, cwd: string) {
    adapter.initialize((message) => service.handleChannelMessage(message));
 
 3. 执行符合性检查
-   见 05-channel-adapter-protocol.md
+   见 channel-adapter-protocol.md
 ```
 
 ### 7.2 平台差异处理
@@ -400,7 +400,7 @@ async function createUserSession(userId: string, cwd: string) {
 
 ## 八、参考资源
 
-- [总体设计](./00-overview.md)
+- [总体设计](./overview.md)
 - pi SDK 文档（随包发布）：`pi-coding-agent/docs/sdk.md`
 - pi 扩展开发指南（随包发布）：`pi-coding-agent/docs/extensions.md`
 - [架构方案](./01-architecture.md)

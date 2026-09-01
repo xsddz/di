@@ -63,7 +63,7 @@ pi --no-session -p "Analyze the codebase" --tools read,grep,find,ls
 
 ## 与本服务的关系
 
-本服务的 CLI 入口提供同等能力：直接复用核心模块（core）按 `--no-session` 语义执行一次性任务，**不经过 daemon 进程**，适合本地与脚本场景；管理命令同样通过 CLI 直接调用 AdminService。详见[总体设计](./00-overview.md)。
+本服务的 CLI 入口提供同等能力：直接复用核心模块（core）按 `--no-session` 语义执行一次性任务，**不经过 daemon 进程**，适合本地与脚本场景；管理命令同样通过 CLI 直接调用 AdminService。详见[总体设计](./overview.md)。
 
 ## 参考
 

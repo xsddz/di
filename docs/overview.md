@@ -1,6 +1,6 @@
-# Pi 多用户服务：总体设计（Overview）
+# Pi 多用户服务：平台总览
 
-本文档是整个系列的纲领性文档，固化架构决策，并作为其余文档的索引。适用于 pi 0.84+。
+本文档汇总当前平台定位、已固化的架构决策和文档导航。早期方案三部曲为 `01-architecture.md`、`02-config.md`、`03-platform.md`；功能状态、渠道协议和运行模式是独立参考文档。适用于 pi 0.84+。
 
 ---
 
@@ -261,11 +261,18 @@ pi-service/
 
 ## 七、文档索引
 
+### 早期方案三部曲
+
 | 文档 | 内容 |
 |------|------|
 | [01-architecture.md](./01-architecture.md) | 架构方案：隔离机制、存储方案、完整实现示例、SDK API 参考 |
 | [02-config.md](./02-config.md) | 配置管理：全局+用户合并、API Key 兜底、热重载 |
 | [03-platform.md](./03-platform.md) | 渠道集成：PlatformAdapter 接口、飞书适配、命令交互、文件收发 |
-| [04-feature-status.md](./04-feature-status.md) | 功能能力矩阵：已支持、部分支持、待实现和开发优先级 |
-| [05-channel-adapter-protocol.md](./05-channel-adapter-protocol.md) | 渠道适配协议：自闭环边界、PlatformAdapter v1、能力声明和接入检查 |
+
+### 当前参考文档
+
+| 文档 | 内容 |
+|------|------|
+| [feature-status.md](./feature-status.md) | 功能能力矩阵：已支持、部分支持、待实现和开发优先级 |
+| [channel-adapter-protocol.md](./channel-adapter-protocol.md) | 渠道适配协议：自闭环边界、PlatformAdapter v1、能力声明和接入检查 |
 | [one-shot-mode.md](./one-shot-mode.md) | pi 一次性任务模式参考（`--no-session -p`） |

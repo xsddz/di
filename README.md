@@ -1,6 +1,6 @@
 # di — 多用户 AI 助手服务
 
-基于 [pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent)（0.84+）构建的多用户 AI 助手服务平台。总体设计见 [docs/00-overview.md](./docs/00-overview.md)，当前支持范围见 [docs/04-feature-status.md](./docs/04-feature-status.md)，新渠道接入遵循 [docs/05-channel-adapter-protocol.md](./docs/05-channel-adapter-protocol.md)。
+基于 [pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent)（0.84+）构建的多用户 AI 助手服务平台。平台总览见 [docs/overview.md](./docs/overview.md)，当前支持范围见 [docs/feature-status.md](./docs/feature-status.md)，新渠道接入遵循 [docs/channel-adapter-protocol.md](./docs/channel-adapter-protocol.md)。
 
 ## 结构
 
@@ -112,4 +112,4 @@ FEISHU_APP_ID="你的App ID" FEISHU_APP_SECRET="你的App Secret" pnpm dev:daemo
 
 ## 状态
 
-当前已完成飞书单聊文本、图片和文件接收分析、用户确认后的工作区文件发送、原消息回复、节流式正文增量更新、状态卡片、消息队列、重复事件过滤、会话控制命令和模型切换。群聊和更完整的管理能力见 [docs/00-overview.md](./docs/00-overview.md) 演进路线。
+当前已完成飞书单聊文本、图片和文件接收分析、用户确认后的工作区文件发送、原消息回复、节流式正文增量更新、状态卡片、消息队列、重复事件过滤、会话控制命令和模型切换。群聊和更完整的管理能力见 [docs/overview.md](./docs/overview.md) 演进路线。
