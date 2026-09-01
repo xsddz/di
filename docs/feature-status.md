@@ -152,7 +152,7 @@
 | `/reload` | ✅ | 重载当前用户的扩展、技能、提示模板、主题和上下文文件 | 使用占位卡片后展示结果 |
 | `/help` | ✅ | 显示全部已支持命令 | 一次性完整列表，无二阶段交互 |
 | `/abort` | ✅ | 中止当前生成并取消尚未开始的等待请求 | 直接回复中止结果；可打断正在更新的占位卡片 |
-| `/login [provider]` | 🟡 | 调用 pi `ModelRuntime.login()`；OAuth/device flow 可执行，API Key 和额外秘密输入不进入普通聊天 | 供应商选择器；认证 URL、设备码和进度通过占位卡片展示 |
+| `/login [provider]` | 🟡 | 调用 pi `ModelRuntime.login()`；OAuth/device flow 可执行，飞书单聊可通过密码表单提交 API Key；多选和 manual code 尚未接通 | 供应商选择器；认证 URL、设备码、进度和 Secret Input 使用请求级控制面 |
 | `/logout [provider]` | ✅ | 调用 pi `ModelRuntime.logout()` 删除 `/login` 保存的用户凭据；不影响全局凭据、环境变量或 models.json | 供应商选择器 + 明确确认 |
 | `/settings` | ✅ | 使用 pi setter 管理自动压缩、自动重试、禁止图片输入和 `/skill:name` 开关；仅暴露当前服务真实消费的安全白名单 | 设置选择器，上报 `settings.toggle` |
 | `/scoped-models` | ✅ | 当前 runtime 立即更新 `setScopedModels()`；显式保存写入 pi `enabledModels`，恢复全部时删除该字段 | 分页模型选择器，上报 `models.scope.toggle` |
@@ -176,7 +176,8 @@
 
 | 命令方向 | 状态 | 说明 |
 |----------|------|------|
-| API Key 安全登录页面 | ⏳ | `/login` 已拒绝聊天密钥输入，仍需一次性安全页面接续 pi API-key login |
+| API Key 安全输入通道 | ✅ | 飞书单聊 Card 2.0 password form 通过 `requestSecret()` 直接接续 pi API-key login；密钥不进入普通消息、命令或 Agent session |
+| 跨渠道一次性安全页面 | ⏳ | 作为不支持秘密表单的渠道和更高安全策略的可选实现，不再是飞书必需条件 |
 
 终端专属的 `/hotkeys`、`/quit`、`/trust` 和 `!command` 不计划直接迁移到聊天渠道。
 

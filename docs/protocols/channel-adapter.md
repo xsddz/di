@@ -1,6 +1,6 @@
 # 渠道适配协议（PlatformAdapter v1）
 
-本文档定义核心服务与飞书、Slack、Discord、桌面端等外部渠道之间的稳定边界。实现一个新渠道时，应以本文和 `packages/core/src/adapter/types.ts` 为准。具体 action、value schema、确认和重放规则见[结构化交互协议](./interaction.md)。
+本文档定义核心服务与飞书、Slack、Discord、桌面端等外部渠道之间的稳定边界。实现一个新渠道时，应以本文和 `packages/core/src/adapter/types.ts` 为准。具体 action、value schema、确认和重放规则见[结构化交互协议](./interaction.md)；认证秘密输入见[Secret Input 协议](./secret-input.md)。
 
 ## 一、目标
 
@@ -259,6 +259,7 @@ interface OutgoingProgress {
 
 ```ts
 interface PlatformCapabilities {
+  secretInput: boolean;
   reply: boolean;
   update: boolean;
   richMessage: boolean;
@@ -273,6 +274,7 @@ interface PlatformCapabilities {
 
 ```ts
 {
+  secretInput: true,
   reply: true,
   update: true,
   richMessage: true,
@@ -283,7 +285,7 @@ interface PlatformCapabilities {
 }
 ```
 
-`streaming` 只有在渠道实现了增量快照更新和节流时才能声明为 `true`。单纯“占位卡片 + 最终整卡更新”仍应声明为 `false`。
+`secretInput` 只有在渠道实现了独立临时控制面、用户绑定、超时、取消、重放防护和日志隔离时才能声明为 `true`；密码样式输入框本身不足以满足要求。`streaming` 只有在渠道实现了增量快照更新和节流时才能声明为 `true`。单纯“占位卡片 + 最终整卡更新”仍应声明为 `false`。
 
 ### 4.4 `initialize()`
 

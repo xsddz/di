@@ -509,7 +509,7 @@ export class CommandService {
           `模型：${saved.models.map((item) => item.id).join("、") || "空列表"}`,
           saved.authConfigured
             ? "认证已配置。可使用 /model 选择模型。"
-            : "尚未认证。请通过可信 CLI 或后续安全登录页面配置 API Key，勿在聊天中发送密钥。",
+            : "尚未认证。若该供应商提供 pi 可交互登录，请使用 /login；否则使用可信 CLI 或配置文件，勿在普通消息中发送密钥。",
         ].join("\n"),
       };
     }
@@ -713,18 +713,24 @@ export class CommandService {
     );
     if (selected.length === 0) throw new Error(`找不到可登录的供应商：${providerRef}`);
     const oauth = selected.find((item) => item.type === "oauth");
-    if (!oauth) {
+    const apiKey = selected.find((item) => item.type === "api_key" && item.interactive);
+    const method = oauth ?? apiKey;
+    if (!method) {
       return {
         title: `${selected[0]!.providerName} 登录`,
-        text: selected.some((item) => item.type === "api_key" && item.interactive)
-          ? "该供应商使用 API Key。为避免密钥进入聊天记录、Agent 上下文和日志，请使用安全登录页面或可信 CLI；不要在消息中发送 API Key。"
-          : "该供应商的认证由环境变量、云凭据或外部配置提供，pi 没有可在聊天中执行的登录步骤。",
+        text: "该供应商的认证由环境变量、云凭据或外部配置提供，pi 没有可交互执行的登录步骤。",
       };
     }
-    if (!ctx.requestContext?.onProgress) {
+    if (method.type === "oauth" && !ctx.requestContext?.onProgress) {
       return {
-        title: `${oauth.providerName} OAuth 登录`,
+        title: `${method.providerName} OAuth 登录`,
         text: "当前渠道不能安全展示认证进度，请使用可信 CLI 完成 pi /login。",
+      };
+    }
+    if (method.type === "api_key" && !ctx.requestContext?.requestSecret) {
+      return {
+        title: `${method.providerName} API Key 登录`,
+        text: "当前渠道没有独立的秘密输入能力。请使用可信 CLI，且不要在普通消息中发送 API Key。",
       };
     }
     const formatEvent = (event: import("@earendil-works/pi-ai").AuthEvent): string => {
@@ -733,12 +739,41 @@ export class CommandService {
       if (event.type === "info") return [event.message, ...(event.links ?? []).map((link) => `${link.label ?? "链接"}：${link.url}`)].join("\n");
       return event.message;
     };
-    const loggedIn = await ctx.chat.loginOAuth(ctx.user.userId, oauth.providerId, async (event) => {
-      await ctx.requestContext?.onProgress?.({
-        text: formatEvent(event),
-        status: { state: "processing", label: "等待认证" },
+    const prompt = async (request: import("@earendil-works/pi-ai").AuthPrompt): Promise<string> => {
+      if (request.type === "select" && request.options.length === 1) return request.options[0]!.id;
+      if (request.type === "secret") {
+        if (!ctx.requestContext?.requestSecret) {
+          throw new Error("当前渠道没有独立的秘密输入能力；请使用可信 CLI。");
+        }
+        return ctx.requestContext.requestSecret({
+          purpose: method.type === "api_key" ? "api_key" : "auth_secret",
+          providerId: method.providerId,
+          title: `${method.providerName} ${method.type === "api_key" ? "API Key" : "认证信息"}`,
+          message: request.message,
+          placeholder: request.placeholder,
+          maxLength: 1000,
+          timeoutMs: 10 * 60 * 1000,
+        });
+      }
+      throw new Error(
+        request.type === "select"
+          ? "该登录流程需要多项选择，当前渠道尚未接通此安全交互。"
+          : "该登录流程需要额外文本或手动授权码，当前渠道尚未接通此安全交互。",
+      );
+    };
+    let loggedIn;
+    try {
+      loggedIn = await ctx.chat.login(ctx.user.userId, method.providerId, method.type, prompt, async (event) => {
+        await ctx.requestContext?.onProgress?.({
+          text: formatEvent(event),
+          status: { state: "processing", label: "等待认证" },
+        });
       });
-    });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      if (/取消|超时|独立的秘密输入|多项选择|额外文本|手动授权码/.test(message)) throw error;
+      throw new Error("认证配置失败，请检查输入是否有效后重试。");
+    }
     return {
       title: "登录成功",
       text: `已通过 pi 登录 ${loggedIn.providerName}。可使用 /model 选择模型。`,

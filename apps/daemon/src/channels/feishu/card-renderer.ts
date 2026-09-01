@@ -1,4 +1,4 @@
-import type { OutgoingMessage } from "@di/core";
+import type { OutgoingMessage, SecretInputRequest } from "@di/core";
 
 const MAX_MARKDOWN_CHARS = 28_000;
 
@@ -148,6 +148,66 @@ export function buildFeishuCard(message: OutgoingMessage, elapsedMs?: number): o
       padding: "12px 12px 12px 12px",
       vertical_spacing: "8px",
       elements,
+    },
+  };
+}
+
+/** 私聊秘密输入卡片；初始卡片不包含秘密，提交值只存在于飞书 form_value 回调。 */
+export function buildSecretInputCard(request: SecretInputRequest): object {
+  return {
+    schema: "2.0",
+    config: {
+      update_multi: false,
+      width_mode: "default",
+      summary: { content: "安全认证输入" },
+    },
+    body: {
+      direction: "vertical",
+      padding: "12px 12px 12px 12px",
+      vertical_spacing: "8px",
+      elements: [
+        {
+          tag: "markdown",
+          content: `**${escapeInline(request.title)}**\n\n${escapeInline(request.message)}\n\n> 输入内容仅用于本次认证，不会进入聊天消息或 Agent 上下文。`,
+          text_size: "normal",
+        },
+        {
+          tag: "form",
+          name: "di_secret_form",
+          direction: "vertical",
+          vertical_spacing: "8px",
+          elements: [
+            {
+              tag: "input",
+              name: "secret",
+              input_type: "password",
+              required: true,
+              width: "fill",
+              max_length: Math.min(Math.max(request.maxLength ?? 1000, 1), 1000),
+              placeholder: {
+                tag: "plain_text",
+                content: (request.placeholder || "请输入认证信息").slice(0, 100),
+              },
+            },
+            {
+              tag: "button",
+              name: "di_secret_submit",
+              text: { tag: "plain_text", content: "保存并登录" },
+              type: "primary_filled",
+              width: "fill",
+              form_action_type: "submit",
+            },
+          ],
+        },
+        {
+          tag: "button",
+          element_id: "di_secret_cancel",
+          text: { tag: "plain_text", content: "取消" },
+          type: "default",
+          width: "fill",
+          behaviors: [{ type: "callback", value: { action: "auth.secret.cancel" } }],
+        },
+      ],
     },
   };
 }

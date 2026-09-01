@@ -820,26 +820,22 @@ export class ChatService {
     });
   }
 
-  /** 直接复用 pi ModelRuntime.login()；聊天渠道绝不接受 secret/text/manual_code 输入。 */
-  async loginOAuth(
+  /** 直接复用 pi ModelRuntime.login()；所有 prompt 都必须经请求级安全控制面处理。 */
+  async login(
     userId: string,
     providerId: string,
+    type: "api_key" | "oauth",
+    prompt: (request: AuthPrompt) => Promise<string>,
     notify: (event: AuthEvent) => Promise<void>,
   ): Promise<LoginMethodInfo> {
     return this.enqueueForUser(userId, async () => {
       await this.userSpace.ensureHome(userId);
       const runtime = await this.configService.createModelRuntime(userId);
       const provider = runtime.getProvider(providerId);
-      if (!provider?.auth.oauth) throw new Error(`供应商 ${providerId} 不支持 OAuth 登录。`);
-      const prompt = async (request: AuthPrompt): Promise<string> => {
-        if (request.type === "select" && request.options.length === 1) return request.options[0].id;
-        throw new Error(
-          request.type === "secret"
-            ? "该登录流程需要秘密输入，普通聊天不会接收此内容；请使用安全登录页面或可信 CLI。"
-            : "该 OAuth 流程需要额外输入，当前聊天渠道尚不能安全完成；请使用可信 CLI。",
-        );
-      };
-      await runtime.login(providerId, "oauth", {
+      if (!provider) throw new Error(`供应商不存在：${providerId}`);
+      const supported = type === "oauth" ? provider.auth.oauth : provider.auth.apiKey?.login;
+      if (!supported) throw new Error(`供应商 ${providerId} 不支持可交互的 ${type === "oauth" ? "OAuth" : "API Key"} 登录。`);
+      await runtime.login(providerId, type, {
         signal: AbortSignal.timeout(10 * 60 * 1000),
         prompt,
         notify: (event) => {
@@ -857,7 +853,7 @@ export class ChatService {
       return {
         providerId,
         providerName: provider.name,
-        type: "oauth",
+        type,
         configured: true,
         interactive: true,
       };

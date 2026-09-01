@@ -118,6 +118,8 @@ export interface OutgoingMessage {
 
 /** 渠道能力声明，供 daemon、诊断和未来动态降级使用 */
 export interface PlatformCapabilities {
+  /** 能否通过独立控制面安全收集秘密输入；秘密不得进入 IncomingMessage */
+  secretInput: boolean;
   /** 能否关联回复原消息 */
   reply: boolean;
   /** 能否原地更新已发送消息 */
@@ -140,10 +142,28 @@ export interface OutgoingProgress {
   status?: MessageStatus;
 }
 
+export interface SecretInputRequest {
+  /** 用于卡片标题和审计的非敏感用途标识 */
+  purpose: "api_key" | "auth_secret";
+  /** 非敏感供应商标识 */
+  providerId: string;
+  title: string;
+  message: string;
+  placeholder?: string;
+  /** 渠道必须在本地限制输入长度；当前飞书 Card 2.0 上限为 1000 */
+  maxLength?: number;
+  timeoutMs?: number;
+}
+
 /** 单次渠道请求的临时控制面，不属于可持久化的入站消息数据 */
 export interface PlatformRequestContext {
   /** 渠道支持更新时提供；核心可忽略其失败并继续生成最终结果 */
   onProgress?: (progress: OutgoingProgress) => Promise<void>;
+  /**
+   * 独立秘密输入通道。返回值只能直接交给认证实现，不得写入命令字符串、
+   * IncomingMessage、Agent prompt、session、普通日志或持久化队列。
+   */
+  requestSecret?: (request: SecretInputRequest) => Promise<string>;
 }
 
 export type PlatformMessageHandler = (

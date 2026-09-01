@@ -108,7 +108,7 @@ createAgentSessionRuntime()
 | `device_code` | 显示 user code 和 verification URI |
 | `info` | 显示非敏感说明和链接 |
 | `progress` | 请求级进度卡片 |
-| `secret` prompt | 普通聊天拒绝；转安全页面或可信 CLI |
+| `secret` prompt | 通过 `PlatformRequestContext.requestSecret()`；飞书单聊使用 Card 2.0 password form |
 | `manual_code` / text prompt | 当前聊天拒绝，除非后续有专门安全交互 |
 
 ### 3.5 设置
@@ -171,7 +171,7 @@ pi 0.84.4 内部存在 `getUsageCostBreakdown()`、`computeCacheWaste()`，但�
 | `/tree` | 已接通 | tree + navigate + branch summary |
 | `/export` / `/import` | 已接通 | pi 原生格式，Core 限制 workspace |
 | `/reload` | 已接通 | session reload |
-| `/login` / `/logout` | 已接通/部分 | OAuth/device 可完成；API Key 安全页面待实现 |
+| `/login` / `/logout` | 已接通/部分 | OAuth/device 和飞书单聊 API Key 可完成；多选/manual code 待实现 |
 | `/settings` | 安全白名单 | 只开放当前服务真实消费的公开 setter |
 | `/hotkeys`、`/quit`、`/copy`、`/trust` | 不迁移 | TUI/终端专属或无安全渠道等价能力 |
 

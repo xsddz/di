@@ -15,6 +15,7 @@ Feishu / Slack / API  ── PlatformAdapter ──> Service/Commands ── Age
 |------|------|------|----------|
 | [渠道适配协议](./channel-adapter.md) | 外部渠道 ↔ Core | v1，已实现 | `packages/core/src/adapter/types.ts` |
 | [交互协议](./interaction.md) | 渠道控件 → Core action | v1，已实现 | `PiService.handleInteraction()` 与 `OutgoingMessage.interaction` |
+| [Secret Input 协议](./secret-input.md) | Core 认证 prompt ↔ 渠道临时控制面 | v1，飞书已实现 | `PlatformRequestContext.requestSecret()` |
 | [Agent Backend 协议](./agent-backend.md) | Core ↔ Agent 引擎 | 草案；现有 pi 封装尚在提取 | 当前行为分散于 `ChatService`、`ConfigService` |
 
 当前 pi 映射、耦合点和升级评估见 [pi 集成映射](../integrations/pi.md)。

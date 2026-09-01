@@ -3,6 +3,7 @@ export type {
   PlatformCapabilities,
   PlatformMessageHandler,
   PlatformRequestContext,
+  SecretInputRequest,
   OutgoingProgress,
   OutgoingAttachment,
   IncomingMessage,
