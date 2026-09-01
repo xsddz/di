@@ -860,7 +860,7 @@ export class ChatService {
     });
   }
 
-  /** 列出 pi /login 保存的凭据；环境变量和 models.json 内配置不会出现在这里。 */
+  /** 列出 pi login 保存的用户凭据；环境变量和 models.json 内配置不会出现在这里。 */
   async listStoredCredentials(userId: string): Promise<StoredCredentialInfo[]> {
     return this.enqueueForUser(userId, async () => {
       await this.userSpace.ensureHome(userId);
@@ -881,7 +881,7 @@ export class ChatService {
       const runtime = await this.configService.createModelRuntime(userId);
       const credentials = await runtime.listCredentials({ signal: AbortSignal.timeout(15_000) });
       const credential = credentials.find((item) => item.providerId === providerId);
-      if (!credential) throw new Error(`没有由 /login 保存的供应商凭据：${providerId}`);
+      if (!credential) throw new Error(`没有已保存的供应商用户凭据：${providerId}`);
       const result: StoredCredentialInfo = {
         providerId,
         providerName: runtime.getProvider(providerId)?.name ?? providerId,

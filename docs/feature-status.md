@@ -152,13 +152,13 @@
 | `/reload` | ✅ | 重载当前用户的扩展、技能、提示模板、主题和上下文文件 | 使用占位卡片后展示结果 |
 | `/help` | ✅ | 显示全部已支持命令 | 一次性完整列表，无二阶段交互 |
 | `/abort` | ✅ | 中止当前生成并取消尚未开始的等待请求 | 直接回复中止结果；可打断正在更新的占位卡片 |
-| `/login [provider]` | 🟡 | 调用 pi `ModelRuntime.login()`；OAuth/device flow 可执行，飞书单聊可通过密码表单提交 API Key；多选和 manual code 尚未接通 | 供应商选择器；认证 URL、设备码、进度和 Secret Input 使用请求级控制面 |
-| `/logout [provider]` | ✅ | 调用 pi `ModelRuntime.logout()` 删除 `/login` 保存的用户凭据；不影响全局凭据、环境变量或 models.json | 供应商选择器 + 明确确认 |
 | `/settings` | ✅ | 使用 pi setter 管理自动压缩、自动重试、禁止图片输入和 `/skill:name` 开关；仅暴露当前服务真实消费的安全白名单 | 设置选择器，上报 `settings.toggle` |
 | `/scoped-models` | ✅ | 当前 runtime 立即更新 `setScopedModels()`；显式保存写入 pi `enabledModels`，恢复全部时删除该字段 | 分页模型选择器，上报 `models.scope.toggle` |
-| `/provider` | ✅ | 查看用户自定义供应商及认证状态 | 直接展示列表 |
-| `/provider add/edit ...` | ✅ | 自定义兼容端点填写名称、Base URL 和可选模型 ID；底层协议自动识别，无法判断时再选择；发现失败回退到用户输入 | 协议选择上报 `provider.protocol`；保存上报 `provider.save` / `provider.cancel` |
-| `/provider remove <id>` | ✅ | 显式 `--confirm` 后删除用户配置 | 不提供易误触的直接删除按钮 |
+| `/provider` | ✅ | 统一查看 pi 内置/注册供应商、用户配置和认证状态 | 直接展示列表 |
+| `/provider auth <provider>` | 🟡 | 调用 pi `ModelRuntime.login()`；OAuth/device 和飞书单聊 API Key 可执行，多选/manual code 尚未接通 | 供应商选择器、认证进度和 Secret Input |
+| `/provider logout <provider>` | ✅ | 调用 pi `ModelRuntime.logout()` 删除用户凭据，不影响全局凭据、环境变量或 models.json | 供应商选择器 + 明确确认 |
+| `/provider add/edit ...` | ✅ | 新增兼容供应商；也可为 pi 内置供应商设置用户级 Base URL 覆盖并保留内置模型目录 | 协议选择；保存后在支持渠道继续认证 |
+| `/provider remove <id>` | ✅ | 显式 `--confirm` 后删除用户 models.json 中的配置/覆盖 | 不提供易误触的直接删除按钮 |
 | Prompt Template `/name` | ✅ | 未与 DI 内置命令冲突时交给 pi `prompt(..., expandPromptTemplates)` 展开 | `/help` 动态列出当前用户资源 |
 | `/skill:name` | ✅ | 仅在 pi `enableSkillCommands=true` 时路由，由 pi 读取并展开 Skill | `/help` 动态列出当前用户资源 |
 | Extension slash command | ✅ | 使用 pi `invocationName` 和 ExtensionRunner 分发；本地命令无新 assistant 时不伪造模型回复 | `/help` 动态列出当前用户资源 |

@@ -60,7 +60,7 @@
 
 | 类别 | 处理原则 | 示例 |
 |------|----------|------|
-| pi 已有且适用于聊天/API | 调用 pi `AgentSession`、`AgentSessionRuntime`、`ModelRuntime`、`SettingsManager` 等公共 API；保持默认值、持久化、作用域、认证和 session 行为一致 | `/model`、`/thinking`、`/tree`、`/login`、`/logout`、`/settings` |
+| pi 已有且适用于聊天/API | 调用 pi `AgentSession`、`AgentSessionRuntime`、`ModelRuntime`、`SettingsManager` 等公共 API；保持默认值、持久化、作用域、认证和 session 行为一致 | `/model`、`/thinking`、`/tree`、`/provider auth/logout`、`/settings` |
 | pi 已有但属于终端/TUI | 不为了命令齐全而模拟；仅在渠道存在安全、真实的等价体验时接入，并明确渠道差异 | `/hotkeys`、`/quit`、`/copy`、`/trust`、`!command` |
 | pi 没有的服务能力 | 由 DI 提供，但继续使用 pi 的配置、凭据和会话格式，不建立平行体系 | `/provider`、`/admin`、远程 `/abort` |
 
@@ -155,7 +155,7 @@ identities:  platform（如 'feishu'）· platform_user_id（open_id）· user_i
 
 | 类别 | 命令 | 说明 |
 |------|------|------|
-| 直接迁移 | `/model` `/thinking` `/compact` `/new` `/resume` `/name` `/fork` `/clone` `/session` `/export` `/import` `/login` `/logout` `/reload` | SDK 有对应 API |
+| 直接迁移 | `/model` `/thinking` `/compact` `/new` `/resume` `/name` `/fork` `/clone` `/session` `/export` `/import` `/reload` | SDK 有对应 API；pi login/logout 由统一 `/provider` 入口编排 |
 | 交互自定义 | `/model` `/thinking` `/resume` `/tree` 的选择器 | 核心返回 picker，渠道自定呈现 |
 | 不迁移 | `/hotkeys` `/quit` `/copy` `/settings`(主题) `/llama` `/trust` `!command` | TUI 专属或服务端禁用 |
 | 天然继承 | Prompt templates（`/模板名`）、Skills、Extension 命令 | 核心层行为，渠道无感知 |

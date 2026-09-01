@@ -271,7 +271,7 @@ interface AuthenticationPort {
 
 - secret、API Key、manual code 不得进入普通聊天、Agent prompt、session 或普通日志；
 - OAuth URL、device code 和非敏感进度可以通过临时请求上下文展示；
-- `/logout` 只删除当前用户存储凭据，不得删除全局共享或环境认证；
+- 用户层 `/provider logout` 只删除当前用户存储凭据，不得删除全局共享或环境认证；
 - credential、provider definition、当前模型选择是三个独立概念；
 - backend 的凭据操作必须串行化并保持原子写入语义。
 

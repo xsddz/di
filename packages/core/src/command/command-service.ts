@@ -6,7 +6,7 @@
 import type { OutgoingMessage, PlatformRequestContext } from "../adapter/types.js";
 import type { ChatService, ModelInfo } from "../chat/chat-service.js";
 import type { UserRecord } from "../identity/identity-service.js";
-import type { ProviderDraft, ProviderProtocolChoice, ProviderService } from "../provider/provider-service.js";
+import type { ProviderDraft, ProviderInfo, ProviderProtocolChoice, ProviderService } from "../provider/provider-service.js";
 import type { UserSpace } from "../userspace/user-space.js";
 
 export interface CommandContext {
@@ -365,21 +365,9 @@ export class CommandService {
       run: async (ctx) => this.handleScopedModelsCommand(ctx),
     });
     this.register({
-      name: "login",
-      description: "使用 pi 配置供应商认证",
-      usage: "/login [provider]",
-      run: async (ctx) => this.handleLoginCommand(ctx),
-    });
-    this.register({
-      name: "logout",
-      description: "删除 pi /login 保存的供应商凭据",
-      usage: "/logout [provider]",
-      run: async (ctx) => this.handleLogoutCommand(ctx),
-    });
-    this.register({
       name: "provider",
-      description: "管理用户自定义模型供应商",
-      usage: "/provider [add|edit|remove]",
+      description: "管理供应商、对应模型和认证",
+      usage: "/provider [add|edit|remove|auth|logout]",
       run: async (ctx) => this.handleProviderCommand(ctx),
     });
 
@@ -438,11 +426,13 @@ export class CommandService {
   }
 
   private providerDraftResult(draft: ProviderDraft): CommandResult {
-    const discovery = draft.discovery === "success"
-      ? `成功，发现 ${draft.models.length} 个模型`
-      : draft.discovery === "unsupported"
-        ? "当前 API 类型不支持自动发现"
-        : `失败${draft.discoveryError ? `（${draft.discoveryError}）` : ""}`;
+    const discovery = draft.preserveBuiltInModels
+      ? "保留 pi 内置模型目录，不执行发现"
+      : draft.discovery === "success"
+        ? `成功，发现 ${draft.models.length} 个模型`
+        : draft.discovery === "unsupported"
+          ? "当前 API 类型不支持自动发现"
+          : `失败${draft.discoveryError ? `（${draft.discoveryError}）` : ""}`;
     const warnings = draft.missingRequestedModels.length > 0
       ? [`未在发现结果中找到：${draft.missingRequestedModels.join("、")}（仍会按用户输入保存）`]
       : [];
@@ -453,16 +443,18 @@ export class CommandService {
         `接口：${providerApiLabel(draft.api)}`,
         `Base URL：${draft.baseUrl}`,
         `模型发现：${discovery}`,
-        `将保存模型：${draft.models.length > 0 ? draft.models.map((item) => item.id).join("、") : "空列表"}`,
+        draft.preserveBuiltInModels
+          ? "模型：保留 pi 内置目录"
+          : `将保存模型：${draft.models.length > 0 ? draft.models.map((item) => item.id).join("、") : "空列表"}`,
         ...warnings,
-        draft.authConfigured ? "认证：已配置" : "认证：尚未配置；保存后请使用安全认证流程，勿在聊天中发送 API Key。",
+        draft.authConfigured ? "认证：已配置" : "认证：尚未配置；确认保存后将继续安全认证。",
       ].join("\n"),
       fallbackText: [
         `供应商配置待确认：${draft.providerId}`,
         `接口：${providerApiLabel(draft.api)}`,
         `Base URL：${draft.baseUrl}`,
         `模型发现：${discovery}`,
-        `模型：${draft.models.map((item) => item.id).join(", ") || "（空）"}`,
+        `模型：${draft.preserveBuiltInModels ? "保留 pi 内置目录" : draft.models.map((item) => item.id).join(", ") || "（空）"}`,
         `确认：/provider save ${draft.token}`,
         `取消：/provider cancel ${draft.token}`,
       ].join("\n"),
@@ -481,15 +473,43 @@ export class CommandService {
     const [subcommandRaw = "list", ...rest] = ctx.args.trim().split(/\s+/).filter(Boolean);
     const subcommand = subcommandRaw.toLowerCase();
     if (subcommand === "list") {
-      const providers = await this.provider.list(ctx.user.userId);
+      const [configured, methods, credentials] = await Promise.all([
+        this.provider.list(ctx.user.userId),
+        ctx.chat.listLoginMethods(ctx.user.userId),
+        ctx.chat.listStoredCredentials(ctx.user.userId),
+      ]);
+      const entries = new Map<string, { name: string; methods: string[]; configured?: ProviderInfo; stored: boolean }>();
+      for (const method of methods) {
+        const entry = entries.get(method.providerId) ?? { name: method.providerName, methods: [], stored: false };
+        entry.methods.push(method.type === "oauth" ? "OAuth" : "API Key");
+        entries.set(method.providerId, entry);
+      }
+      for (const item of configured) {
+        const entry = entries.get(item.id) ?? { name: item.name ?? item.id, methods: [], stored: false };
+        entry.configured = item;
+        entries.set(item.id, entry);
+      }
+      for (const credential of credentials) {
+        const entry = entries.get(credential.providerId) ?? { name: credential.providerName, methods: [], stored: false };
+        entry.stored = true;
+        entries.set(credential.providerId, entry);
+      }
+      const lines = [...entries.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([id, entry]) => {
+        const config = entry.configured ? `用户配置 · ${entry.configured.models.length} 个模型` : "pi 内置/注册";
+        const auth = entry.stored || entry.configured?.authConfigured ? "已认证" : entry.methods.length > 0 ? `可认证：${[...new Set(entry.methods)].join("/")}` : "外部认证";
+        return `${id} · ${entry.name} · ${config} · ${auth}`;
+      });
       return {
-        title: "自定义供应商",
-        text: providers.length > 0
-          ? providers.map((item) => `${item.id} · ${providerApiLabel(item.api)} · ${item.models.length} 个模型 · ${item.authConfigured ? "已认证" : "未认证"}`).join("\n")
-          : "当前没有用户自定义供应商。",
-        fallbackText: providers.length > 0
-          ? ["用户自定义供应商：", ...providers.map((item) => `- ${item.id}: ${providerApiLabel(item.api)}, ${item.baseUrl}, ${item.models.length} 个模型, ${item.authConfigured ? "已认证" : "未认证"}`)].join("\n")
-          : "当前没有用户自定义供应商。\n添加：/provider add <名称> <Base URL> [模型ID,模型ID]",
+        title: "供应商管理",
+        text: lines.length > 0 ? lines.join("\n") : "当前没有可用供应商。",
+        fallbackText: [
+          "供应商：",
+          ...lines.map((line) => `- ${line}`),
+          "",
+          "认证：/provider auth <provider>",
+          "退出：/provider logout <provider>",
+          "添加：/provider add <名称> <Base URL> [模型ID,模型ID]",
+        ].join("\n"),
       };
     }
     if (subcommand === "protocol") {
@@ -502,14 +522,20 @@ export class CommandService {
       if (!token) throw new Error("缺少供应商配置确认 token。");
       const saved = await this.provider.commit(ctx.user.userId, token);
       await ctx.chat.invalidate(ctx.user.userId);
+      if (!saved.authConfigured && (ctx.requestContext?.requestSecret || ctx.requestContext?.onProgress)) {
+        return this.handleProviderAuth(ctx, saved.id, {
+          title: "供应商已保存，继续认证",
+          prefix: [`${saved.id} · ${saved.api ? providerApiLabel(saved.api) : "pi 内置协议"}`, `模型：${saved.builtInOverride ? "保留 pi 内置目录" : saved.models.map((item) => item.id).join("、") || "空列表"}`],
+        });
+      }
       return {
         title: "供应商已保存",
         text: [
-          `${saved.id} · ${providerApiLabel(saved.api)}`,
-          `模型：${saved.models.map((item) => item.id).join("、") || "空列表"}`,
+          `${saved.id} · ${saved.api ? providerApiLabel(saved.api) : "pi 内置协议"}`,
+          `模型：${saved.builtInOverride ? "保留 pi 内置目录" : saved.models.map((item) => item.id).join("、") || "空列表"}`,
           saved.authConfigured
             ? "认证已配置。可使用 /model 选择模型。"
-            : "尚未认证。若该供应商提供 pi 可交互登录，请使用 /login；否则使用可信 CLI 或配置文件，勿在普通消息中发送密钥。",
+            : `当前渠道未继续安全认证；使用 /provider auth ${saved.id} 完成认证。`,
         ].join("\n"),
       };
     }
@@ -517,6 +543,8 @@ export class CommandService {
       const token = rest[0];
       return { title: "供应商配置", text: token && this.provider.cancel(ctx.user.userId, token) ? "已取消。" : "请求不存在或已过期。" };
     }
+    if (subcommand === "auth") return this.handleProviderAuth(ctx, rest.join(" "));
+    if (subcommand === "logout") return this.handleProviderLogout(ctx, rest.join(" "));
     if (subcommand === "remove") {
       const providerId = rest[0];
       const confirmed = rest[1] === "--confirm";
@@ -549,7 +577,7 @@ export class CommandService {
         ? this.providerProtocolResult(result)
         : this.providerDraftResult(result);
     }
-    throw new Error("用法：/provider [add|edit|remove]；发送 /provider 查看列表。");
+    throw new Error("用法：/provider [add|edit|remove|auth|logout]；发送 /provider 查看列表。");
   }
 
   private settingsResult(settings: Awaited<ReturnType<ChatService["getSafeSettings"]>>): CommandResult {
@@ -680,8 +708,12 @@ export class CommandService {
     throw new Error("用法：/scoped-models [toggle <模型>|save|reset [--save]]");
   }
 
-  private async handleLoginCommand(ctx: CommandContext): Promise<CommandResult> {
-    const providerRef = ctx.args.trim().toLowerCase();
+  private async handleProviderAuth(
+    ctx: CommandContext,
+    providerValue: string,
+    resultOptions?: { title: string; prefix: string[] },
+  ): Promise<CommandResult> {
+    const providerRef = providerValue.trim().toLowerCase();
     const methods = await ctx.chat.listLoginMethods(ctx.user.userId);
     if (!providerRef) {
       const providers = new Map<string, typeof methods>();
@@ -689,17 +721,17 @@ export class CommandService {
         providers.set(method.providerId, [...(providers.get(method.providerId) ?? []), method]);
       }
       return {
-        title: "供应商登录",
-        text: "请选择供应商。OAuth 可直接继续；API Key 不通过普通聊天收集。",
+        title: "供应商认证",
+        text: "请选择要认证的供应商。OAuth 可直接继续；API Key 不通过普通聊天收集。",
         fallbackText: [
-          "可配置认证的供应商（发送 /login <provider>）：",
+          "可配置认证的供应商（发送 /provider auth <provider>）：",
           ...[...providers.entries()].map(([id, items]) =>
             `- ${id} — ${items[0]?.providerName ?? id} — ${items.map((item) => item.type === "oauth" ? "OAuth" : "API Key").join("/")}`,
           ),
         ].join("\n"),
         interaction: {
           type: "picker",
-          action: "auth.login.select",
+          action: "provider.auth.select",
           placeholder: "选择供应商",
           options: [...providers.entries()].map(([id, items]) => ({
             label: `${items[0]?.providerName ?? id} · ${items.map((item) => item.type === "oauth" ? "OAuth" : "API Key").join("/")}`,
@@ -724,7 +756,7 @@ export class CommandService {
     if (method.type === "oauth" && !ctx.requestContext?.onProgress) {
       return {
         title: `${method.providerName} OAuth 登录`,
-        text: "当前渠道不能安全展示认证进度，请使用可信 CLI 完成 pi /login。",
+        text: "当前渠道不能安全展示认证进度，请使用可信 CLI 完成供应商认证。",
       };
     }
     if (method.type === "api_key" && !ctx.requestContext?.requestSecret) {
@@ -775,33 +807,33 @@ export class CommandService {
       throw new Error("认证配置失败，请检查输入是否有效后重试。");
     }
     return {
-      title: "登录成功",
-      text: `已通过 pi 登录 ${loggedIn.providerName}。可使用 /model 选择模型。`,
+      title: resultOptions?.title ?? "供应商认证成功",
+      text: [...(resultOptions?.prefix ?? []), `已通过 pi 认证 ${loggedIn.providerName}。可使用 /model 选择模型。`].join("\n"),
     };
   }
 
-  private async handleLogoutCommand(ctx: CommandContext): Promise<CommandResult> {
-    const args = ctx.args.trim().split(/\s+/).filter(Boolean);
+  private async handleProviderLogout(ctx: CommandContext, providerValue: string): Promise<CommandResult> {
+    const args = providerValue.trim().split(/\s+/).filter(Boolean);
     const confirmed = args.at(-1) === "--confirm";
     const providerId = confirmed ? args[0] : args[0];
     const credentials = await ctx.chat.listStoredCredentials(ctx.user.userId);
     if (credentials.length === 0) {
       return {
         title: "退出登录",
-        text: "没有由 /login 保存的凭据。环境变量和 models.json 中的认证配置不会被 /logout 删除。",
+        text: "没有由供应商认证流程保存的用户凭据。环境变量和 models.json 中的认证配置不会被删除。",
       };
     }
     if (!providerId) {
       return {
         title: "选择要退出的供应商",
-        text: "请选择由 /login 保存过凭据的供应商。",
+        text: "请选择已保存用户凭据的供应商。",
         fallbackText: [
-          "已保存凭据（发送 /logout <provider> 后确认）：",
+          "已保存凭据（发送 /provider logout <provider> 后确认）：",
           ...credentials.map((item, index) => `${index + 1}. ${item.providerId} — ${item.providerName} — ${item.type === "oauth" ? "OAuth" : "API Key"}`),
         ].join("\n"),
         interaction: {
           type: "picker",
-          action: "auth.logout.select",
+          action: "provider.logout.select",
           placeholder: "选择供应商",
           options: credentials.map((item) => ({
             label: `${item.providerName} · ${item.type === "oauth" ? "OAuth" : "API Key"}`,
@@ -813,7 +845,7 @@ export class CommandService {
     const selected = credentials.find((item, index) =>
       item.providerId === providerId || (/^\d+$/.test(providerId) && index === Number(providerId) - 1),
     );
-    if (!selected) throw new Error(`没有由 /login 保存的供应商凭据：${providerId}`);
+    if (!selected) throw new Error(`没有已保存的供应商用户凭据：${providerId}`);
     if (!confirmed) {
       return {
         title: "确认退出登录",
@@ -824,13 +856,13 @@ export class CommandService {
         ].join("\n"),
         fallbackText: [
           `确认退出 ${selected.providerName}：`,
-          `发送 /logout ${selected.providerId} --confirm`,
+          `发送 /provider logout ${selected.providerId} --confirm`,
           "环境变量和 models.json 中的配置不会改变。",
         ].join("\n"),
         interaction: {
           type: "confirmation",
-          confirmAction: "auth.logout.confirm",
-          cancelAction: "auth.logout.cancel",
+          confirmAction: "provider.logout.confirm",
+          cancelAction: "provider.logout.cancel",
           token: selected.providerId,
           confirmLabel: "确认退出",
           cancelLabel: "取消",

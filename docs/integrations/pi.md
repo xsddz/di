@@ -171,7 +171,7 @@ pi 0.84.4 内部存在 `getUsageCostBreakdown()`、`computeCacheWaste()`，但�
 | `/tree` | 已接通 | tree + navigate + branch summary |
 | `/export` / `/import` | 已接通 | pi 原生格式，Core 限制 workspace |
 | `/reload` | 已接通 | session reload |
-| `/login` / `/logout` | 已接通/部分 | OAuth/device 和飞书单聊 API Key 可完成；多选/manual code 待实现 |
+| `/provider auth` / `/provider logout` | 已接通/部分 | 用户层统一入口，底层复用 pi login/logout；OAuth/device 和飞书单聊 API Key 可完成，多选/manual code 待实现 |
 | `/settings` | 安全白名单 | 只开放当前服务真实消费的公开 setter |
 | `/hotkeys`、`/quit`、`/copy`、`/trust` | 不迁移 | TUI/终端专属或无安全渠道等价能力 |
 

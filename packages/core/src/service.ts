@@ -255,21 +255,21 @@ export class PiService {
         if (value === "__save__") return this.command.execute(user, "/scoped-models save");
         if (value === "__reset_save__") return this.command.execute(user, "/scoped-models reset --save");
         return this.command.execute(user, `/scoped-models toggle ${value}`);
-      case "auth.login.select":
-        return this.command.execute(user, `/login ${value}`, context);
-      case "auth.logout.select":
-        return this.command.execute(user, `/logout ${value}`);
-      case "auth.logout.confirm":
-        return this.command.execute(user, `/logout ${value} --confirm`);
-      case "auth.logout.cancel":
-        return { title: "退出登录", text: "已取消。" };
+      case "provider.auth.select":
+        return this.command.execute(user, `/provider auth ${value}`, context);
+      case "provider.logout.select":
+        return this.command.execute(user, `/provider logout ${value}`);
+      case "provider.logout.confirm":
+        return this.command.execute(user, `/provider logout ${value} --confirm`);
+      case "provider.logout.cancel":
+        return { title: "供应商认证", text: "已取消。" };
       case "provider.protocol": {
         const separator = value.lastIndexOf("|");
         if (separator <= 0) return { title: "不支持的操作", text: "供应商协议选择参数无效。" };
         return this.command.execute(user, `/provider protocol ${value.slice(0, separator)} ${value.slice(separator + 1)}`);
       }
       case "provider.save":
-        return this.command.execute(user, `/provider save ${value}`);
+        return this.command.execute(user, `/provider save ${value}`, context);
       case "provider.cancel":
         return this.command.execute(user, `/provider cancel ${value}`);
       default:

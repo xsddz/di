@@ -168,7 +168,8 @@ export class FeishuAdapter implements PlatformAdapter {
       mediaResources.length > 0 ||
       !text.startsWith("/") ||
       /^\/(?:compact|export|import|reload|skill:)(?:\s|$)/i.test(text) ||
-      (!/^\/(?:help|new|session|abort|compact|resume|thinking|model|settings|scoped-models|login|logout|provider|name|fork|clone|tree|export|import|reload|admin)(?:\s|$)/i.test(text));
+      /^\/provider\s+(?:add|edit|save|auth)(?:\s|$)/i.test(text) ||
+      (!/^\/(?:help|new|session|abort|compact|resume|thinking|model|settings|scoped-models|provider|name|fork|clone|tree|export|import|reload|admin)(?:\s|$)/i.test(text));
     if (needsPending) {
       try {
         const sent = await this.channel.send(
@@ -262,10 +263,10 @@ export class FeishuAdapter implements PlatformAdapter {
       action !== "thinking.select.default" &&
       action !== "settings.toggle" &&
       action !== "models.scope.toggle" &&
-      action !== "auth.login.select" &&
-      action !== "auth.logout.select" &&
-      action !== "auth.logout.confirm" &&
-      action !== "auth.logout.cancel" &&
+      action !== "provider.auth.select" &&
+      action !== "provider.logout.select" &&
+      action !== "provider.logout.confirm" &&
+      action !== "provider.logout.cancel" &&
       action !== "provider.protocol" &&
       action !== "provider.save" &&
       action !== "provider.cancel"
@@ -286,7 +287,7 @@ export class FeishuAdapter implements PlatformAdapter {
       }
     }
 
-    const progressUpdater = action === "auth.login.select"
+    const progressUpdater = action === "provider.auth.select" || action === "provider.save"
       ? this.createProgressUpdater(event.messageId, startedAt)
       : undefined;
     let result: OutgoingMessage;
@@ -357,10 +358,10 @@ export class FeishuAdapter implements PlatformAdapter {
         const pending = this.pendingSecrets.get(operatorOpenId);
         if (!pending || pending.messageId !== sent.messageId) return;
         this.pendingSecrets.delete(operatorOpenId);
-        reject(new Error("秘密输入已超时，请重新执行 /login。"));
+        reject(new Error("秘密输入已超时，请重新执行 /provider auth。"));
         void this.channel.updateCard(sent.messageId, buildFeishuCard({
           title: "认证已超时",
-          text: "请重新执行 /login 发起认证。",
+          text: "请重新执行 /provider auth <provider> 发起认证。",
         })).catch(() => undefined);
       }, timeoutMs);
       this.pendingSecrets.set(operatorOpenId, {

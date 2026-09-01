@@ -34,10 +34,11 @@ export interface UserModelDefinition {
 
 export interface UserProviderConfig {
   name?: string;
-  baseUrl: string;
-  api: Api;
+  /** 内置供应商覆盖可以只设置 baseUrl，并保留 pi 原有目录和认证。 */
+  baseUrl?: string;
+  api?: Api;
   authHeader?: boolean;
-  models: UserModelDefinition[];
+  models?: UserModelDefinition[];
 }
 
 interface UserModelsConfig {
@@ -47,7 +48,10 @@ interface UserModelsConfig {
 
 export interface ProviderInfo extends UserProviderConfig {
   id: string;
+  models: UserModelDefinition[];
   authConfigured: boolean;
+  /** 仅覆盖 pi 已注册供应商，而不是定义新的供应商。 */
+  builtInOverride: boolean;
 }
 
 export interface ProviderProtocolChoice {
@@ -70,6 +74,8 @@ export interface ProviderDraft {
   discoveryError?: string;
   missingRequestedModels: string[];
   authConfigured: boolean;
+  /** 保存时只写 provider 覆盖，不复制或重定义 pi 内置模型目录。 */
+  preserveBuiltInModels: boolean;
   token: string;
   expiresAt: number;
 }
@@ -219,6 +225,7 @@ export class ProviderService {
       ...provider,
       models: provider.models ?? [],
       authConfigured: runtime.getProviderAuthStatus(id).configured,
+      builtInOverride: !provider.api && !provider.models,
     }));
   }
 
@@ -283,13 +290,16 @@ export class ProviderService {
     const baseUrl = normalizeBaseUrl(baseUrlValue);
     const current = await this.get(userId, id);
     if (operation === "add" && current) throw new Error(`供应商已存在: ${id}`);
-    if (operation === "edit" && !current) throw new Error(`供应商不存在: ${id}`);
     const runtime = await this.config.createModelRuntime(userId);
-    if (operation === "add" && runtime.getProvider(id)) {
-      throw new Error(`“${id}”是 pi 内置供应商，请使用 /login ${id} 配置认证，再使用 /model 选择模型。`);
+    const registered = runtime.getProvider(id);
+    if (operation === "add" && registered) {
+      throw new Error(`“${id}”是 pi 已注册供应商；使用 /provider edit ${id} <Base URL> 创建用户覆盖，或 /provider auth ${id} 配置认证。`);
     }
-    const api = operation === "edit" ? current?.api : this.inferApi(baseUrl);
-    if (api) return this.prepare(userId, operation, id, api, baseUrl, requestedModelIds);
+    if (operation === "edit" && !current && !registered) throw new Error(`供应商不存在: ${id}`);
+    const preserveBuiltInModels = operation === "edit" && Boolean(registered) && (!current || current.builtInOverride) && requestedModelIds.length === 0;
+    const registeredApi = registered?.getModels()[0]?.api;
+    const api = current?.api ?? registeredApi ?? this.inferApi(baseUrl);
+    if (api) return this.prepare(userId, operation, id, api, baseUrl, requestedModelIds, preserveBuiltInModels);
 
     const choice: PendingProtocolChoice = {
       kind: "protocol-choice",
@@ -322,6 +332,7 @@ export class ProviderService {
       api,
       choice.baseUrl,
       choice.requestedModels,
+      false,
     );
   }
 
@@ -332,6 +343,7 @@ export class ProviderService {
     apiValue: string,
     baseUrlValue: string,
     requestedModelIds: string[],
+    preserveBuiltInModels = false,
   ): Promise<ProviderDraft> {
     this.sweep();
     const id = providerId.trim().toLowerCase();
@@ -341,7 +353,7 @@ export class ProviderService {
     const baseUrl = normalizeBaseUrl(baseUrlValue);
     const current = await this.get(userId, id);
     if (operation === "add" && current) throw new Error(`供应商已存在: ${id}`);
-    if (operation === "edit" && !current) throw new Error(`供应商不存在: ${id}`);
+    const runtime = await this.config.createModelRuntime(userId);
 
     const requestedModels = normalizeModelIds(
       requestedModelIds.length > 0
@@ -350,13 +362,17 @@ export class ProviderService {
           ? (current?.models ?? []).map((model) => model.id)
           : [],
     );
-    const discovered = await this.discover(userId, id, api, baseUrl);
+    const discovered = preserveBuiltInModels
+      ? { models: [], status: "unsupported" as const }
+      : await this.discover(userId, id, api, baseUrl);
     const discoveredIds = new Set(discovered.models.map((model) => model.id));
-    const models = discovered.status === "success"
-      ? [...discovered.models, ...requestedModels
-          .filter((modelId) => !discoveredIds.has(modelId))
-          .map((modelId) => ({ id: modelId }))]
-      : requestedModels.map((modelId) => ({ id: modelId }));
+    const models = preserveBuiltInModels
+      ? []
+      : discovered.status === "success"
+        ? [...discovered.models, ...requestedModels
+            .filter((modelId) => !discoveredIds.has(modelId))
+            .map((modelId) => ({ id: modelId }))]
+        : requestedModels.map((modelId) => ({ id: modelId }));
     const draft: PendingDraft = {
       kind: "draft",
       userId,
@@ -371,7 +387,8 @@ export class ProviderService {
       missingRequestedModels: discovered.status === "success"
         ? requestedModels.filter((modelId) => !discoveredIds.has(modelId))
         : [],
-      authConfigured: current?.authConfigured ?? false,
+      authConfigured: current?.authConfigured ?? runtime.getProviderAuthStatus(id).configured,
+      preserveBuiltInModels,
       token: `pv_${randomUUID()}`,
       expiresAt: Date.now() + PENDING_TTL_MS,
     };
@@ -390,11 +407,13 @@ export class ProviderService {
     const path = this.userSpace.userModelsPath(userId);
     const original = await readModels(path);
     const providers = { ...(original.providers ?? {}) };
-    const providerConfig: UserProviderConfig = {
-      baseUrl: draft.baseUrl,
-      api: draft.api,
-      models: draft.models,
-    };
+    const providerConfig: UserProviderConfig = draft.preserveBuiltInModels
+      ? { baseUrl: draft.baseUrl }
+      : {
+          baseUrl: draft.baseUrl,
+          api: draft.api,
+          models: draft.models,
+        };
     providers[draft.providerId] = providerConfig;
     const config: UserModelsConfig = { ...original, providers };
     await writeModels(path, config);
@@ -411,7 +430,9 @@ export class ProviderService {
     return {
       id: draft.providerId,
       ...providerConfig,
+      models: providerConfig.models ?? [],
       authConfigured: runtime.getProviderAuthStatus(draft.providerId).configured,
+      builtInOverride: draft.preserveBuiltInModels,
     };
   }
 

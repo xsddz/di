@@ -84,14 +84,14 @@ interface ConfirmationInteraction {
 
 | action | value | 副作用 | 说明 |
 |--------|-------|--------|------|
-| `auth.login.select` | provider ID | 认证流程 | 选择 backend 注册的认证供应商 |
-| `auth.logout.select` | provider ID | 无，进入确认 | 选择当前用户已保存凭据 |
-| `auth.logout.confirm` | provider ID | 删除用户凭据 | 调用 backend logout |
-| `auth.logout.cancel` | provider ID | 无 | 取消退出登录 |
+| `provider.auth.select` | provider ID | 认证流程 | 统一供应商入口中选择要认证的供应商，调用 backend login |
+| `provider.logout.select` | provider ID | 无，进入确认 | 选择当前用户已保存凭据 |
+| `provider.logout.confirm` | provider ID | 删除用户凭据 | 调用 backend logout |
+| `provider.logout.cancel` | provider ID | 无 | 取消退出登录 |
 
 认证 action 不承载 API Key、secret 或 manual code。秘密输入通过独立的 [Secret Input 协议](./secret-input.md) 和请求级控制面完成。
 
-### 3.5 自定义供应商
+### 3.5 供应商与模型配置
 
 | action | value | 副作用 | 说明 |
 |--------|-------|--------|------|
@@ -135,7 +135,7 @@ Adapter 可以做事件去重，但 Core 仍是最终重放防线。
 
 ```text
 /model provider/model --default
-/logout provider --confirm
+/provider logout provider --confirm
 /provider save <token>
 ```
 

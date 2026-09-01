@@ -52,7 +52,7 @@ export class ChainedCredentialStore implements CredentialStore {
   }
 
   async list(_options?: AuthOperationOptions): Promise<readonly CredentialInfo[]> {
-    // /logout 只能管理该用户通过 /login 保存的凭据；全局共享凭据不是用户资产。
+    // /provider logout 只能管理该用户通过供应商认证保存的凭据；全局共享凭据不是用户资产。
     const user = await readAuthFile(this.userAuthPath);
     return Object.entries(user).map(([providerId, cred]) => ({
       providerId,

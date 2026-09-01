@@ -96,7 +96,7 @@ auth.secret.replaced
 auth.secret.cancelled
 auth.secret.timeout
 auth.secret.invalid
-auth.login.failed
+provider.auth.failed
 ```
 
 用户可见错误必须脱敏；日志只允许记录用户内部 ID、provider ID、错误分类和 request/trace ID。
