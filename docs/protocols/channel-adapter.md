@@ -1,6 +1,6 @@
 # 渠道适配协议（PlatformAdapter v1）
 
-本文档定义核心服务与飞书、Slack、Discord、桌面端等外部渠道之间的稳定边界。实现一个新渠道时，应以本文和 `packages/core/src/adapter/types.ts` 为准。
+本文档定义核心服务与飞书、Slack、Discord、桌面端等外部渠道之间的稳定边界。实现一个新渠道时，应以本文和 `packages/core/src/adapter/types.ts` 为准。具体 action、value schema、确认和重放规则见[结构化交互协议](./interaction.md)。
 
 ## 一、目标
 
@@ -126,39 +126,9 @@ interface IncomingInteraction {
 }
 ```
 
-当前稳定动作：
+action 目录、value schema、副作用、幂等、token 生命周期和文本降级统一定义在[结构化交互协议](./interaction.md)。
 
-| action | value | 说明 |
-|--------|-------|------|
-| `model.select` | `provider/modelId` | 切换用户当前模型 |
-| `model.select.default` | `provider/modelId` | 使用 pi 持久化语义切换并保存默认模型 |
-| `session.select` | 完整 session ID | 恢复当前用户的一条历史会话 |
-| `session.fork` | 当前会话中的用户消息 entry ID | 从该用户消息之前创建独立会话 |
-| `session.tree` | 当前会话树节点 entry ID | 选择准备切换到的树节点 |
-| `session.tree.confirm` | `<entryId>|no-summary` 或 `<entryId>|summarize` | 确认是否生成被放弃分支的摘要并执行切换 |
-| `file.delivery.confirm` | 一次性文件发送 token | 确认并消费文件发送提案 |
-| `file.delivery.cancel` | 一次性文件发送 token | 取消并失效文件发送提案 |
-| `thinking.select` | `off/minimal/low/medium/high/xhigh/max` 中当前模型支持的一项 | 切换当前会话思考等级 |
-| `thinking.select.default` | 当前模型支持的思考等级 | 使用 pi 持久化语义保存全局默认思考等级 |
-| `settings.toggle` | `<safe-setting>|on/off` | 调用 pi setter 修改聊天服务安全白名单设置 |
-| `models.scope.toggle` | `provider/modelId` 或 `__page__:*` / `__save__` / `__reset_save__` | 切换、翻页、保存或重置 pi enabledModels 作用域 |
-| `auth.login.select` | provider ID | 选择 pi 注册的认证供应商并继续安全登录流程 |
-| `auth.logout.select` | provider ID | 选择要删除已保存凭据的供应商 |
-| `auth.logout.confirm` | provider ID | 调用 pi logout 删除该用户存储凭据 |
-| `auth.logout.cancel` | provider ID | 取消退出登录 |
-| `provider.protocol` | `token|api` | 自定义端点无法自动判定时选择 pi 底层兼容协议 |
-| `provider.save` | 一次性供应商配置 token | 确认并写入当前用户 models.json |
-| `provider.cancel` | 一次性供应商配置 token | 取消并失效待保存配置 |
-
-**禁止做法**：渠道把交互拼成 `/model xxx` 文本回灌核心。渠道必须上报结构化 action，核心统一执行。
-
-新增动作流程：
-
-1. 在 core 定义动作名称和 value 语义；
-2. 在 `PiService.handleInteraction()` 实现业务；
-3. 各渠道按自身控件映射该动作；
-4. 文本渠道提供等价命令或编号降级；
-5. 更新本文动作表。
+**禁止做法**：渠道把交互拼成 slash-command 文本回灌核心。渠道必须上报结构化 action，由核心统一执行。
 
 ### 3.4 出站消息
 

@@ -274,5 +274,6 @@ pi-service/
 | 文档 | 内容 |
 |------|------|
 | [feature-status.md](./feature-status.md) | 功能能力矩阵：已支持、部分支持、待实现和开发优先级 |
-| [channel-adapter-protocol.md](./channel-adapter-protocol.md) | 渠道适配协议：自闭环边界、PlatformAdapter v1、能力声明和接入检查 |
+| [protocols/](./protocols/README.md) | 稳定协议索引：渠道适配、结构化交互和 Agent Backend |
+| [integrations/pi.md](./integrations/pi.md) | pi 0.84.4 能力映射、耦合点、升级矩阵和替换评估 |
 | [one-shot-mode.md](./one-shot-mode.md) | pi 一次性任务模式参考（`--no-session -p`） |

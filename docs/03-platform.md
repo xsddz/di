@@ -50,7 +50,7 @@ pi 的关键组件都是**实例级组件**，非全局单例：
 
 ## 二、通用平台适配器接口
 
-渠道接入遵循独立的 [PlatformAdapter v1 协议](./channel-adapter-protocol.md)，代码真源为 `packages/core/src/adapter/types.ts`。
+渠道接入遵循独立的 [PlatformAdapter v1 协议](./protocols/channel-adapter.md)，代码真源为 `packages/core/src/adapter/types.ts`。
 
 核心接口：
 
@@ -105,7 +105,7 @@ interface IncomingInteraction {
 }
 ```
 
-渠道负责平台原始事件、资源 key 下载和富交互；核心只接收标准化文本、base64 附件或结构化 action。完整职责边界、能力声明、降级策略与接入检查清单见[渠道适配协议](./channel-adapter-protocol.md)。
+渠道负责平台原始事件、资源 key 下载和富交互；核心只接收标准化文本、base64 附件或结构化 action。完整职责边界、能力声明、降级策略与接入检查清单见[渠道适配协议](./protocols/channel-adapter.md)。
 
 ---
 
@@ -383,7 +383,7 @@ async function createUserSession(userId: string, cwd: string) {
    adapter.initialize((message) => service.handleChannelMessage(message));
 
 3. 执行符合性检查
-   见 channel-adapter-protocol.md
+   见 protocols/channel-adapter.md
 ```
 
 ### 7.2 平台差异处理

@@ -1,6 +1,6 @@
 # 功能与能力矩阵
 
-本文档说明服务当前可以使用的功能、交互方式、限制和待实现能力。总体架构见[平台总览](./overview.md)，新渠道接入标准见[渠道适配协议](./channel-adapter-protocol.md)。
+本文档说明服务当前可以使用的功能、交互方式、限制和待实现能力。总体架构见[平台总览](./overview.md)，新渠道接入标准见[渠道适配协议](./protocols/channel-adapter.md)，底层 Agent 能力边界见[Agent Backend 协议](./protocols/agent-backend.md)。
 
 ## 状态说明
 
