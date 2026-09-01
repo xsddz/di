@@ -44,6 +44,7 @@ export {
   type StoredCredentialInfo,
   type LoginMethodInfo,
   type ModelScopeInfo,
+  type PiSlashCommandInfo,
   type SafeSettingKey,
   type SafeSettingsInfo,
   type SessionUsageBreakdownInfo,

@@ -104,15 +104,20 @@ export class CommandService {
       name: "help",
       description: "显示可用命令",
       usage: "/help",
-      run: () => {
+      run: async (ctx) => {
         const lines = [...this.commands.values()].map(
           (command) => `\`${command.usage}\` — ${command.description}`,
+        );
+        const dynamic = await ctx.chat.listPiSlashCommands(ctx.user.userId);
+        const dynamicLines = dynamic.map((command) =>
+          `\`/${command.name}\` — ${command.description || (command.kind === "skill" ? "pi Skill" : command.kind === "prompt" ? "pi Prompt Template" : "pi Extension command")}`,
         );
         const text = [
           ...lines,
           "`/admin ...` — 管理命令（仅管理员）",
+          ...(dynamicLines.length > 0 ? ["", "当前用户已加载的 pi 资源命令", ...dynamicLines] : []),
         ].join("\n");
-        return Promise.resolve({
+        return {
           title: "支持的命令",
           text,
           fallbackText: [
@@ -121,8 +126,11 @@ export class CommandService {
               (command) => `  ${command.usage.padEnd(30)} ${command.description}`,
             ),
             "  /admin ...                     管理命令（仅管理员）",
+            ...(dynamic.length > 0
+              ? ["", "当前用户已加载的 pi 资源命令：", ...dynamic.map((command) => `  /${command.name}  ${command.description ?? command.kind}`)]
+              : []),
           ].join("\n"),
-        });
+        };
       },
     });
 
@@ -390,6 +398,14 @@ export class CommandService {
     return text.startsWith("/");
   }
 
+  hasCommand(text: string): boolean {
+    if (!this.isCommand(text)) return false;
+    const body = text.trim().slice(1);
+    const spaceIdx = body.indexOf(" ");
+    const name = (spaceIdx === -1 ? body : body.slice(0, spaceIdx)).toLowerCase();
+    return this.commands.has(name);
+  }
+
   private providerProtocolResult(choice: ProviderProtocolChoice): CommandResult {
     return {
       title: "选择接口兼容类型",
@@ -541,6 +557,7 @@ export class CommandService {
       { key: "autoCompact", label: "自动压缩上下文", value: settings.autoCompact },
       { key: "autoRetry", label: "模型错误自动重试", value: settings.autoRetry },
       { key: "blockImages", label: "禁止向模型发送图片", value: settings.blockImages },
+      { key: "enableSkillCommands", label: "启用 /skill:name 命令", value: settings.enableSkillCommands },
     ];
     return {
       title: "用户设置",
@@ -574,6 +591,8 @@ export class CommandService {
       "auto-retry": "autoRetry",
       blockImages: "blockImages",
       "block-images": "blockImages",
+      enableSkillCommands: "enableSkillCommands",
+      "enable-skill-commands": "enableSkillCommands",
     };
     const key = aliases[args[0] ?? ""];
     if (!key) throw new Error("不支持的设置项。发送 /settings 查看安全白名单。");

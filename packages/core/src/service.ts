@@ -306,10 +306,21 @@ export class PiService {
       };
     }
 
-    // 用户命令
+    // DI 已接通的内置命令优先；未命中时只允许 pi runtime 已注册的模板/Skill/Extension。
     if (this.command.isCommand(trimmed)) {
       try {
-        return await this.command.execute(user, trimmed, context);
+        if (this.command.hasCommand(trimmed)) {
+          return await this.command.execute(user, trimmed, context);
+        }
+        const body = trimmed.slice(1);
+        const commandName = (body.includes(" ") ? body.slice(0, body.indexOf(" ")) : body).toLowerCase();
+        if (await this.chat.hasPiSlashCommand(user.userId, commandName)) {
+          return this.handleChat(user, trimmed, context, undefined, true);
+        }
+        return {
+          title: "未知命令",
+          text: `未知命令 /${commandName}。发送 /help 查看可用命令。`,
+        };
       } catch (error) {
         console.error(`[command] user=${user.userId} error:`, error);
         return {
@@ -327,6 +338,7 @@ export class PiService {
     prompt: string,
     context?: PlatformRequestContext,
     images?: Array<{ type: "image"; data: string; mimeType: string }>,
+    expandPromptTemplates = false,
   ): Promise<OutgoingMessage> {
     try {
       const reply = await this.chat.chat(
@@ -340,7 +352,14 @@ export class PiService {
               }) ?? Promise.resolve()
           : undefined,
         images,
+        expandPromptTemplates,
       );
+      if (!reply.generatedAssistant && expandPromptTemplates) {
+        return {
+          title: "命令已执行",
+          text: "pi 命令已完成，没有产生新的模型回复。",
+        };
+      }
       if (reply.aborted) {
         return {
           title: "请求已中止",

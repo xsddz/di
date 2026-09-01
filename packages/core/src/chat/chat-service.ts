@@ -41,7 +41,7 @@ export interface ContextUsageInfo {
 }
 
 interface SessionLike {
-  prompt(text: string, options?: { images?: ImageContent[] }): Promise<void>;
+  prompt(text: string, options?: { images?: ImageContent[]; expandPromptTemplates?: boolean }): Promise<void>;
   subscribe(listener: (event: AgentSessionEvent) => void): () => void;
   setModel(model: AnyModel, options?: { persist?: boolean }): Promise<void>;
   setThinkingLevel(level: ThinkingLevel, options?: { persist?: boolean }): void;
@@ -49,6 +49,10 @@ interface SessionLike {
   supportsThinking(): boolean;
   readonly thinkingLevel: ThinkingLevel;
   readonly scopedModels: ReadonlyArray<{ model: AnyModel; thinkingLevel?: ThinkingLevel }>;
+  readonly promptTemplates: ReadonlyArray<{ name: string; description: string }>;
+  readonly extensionRunner: {
+    getRegisteredCommands(): Array<{ invocationName: string; description?: string }>;
+  };
   setScopedModels(scopedModels: Array<{ model: AnyModel; thinkingLevel?: ThinkingLevel }>): void;
   getContextUsage(): ContextUsageInfo | undefined;
   getSessionStats(): SessionStatsInfo;
@@ -124,17 +128,25 @@ export interface ModelScopeInfo {
   diagnostics: string[];
 }
 
-export type SafeSettingKey = "autoCompact" | "autoRetry" | "blockImages";
+export type SafeSettingKey = "autoCompact" | "autoRetry" | "blockImages" | "enableSkillCommands";
 
 export interface SafeSettingsInfo {
   autoCompact: boolean;
   autoRetry: boolean;
   blockImages: boolean;
+  enableSkillCommands: boolean;
+}
+
+export interface PiSlashCommandInfo {
+  name: string;
+  description?: string;
+  kind: "prompt" | "skill" | "extension";
 }
 
 export interface ChatReply {
   text: string;
   aborted: boolean;
+  generatedAssistant: boolean;
   model: { provider: string; id: string };
   context: ContextUsageInfo | undefined;
   fileDelivery?: FileDeliveryProposal;
@@ -437,12 +449,14 @@ export class ChatService {
     text: string,
     onProgress?: (text: string) => Promise<void>,
     images?: ImageContent[],
+    expandPromptTemplates = false,
   ): Promise<ChatReply> {
     return this.enqueueForUser(userId, async () => {
       const entry = await this.getEntry(userId);
       const session = this.session(entry);
       const settings = entry.runtime.services.settingsManager;
       const promptImages = settings.getBlockImages() ? undefined : images;
+      const assistantBefore = lastAssistant(session.messages);
       this.activeOperations.set(userId, "chat");
       let progressTail = Promise.resolve();
       let fileDelivery: FileDeliveryProposal | undefined;
@@ -473,11 +487,16 @@ export class ChatService {
         }
       });
       try {
-        await session.prompt(text, promptImages?.length ? { images: promptImages } : undefined);
+        await session.prompt(text, {
+          ...(promptImages?.length ? { images: promptImages } : {}),
+          expandPromptTemplates,
+        });
         const model = session.model;
+        const assistantAfter = lastAssistant(session.messages);
         return {
-          text: extractAssistantText(session.messages),
-          aborted: lastAssistant(session.messages)?.stopReason === "aborted",
+          text: assistantAfter === assistantBefore ? "" : extractAssistantText(session.messages),
+          aborted: assistantAfter !== assistantBefore && assistantAfter?.stopReason === "aborted",
+          generatedAssistant: assistantAfter !== assistantBefore,
           model: { provider: model?.provider ?? "unknown", id: model?.id ?? "unknown" },
           context: session.getContextUsage(),
           fileDelivery,
@@ -571,6 +590,37 @@ export class ChatService {
     });
   }
 
+  /** 当前用户 pi runtime 已加载、可由聊天渠道调用的 slash commands。 */
+  async listPiSlashCommands(userId: string): Promise<PiSlashCommandInfo[]> {
+    return this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const session = this.session(entry);
+      const commands: PiSlashCommandInfo[] = session.promptTemplates.map((template) => ({
+        name: template.name,
+        description: template.description,
+        kind: "prompt",
+      }));
+      commands.push(...entry.runtime.session.extensionRunner.getRegisteredCommands().map((command) => ({
+        name: command.invocationName,
+        description: command.description,
+        kind: "extension" as const,
+      })));
+      if (entry.runtime.services.settingsManager.getEnableSkillCommands()) {
+        commands.push(...entry.runtime.services.resourceLoader.getSkills().skills.map((skill) => ({
+          name: `skill:${skill.name}`,
+          description: skill.description,
+          kind: "skill" as const,
+        })));
+      }
+      return commands;
+    });
+  }
+
+  async hasPiSlashCommand(userId: string, name: string): Promise<boolean> {
+    const normalized = name.toLowerCase();
+    return (await this.listPiSlashCommands(userId)).some((command) => command.name.toLowerCase() === normalized);
+  }
+
   /** 聊天服务安全白名单设置；值全部来自 pi SettingsManager/AgentSession。 */
   async getSafeSettings(userId: string): Promise<SafeSettingsInfo> {
     return this.enqueueForUser(userId, async () => {
@@ -581,6 +631,7 @@ export class ChatService {
         autoCompact: session.autoCompactionEnabled,
         autoRetry: settings.getRetryEnabled(),
         blockImages: settings.getBlockImages(),
+        enableSkillCommands: settings.getEnableSkillCommands(),
       };
     });
   }
@@ -595,7 +646,8 @@ export class ChatService {
       else if (key === "autoRetry") {
         settings.setRetryEnabled(enabled);
         session.setAutoRetryEnabled(enabled);
-      } else settings.setBlockImages(enabled);
+      } else if (key === "blockImages") settings.setBlockImages(enabled);
+      else settings.setEnableSkillCommands(enabled);
       await settings.flush();
       entry.lastAccess = Date.now();
     });

@@ -154,7 +154,8 @@ export class FeishuAdapter implements PlatformAdapter {
     const needsPending =
       mediaResources.length > 0 ||
       !text.startsWith("/") ||
-      /^\/(?:compact|export|import|reload)(?:\s|$)/i.test(text);
+      /^\/(?:compact|export|import|reload|skill:)(?:\s|$)/i.test(text) ||
+      (!/^\/(?:help|new|session|abort|compact|resume|thinking|model|settings|scoped-models|login|logout|provider|name|fork|clone|tree|export|import|reload|admin)(?:\s|$)/i.test(text));
     if (needsPending) {
       try {
         const sent = await this.channel.send(

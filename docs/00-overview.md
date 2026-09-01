@@ -64,7 +64,7 @@
 | pi 已有但属于终端/TUI | 不为了命令齐全而模拟；仅在渠道存在安全、真实的等价体验时接入，并明确渠道差异 | `/hotkeys`、`/quit`、`/copy`、`/trust`、`!command` |
 | pi 没有的服务能力 | 由 DI 提供，但继续使用 pi 的配置、凭据和会话格式，不建立平行体系 | `/provider`、`/admin`、远程 `/abort` |
 
-命令名称相同不代表复制 pi TUI 代码；渠道层可把 Ctrl+S、多选面板和确认框转换为结构化 picker/confirmation，但不得改变底层语义，也不得把 `api` 等实现字段直接暴露给普通用户。
+命令名称相同不代表复制 pi TUI 代码；渠道层可把 Ctrl+S、多选面板和确认框转换为结构化 picker/confirmation，但不得改变底层语义，也不得把 `api` 等实现字段直接暴露给普通用户。Prompt Template、`/skill:name` 与 Extension slash command 由当前用户的 pi runtime 动态发现并交回 pi 分发；DI 内置命令优先，未知 slash command 不进入模型上下文。
 
 ### 各入口的实现方式
 
