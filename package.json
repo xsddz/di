@@ -12,7 +12,8 @@
     "dev:daemon": "tsx apps/daemon/src/main.ts",
     "dev:cli": "tsx apps/cli/src/main.ts",
     "build": "tsc -b packages/core apps/daemon apps/cli",
-    "typecheck": "tsc -b packages/core apps/daemon apps/cli"
+    "typecheck": "tsc -b packages/core apps/daemon apps/cli",
+    "test": "tsx --test packages/core/test/**/*.test.ts"
   },
   "devDependencies": {
     "@types/node": "^24.0.0",

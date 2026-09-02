@@ -4,7 +4,8 @@
  * 核心返回结构化结果；飞书将 picker 渲染为原生下拉卡片，CLI 则使用文本。
  */
 import type { OutgoingMessage, PlatformRequestContext } from "../adapter/types.js";
-import type { ChatService, ModelInfo } from "../chat/chat-service.js";
+import type { AgentBackend, UserAgentRuntime } from "../backend/agent-backend.js";
+import type { BackendAuthEvent, BackendAuthPrompt, ModelInfo } from "../backend/types.js";
 import type { UserRecord } from "../identity/identity-service.js";
 import type { ProviderDraft, ProviderInfo, ProviderProtocolChoice, ProviderService } from "../provider/provider-service.js";
 import type { UserSpace } from "../userspace/user-space.js";
@@ -12,7 +13,7 @@ import type { UserSpace } from "../userspace/user-space.js";
 export interface CommandContext {
   user: UserRecord;
   args: string;
-  chat: ChatService;
+  chat: UserAgentRuntime;
   userSpace: UserSpace;
   requestContext?: PlatformRequestContext;
 }
@@ -20,6 +21,7 @@ export interface CommandContext {
 export type CommandResult = OutgoingMessage;
 
 interface CommandDef {
+  name: string;
   description: string;
   usage: string;
   run(ctx: CommandContext): Promise<CommandResult>;
@@ -96,7 +98,7 @@ export class CommandService {
   private commands = new Map<string, CommandDef>();
 
   constructor(
-    private readonly chat: ChatService,
+    private readonly chat: AgentBackend,
     private readonly userSpace: UserSpace,
     private readonly provider: ProviderService,
   ) {
@@ -105,12 +107,13 @@ export class CommandService {
       description: "显示可用命令",
       usage: "/help",
       run: async (ctx) => {
-        const lines = [...this.commands.values()].map(
+        const visibleCommands = [...this.commands.values()].filter((command) => this.supportsCommand(command.name));
+        const lines = visibleCommands.map(
           (command) => `\`${command.usage}\` — ${command.description}`,
         );
-        let dynamic: Awaited<ReturnType<ChatService["listPiSlashCommands"]>> = [];
+        let dynamic: Awaited<ReturnType<UserAgentRuntime["listResourceCommands"]>> = [];
         try {
-          dynamic = await ctx.chat.listPiSlashCommands(ctx.user.userId);
+          dynamic = await ctx.chat.listResourceCommands();
         } catch {
           // 静态帮助不依赖模型或凭据；runtime 不可创建时只省略动态 pi 资源命令。
         }
@@ -127,7 +130,7 @@ export class CommandService {
           text,
           fallbackText: [
             "可用命令：",
-            ...[...this.commands.values()].map(
+            ...visibleCommands.map(
               (command) => `  ${command.usage.padEnd(30)} ${command.description}`,
             ),
             "  /admin ...                     管理命令（仅管理员）",
@@ -144,7 +147,7 @@ export class CommandService {
       description: "开始新会话",
       usage: "/new",
       run: async (ctx) => {
-        await ctx.chat.resetSession(ctx.user.userId);
+        await ctx.chat.resetSession();
         return {
           title: "新会话",
           text: "已创建新会话，下一条消息将使用空白上下文。",
@@ -159,12 +162,12 @@ export class CommandService {
       run: async (ctx) => {
         const name = ctx.args.trim();
         if (!name) {
-          const current = await ctx.chat.getSessionName(ctx.user.userId);
+          const current = await ctx.chat.getSessionName();
           return current
             ? { title: "会话名称", text: current }
             : { title: "会话名称", text: "当前会话尚未命名。使用 `/name 名称` 设置。" };
         }
-        const saved = await ctx.chat.setSessionName(ctx.user.userId, name);
+        const saved = await ctx.chat.setSessionName(name);
         return {
           title: "会话名称已设置",
           text: saved === name ? saved : `${saved}\n原名称已按 pi 规则规范化。`,
@@ -184,7 +187,7 @@ export class CommandService {
       description: "从当前节点克隆新会话",
       usage: "/clone",
       run: async (ctx) => {
-        const cloned = await ctx.chat.cloneSession(ctx.user.userId);
+        const cloned = await ctx.chat.cloneSession();
         return {
           title: "会话已克隆",
           text: [
@@ -222,7 +225,7 @@ export class CommandService {
       description: "重载当前用户的 pi 资源",
       usage: "/reload",
       run: async (ctx) => {
-        await ctx.chat.reload(ctx.user.userId);
+        await ctx.chat.reload();
         return {
           title: "资源已重载",
           text: "已重载扩展、技能、提示模板、主题和上下文文件。",
@@ -235,7 +238,7 @@ export class CommandService {
       description: "中止当前生成并取消等待请求",
       usage: "/abort",
       run: async (ctx) => {
-        const result = await ctx.chat.abort(ctx.user.userId);
+        const result = await ctx.chat.abort();
         return {
           title: "中止请求",
           text: result.aborted
@@ -253,7 +256,7 @@ export class CommandService {
       usage: "/compact [压缩重点]",
       run: async (ctx) => {
         try {
-          const result = await ctx.chat.compact(ctx.user.userId, ctx.args);
+          const result = await ctx.chat.compact(ctx.args);
           return {
             title: "上下文已压缩",
             text: [
@@ -296,7 +299,7 @@ export class CommandService {
       description: "查看当前会话统计",
       usage: "/session",
       run: async (ctx) => {
-        const stats = await ctx.chat.getSessionStats(ctx.user.userId);
+        const stats = await ctx.chat.getSessionStats();
         const input = stats.tokens.input + stats.tokens.cacheRead + stats.tokens.cacheWrite;
         const cacheLines = input > 0 && (stats.tokens.cacheRead > 0 || stats.tokens.cacheWrite > 0)
           ? [
@@ -378,13 +381,46 @@ export class CommandService {
 
   }
 
-  register(def: {
-    name: string;
-    description: string;
-    usage: string;
-    run: (ctx: CommandContext) => Promise<CommandResult>;
-  }): void {
-    this.commands.set(def.name, def as CommandDef);
+  register(def: CommandDef): void {
+    this.commands.set(def.name, def);
+  }
+
+  private supportsCommand(name: string): boolean {
+    const caps = this.chat.capabilities;
+    switch (name) {
+      case "new":
+      case "name":
+      case "resume":
+      case "session":
+        return caps.sessions.persistent;
+      case "fork":
+      case "clone":
+        return caps.sessions.fork;
+      case "tree":
+        return caps.sessions.tree;
+      case "export":
+        return caps.sessions.export.length > 0;
+      case "import":
+        return caps.sessions.import;
+      case "reload":
+        return caps.resources.reload;
+      case "abort":
+        return caps.conversation.abort;
+      case "compact":
+        return caps.conversation.compaction;
+      case "model":
+        return caps.models.selection;
+      case "thinking":
+        return caps.models.thinking;
+      case "scoped-models":
+        return caps.models.scopedModels;
+      case "settings":
+        return caps.settings;
+      case "provider":
+        return caps.models.discovery || caps.authentication.length > 0;
+      default:
+        return true;
+    }
   }
 
   isCommand(text: string): boolean {
@@ -480,8 +516,8 @@ export class CommandService {
     if (subcommand === "list") {
       const [configured, methods, credentials] = await Promise.all([
         this.provider.list(ctx.user.userId),
-        ctx.chat.listLoginMethods(ctx.user.userId),
-        ctx.chat.listStoredCredentials(ctx.user.userId),
+        ctx.chat.listLoginMethods(),
+        ctx.chat.listStoredCredentials(),
       ]);
       const entries = new Map<string, { name: string; methods: string[]; configured?: ProviderInfo; stored: boolean }>();
       for (const method of methods) {
@@ -526,7 +562,7 @@ export class CommandService {
       const token = rest[0];
       if (!token) throw new Error("缺少供应商配置确认 token。");
       const saved = await this.provider.commit(ctx.user.userId, token);
-      await ctx.chat.invalidate(ctx.user.userId);
+      await ctx.chat.invalidate();
       if (!saved.authConfigured && (ctx.requestContext?.requestSecret || ctx.requestContext?.onProgress)) {
         return this.handleProviderAuth(ctx, saved.id, {
           title: "供应商已保存，继续认证",
@@ -563,7 +599,7 @@ export class CommandService {
         };
       }
       await this.provider.remove(ctx.user.userId, providerId);
-      await ctx.chat.invalidate(ctx.user.userId);
+      await ctx.chat.invalidate();
       return { title: "供应商已删除", text: providerId };
     }
     if (subcommand === "add" || subcommand === "edit") {
@@ -585,7 +621,7 @@ export class CommandService {
     throw new Error("用法：/provider [add|edit|remove|auth|logout]；发送 /provider 查看列表。");
   }
 
-  private settingsResult(settings: Awaited<ReturnType<ChatService["getSafeSettings"]>>): CommandResult {
+  private settingsResult(settings: Awaited<ReturnType<UserAgentRuntime["getSafeSettings"]>>): CommandResult {
     const items = [
       { key: "autoCompact", label: "自动压缩上下文", value: settings.autoCompact },
       { key: "autoRetry", label: "模型错误自动重试", value: settings.autoRetry },
@@ -616,8 +652,8 @@ export class CommandService {
 
   private async handleSettingsCommand(ctx: CommandContext): Promise<CommandResult> {
     const args = ctx.args.trim().split(/\s+/).filter(Boolean);
-    if (args.length === 0) return this.settingsResult(await ctx.chat.getSafeSettings(ctx.user.userId));
-    const aliases: Record<string, import("../chat/chat-service.js").SafeSettingKey> = {
+    if (args.length === 0) return this.settingsResult(await ctx.chat.getSafeSettings());
+    const aliases: Record<string, import("../backend/types.js").SafeSettingKey> = {
       autoCompact: "autoCompact",
       "auto-compact": "autoCompact",
       autoRetry: "autoRetry",
@@ -632,12 +668,12 @@ export class CommandService {
     const value = (args[1] ?? "").toLowerCase();
     if (value !== "on" && value !== "off") throw new Error(`用法：/settings ${args[0]} <on|off>`);
     return {
-      ...this.settingsResult(await ctx.chat.setSafeSetting(ctx.user.userId, key, value === "on")),
+      ...this.settingsResult(await ctx.chat.setSafeSetting(key, value === "on")),
       title: "设置已更新",
     };
   }
 
-  private modelScopeResult(scope: Awaited<ReturnType<ChatService["getModelScope"]>>, page = 1): CommandResult {
+  private modelScopeResult(scope: Awaited<ReturnType<UserAgentRuntime["getModelScope"]>>, page = 1): CommandResult {
     const enabledCount = scope.models.filter((model) => model.enabled).length;
     const pageSize = 96;
     const pageCount = Math.max(1, Math.ceil(scope.models.length / pageSize));
@@ -682,19 +718,19 @@ export class CommandService {
 
   private async handleScopedModelsCommand(ctx: CommandContext): Promise<CommandResult> {
     const [subcommand = "list", ...rest] = ctx.args.trim().split(/\s+/).filter(Boolean);
-    if (subcommand === "list") return this.modelScopeResult(await ctx.chat.getModelScope(ctx.user.userId));
+    if (subcommand === "list") return this.modelScopeResult(await ctx.chat.getModelScope());
     if (subcommand === "page") {
       const page = Number(rest[0]);
       if (!Number.isInteger(page) || page < 1) throw new Error("页码无效。");
-      return this.modelScopeResult(await ctx.chat.getModelScope(ctx.user.userId), page);
+      return this.modelScopeResult(await ctx.chat.getModelScope(), page);
     }
     if (subcommand === "save") {
-      const scope = await ctx.chat.saveModelScope(ctx.user.userId);
+      const scope = await ctx.chat.saveModelScope();
       return { ...this.modelScopeResult(scope), title: "模型作用域已保存" };
     }
     if (subcommand === "reset") {
       const persist = rest.includes("--save");
-      const scope = await ctx.chat.resetModelScope(ctx.user.userId, persist);
+      const scope = await ctx.chat.resetModelScope(persist);
       return {
         ...this.modelScopeResult(scope),
         title: persist ? "已恢复并保存全部模型" : "当前会话已恢复全部模型",
@@ -703,12 +739,12 @@ export class CommandService {
     if (subcommand === "toggle") {
       const reference = rest.join(" ");
       if (!reference) throw new Error("用法：/scoped-models toggle <序号|provider/modelId>");
-      const scope = await ctx.chat.getModelScope(ctx.user.userId);
+      const scope = await ctx.chat.getModelScope();
       const selected = /^\d+$/.test(reference)
         ? scope.models[Number(reference) - 1]
         : scope.models.find((model) => modelValue(model) === reference);
       if (!selected) throw new Error(`模型不存在或序号超出范围：${reference}`);
-      return this.modelScopeResult(await ctx.chat.toggleScopedModel(ctx.user.userId, selected.provider, selected.id));
+      return this.modelScopeResult(await ctx.chat.toggleScopedModel(selected.provider, selected.id));
     }
     throw new Error("用法：/scoped-models [toggle <模型>|save|reset [--save]]");
   }
@@ -719,7 +755,7 @@ export class CommandService {
     resultOptions?: { title: string; prefix: string[] },
   ): Promise<CommandResult> {
     const providerRef = providerValue.trim().toLowerCase();
-    const methods = await ctx.chat.listLoginMethods(ctx.user.userId);
+    const methods = await ctx.chat.listLoginMethods();
     if (!providerRef) {
       const providers = new Map<string, typeof methods>();
       for (const method of methods) {
@@ -770,13 +806,13 @@ export class CommandService {
         text: "当前渠道没有独立的秘密输入能力。请使用可信 CLI，且不要在普通消息中发送 API Key。",
       };
     }
-    const formatEvent = (event: import("@earendil-works/pi-ai").AuthEvent): string => {
+    const formatEvent = (event: BackendAuthEvent): string => {
       if (event.type === "auth_url") return [event.instructions, `授权地址：${event.url}`].filter(Boolean).join("\n");
       if (event.type === "device_code") return [`设备码：${event.userCode}`, `打开：${event.verificationUri}`].join("\n");
       if (event.type === "info") return [event.message, ...(event.links ?? []).map((link) => `${link.label ?? "链接"}：${link.url}`)].join("\n");
       return event.message;
     };
-    const prompt = async (request: import("@earendil-works/pi-ai").AuthPrompt): Promise<string> => {
+    const prompt = async (request: BackendAuthPrompt): Promise<string> => {
       if (request.type === "select" && request.options.length === 1) return request.options[0]!.id;
       if (request.type === "secret") {
         if (!ctx.requestContext?.requestSecret) {
@@ -800,7 +836,7 @@ export class CommandService {
     };
     let loggedIn;
     try {
-      loggedIn = await ctx.chat.login(ctx.user.userId, method.providerId, method.type, prompt, async (event) => {
+      loggedIn = await ctx.chat.login(method.providerId, method.type, prompt, async (event) => {
         await ctx.requestContext?.onProgress?.({
           text: formatEvent(event),
           status: { state: "processing", label: "等待认证" },
@@ -821,7 +857,7 @@ export class CommandService {
     const args = providerValue.trim().split(/\s+/).filter(Boolean);
     const confirmed = args.at(-1) === "--confirm";
     const providerId = confirmed ? args[0] : args[0];
-    const credentials = await ctx.chat.listStoredCredentials(ctx.user.userId);
+    const credentials = await ctx.chat.listStoredCredentials();
     if (credentials.length === 0) {
       return {
         title: "退出登录",
@@ -874,7 +910,7 @@ export class CommandService {
         },
       };
     }
-    const removed = await ctx.chat.logout(ctx.user.userId, selected.providerId);
+    const removed = await ctx.chat.logout(selected.providerId);
     return {
       title: "已退出登录",
       text: removed.type === "oauth"
@@ -887,7 +923,7 @@ export class CommandService {
     const rawArgs = ctx.args.trim().split(/\s+/).filter(Boolean);
     const persist = rawArgs.includes("--default");
     const argText = rawArgs.filter((item) => item !== "--default").join(" ");
-    const current = await ctx.chat.getThinking(ctx.user.userId);
+    const current = await ctx.chat.getThinking();
     if (!current.supported || current.available.length === 0) {
       return {
         title: "思考等级",
@@ -911,7 +947,7 @@ export class CommandService {
           text: `当前模型可用：${current.available.map(thinkingLabel).join("、")}`,
         };
       }
-      const changed = await ctx.chat.setThinking(ctx.user.userId, selected, persist);
+      const changed = await ctx.chat.setThinking(selected, persist);
       return {
         title: "思考等级已切换",
         text: [
@@ -954,7 +990,7 @@ export class CommandService {
   }
 
   private async handleForkCommand(ctx: CommandContext): Promise<CommandResult> {
-    const points = await ctx.chat.listForkPoints(ctx.user.userId);
+    const points = await ctx.chat.listForkPoints();
     if (points.length === 0) {
       return { title: "分叉会话", text: "当前会话没有可用于分叉的用户消息。" };
     }
@@ -965,7 +1001,7 @@ export class CommandService {
         ? points[Number(arg) - 1]
         : points.find((point) => point.entryId === arg || point.entryId.startsWith(arg));
       if (!selected) throw new Error(`分叉位置不存在或序号超出范围: ${arg}`);
-      const forked = await ctx.chat.forkSession(ctx.user.userId, selected.entryId);
+      const forked = await ctx.chat.forkSession(selected.entryId);
       return {
         title: "会话已分叉",
         text: [
@@ -999,7 +1035,7 @@ export class CommandService {
   }
 
   private async handleTreeCommand(ctx: CommandContext): Promise<CommandResult> {
-    const points = await ctx.chat.listTreePoints(ctx.user.userId);
+    const points = await ctx.chat.listTreePoints();
     if (points.length === 0) {
       return { title: "会话树", text: "当前会话还没有可浏览的节点。" };
     }
@@ -1013,7 +1049,7 @@ export class CommandService {
       if (!selected) throw new Error(`会话树节点不存在或序号超出范围: ${reference}`);
       if (selected.current) return { title: "会话树", text: "当前已经位于该节点。" };
       if (mode === "ask") {
-        const skipPrompt = await ctx.chat.getBranchSummarySkipPrompt(ctx.user.userId);
+        const skipPrompt = await ctx.chat.getBranchSummarySkipPrompt();
         if (!skipPrompt) {
           return {
             title: "切换会话树",
@@ -1041,7 +1077,7 @@ export class CommandService {
       }
       const summarize = mode === "summarize";
       const customInstructions = summarize ? arg.split(/\s+/).slice(2).join(" ").trim() || undefined : undefined;
-      const navigated = await ctx.chat.navigateTree(ctx.user.userId, selected.entryId, {
+      const navigated = await ctx.chat.navigateTree(selected.entryId, {
         summarize,
         customInstructions,
       });
@@ -1086,7 +1122,7 @@ export class CommandService {
     const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
     const outputPath = arg || `exports/session-${timestamp}.html`;
     const format = outputPath.toLowerCase().endsWith(".jsonl") ? "jsonl" : "html";
-    const result = await ctx.chat.exportSession(ctx.user.userId, outputPath, format);
+    const result = await ctx.chat.exportSession(outputPath, format);
     return {
       title: "会话已导出",
       text: [
@@ -1117,7 +1153,7 @@ export class CommandService {
         ].join("\n"),
       };
     }
-    const imported = await ctx.chat.importSession(ctx.user.userId, input.relativePath);
+    const imported = await ctx.chat.importSession(input.relativePath);
     return {
       title: "会话已导入",
       text: [
@@ -1129,7 +1165,7 @@ export class CommandService {
   }
 
   private async handleResumeCommand(ctx: CommandContext): Promise<CommandResult> {
-    const sessions = await ctx.chat.listSessions(ctx.user.userId);
+    const sessions = await ctx.chat.listSessions();
     if (sessions.length === 0) {
       return { title: "历史会话", text: "当前没有可恢复的历史会话。" };
     }
@@ -1140,7 +1176,7 @@ export class CommandService {
         ? sessions[Number(arg) - 1]
         : sessions.find((session) => session.id === arg || session.id.startsWith(arg));
       if (!selected) throw new Error(`会话不存在或序号超出范围: ${arg}`);
-      const resumed = await ctx.chat.resumeSession(ctx.user.userId, selected.id);
+      const resumed = await ctx.chat.resumeSession(selected.id);
       return {
         title: "会话已恢复",
         text: [
@@ -1180,7 +1216,7 @@ export class CommandService {
   }
 
   private async handleModelCommand(ctx: CommandContext): Promise<CommandResult> {
-    const models = await ctx.chat.listModels(ctx.user.userId);
+    const models = await ctx.chat.listModels();
     if (models.length === 0) {
       return {
         title: "模型选择",
@@ -1211,7 +1247,6 @@ export class CommandService {
           throw new Error(`模型不存在或标识不唯一: ${arg}`);
         }
         selected = await ctx.chat.switchModel(
-          ctx.user.userId,
           selected.provider,
           selected.id,
           persist,
@@ -1219,7 +1254,7 @@ export class CommandService {
       }
 
       if (!selected.current || persist) {
-        selected = await ctx.chat.switchModel(ctx.user.userId, selected.provider, selected.id, persist);
+        selected = await ctx.chat.switchModel(selected.provider, selected.id, persist);
       }
       return {
         title: "模型已切换",
@@ -1278,6 +1313,13 @@ export class CommandService {
         text: `未知命令 /${name}。发送 /help 查看可用命令。`,
       };
     }
-    return def.run({ user, args, chat: this.chat, userSpace: this.userSpace, requestContext });
+    if (!this.supportsCommand(name)) {
+      return {
+        title: "能力不支持",
+        text: `当前 Agent Backend（${this.chat.id}）不支持 /${name}。`,
+      };
+    }
+    const runtime = await this.chat.openUserRuntime({ userId: user.userId, workspaceDir: this.userSpace.workspace(user.userId), agentDir: this.userSpace.agentDir(user.userId) });
+    return def.run({ user, args, chat: runtime, userSpace: this.userSpace, requestContext });
   }
 }

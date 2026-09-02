@@ -11,7 +11,8 @@ import type {
   PlatformRequestContext,
 } from "./adapter/types.js";
 import { AdminService } from "./admin/admin-service.js";
-import { ChatService } from "./chat/chat-service.js";
+import type { AgentBackend } from "./backend/agent-backend.js";
+import { PiAgentBackend } from "./backend/pi/pi-agent-backend.js";
 import { CommandService } from "./command/command-service.js";
 import { ConfigService } from "./config/config-service.js";
 import { FileDeliveryService } from "./delivery/file-delivery-service.js";
@@ -25,6 +26,8 @@ import { randomUUID } from "node:crypto";
 export interface PiServiceOptions {
   /** 数据根目录；默认 ./data（生产环境建议显式指定，如 /data） */
   dataDir?: string;
+  /** 可注入替代 Agent 引擎；默认使用 PiAgentBackend。 */
+  backend?: AgentBackend;
 }
 
 const MAX_ATTACHMENTS = 5;
@@ -70,7 +73,7 @@ export class PiService {
   readonly config: ConfigService;
   readonly fileDelivery: FileDeliveryService;
   readonly provider: ProviderService;
-  readonly chat: ChatService;
+  readonly chat: AgentBackend;
   readonly command: CommandService;
   readonly admin: AdminService;
 
@@ -81,7 +84,7 @@ export class PiService {
     this.config = new ConfigService(this.userSpace);
     this.fileDelivery = new FileDeliveryService(this.userSpace);
     this.provider = new ProviderService(this.userSpace, this.config);
-    this.chat = new ChatService(this.userSpace, this.config, this.fileDelivery);
+    this.chat = options.backend ?? new PiAgentBackend(this.userSpace, this.config, this.fileDelivery);
     this.command = new CommandService(this.chat, this.userSpace, this.provider);
     this.admin = new AdminService(this.identity, this.config);
   }
@@ -314,7 +317,8 @@ export class PiService {
         }
         const body = trimmed.slice(1);
         const commandName = (body.includes(" ") ? body.slice(0, body.indexOf(" ")) : body).toLowerCase();
-        if (await this.chat.hasPiSlashCommand(user.userId, commandName)) {
+        const runtime = await this.chat.openUserRuntime({ userId: user.userId, workspaceDir: this.userSpace.workspace(user.userId), agentDir: this.userSpace.agentDir(user.userId) });
+        if (await runtime.hasResourceCommand(commandName)) {
           return this.handleChat(user, trimmed, context, undefined, true);
         }
         return {
@@ -341,8 +345,8 @@ export class PiService {
     expandPromptTemplates = false,
   ): Promise<OutgoingMessage> {
     try {
-      const reply = await this.chat.chat(
-        user.userId,
+      const runtime = await this.chat.openUserRuntime({ userId: user.userId, workspaceDir: this.userSpace.workspace(user.userId), agentDir: this.userSpace.agentDir(user.userId) });
+      const reply = await runtime.chat(
         prompt,
         context?.onProgress
           ? (partialText) =>

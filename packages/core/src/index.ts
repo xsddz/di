@@ -1,3 +1,16 @@
+export type { AgentBackend, OpenUserRuntimeInput, UserAgentRuntime } from "./backend/agent-backend.js";
+export { BaseAgentBackend, BaseUserAgentRuntime } from "./backend/base-agent-backend.js";
+export { BackendError, backendError, type BackendErrorCode } from "./backend/backend-error.js";
+export { runBasicBackendConformance, type BackendConformanceResult } from "./backend/conformance.js";
+export { PiAgentBackend } from "./backend/pi/pi-agent-backend.js";
+export type {
+  AgentBackendCapabilities,
+  BackendAuthEvent,
+  BackendAuthPrompt,
+  BackendImageInput,
+  ResourceCommandInfo,
+} from "./backend/types.js";
+
 export type {
   PlatformAdapter,
   PlatformCapabilities,

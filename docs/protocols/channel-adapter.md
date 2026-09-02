@@ -323,7 +323,7 @@ interface PlatformCapabilities {
   → IncomingTextMessage
   → PiService.handleChannelMessage()
   → 身份映射
-  → CommandService 或 ChatService
+  → CommandService 或 AgentBackend
   → OutgoingMessage
   → Adapter 渲染/回复/更新
 ```

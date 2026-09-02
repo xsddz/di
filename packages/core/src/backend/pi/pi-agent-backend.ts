@@ -1,0 +1,1211 @@
+/**
+ * ChatService：会话运行时、缓存、模型切换与对话执行。
+ *
+ * 每用户一组 pi AgentSessionRuntime，可正确执行 new/resume 等会话替换。
+ * 普通操作按用户串行；abort 可绕过队列立即中止当前生成，并使尚未开始的旧请求失效。
+ */
+import {
+  createAgentSessionFromServices,
+  createAgentSessionRuntime,
+  createAgentSessionServices,
+  defineTool,
+  ModelRuntime,
+  resolveModelScopeWithDiagnostics,
+  SessionManager,
+  SettingsManager,
+} from "@earendil-works/pi-coding-agent";
+import type {
+  AgentSessionEvent,
+  AgentSessionRuntime,
+  CompactionResult,
+  CreateAgentSessionRuntimeFactory,
+  SessionEntry,
+  SessionInfo,
+} from "@earendil-works/pi-coding-agent";
+import type { Api, ImageContent, Model } from "@earendil-works/pi-ai";
+import { Type } from "typebox";
+import type { AgentBackend, OpenUserRuntimeInput, UserAgentRuntime } from "../agent-backend.js";
+import { backendError } from "../backend-error.js";
+import { PiUserAgentRuntime } from "./pi-user-agent-runtime.js";
+import type { ConfigService } from "../../config/config-service.js";
+import type { FileDeliveryService, FileDeliveryProposal } from "../../delivery/file-delivery-service.js";
+import type { UserSpace } from "../../userspace/user-space.js";
+
+const IDLE_MS = 30 * 60 * 1000;
+const MAX_RESUME_SESSIONS = 100;
+const MAX_FORK_POINTS = 100;
+
+type AnyModel = Model<Api>;
+import type {
+  AbortResult,
+  BackendAuthEvent,
+  BackendAuthPrompt,
+  ChatReply,
+  CompactResultInfo,
+  ContextUsageInfo,
+  ExportResultInfo,
+  ForkPointInfo,
+  ForkResultInfo,
+  LoginMethodInfo,
+  ModelInfo,
+  ModelScopeInfo,
+  ResourceCommandInfo,
+  SafeSettingKey,
+  SafeSettingsInfo,
+  SavedSessionInfo,
+  SessionStatsInfo,
+  SessionStatusInfo,
+  SessionUsageBreakdownInfo,
+  StoredCredentialInfo,
+  ThinkingInfo,
+  ThinkingLevel,
+  TreeNavigateResultInfo,
+  TreePointInfo,
+} from "../types.js";
+
+interface SessionLike {
+  prompt(text: string, options?: { images?: ImageContent[]; expandPromptTemplates?: boolean }): Promise<void>;
+  subscribe(listener: (event: AgentSessionEvent) => void): () => void;
+  setModel(model: AnyModel, options?: { persist?: boolean }): Promise<void>;
+  setThinkingLevel(level: ThinkingLevel, options?: { persist?: boolean }): void;
+  getAvailableThinkingLevels(): ThinkingLevel[];
+  supportsThinking(): boolean;
+  readonly thinkingLevel: ThinkingLevel;
+  readonly scopedModels: ReadonlyArray<{ model: AnyModel; thinkingLevel?: ThinkingLevel }>;
+  readonly promptTemplates: ReadonlyArray<{ name: string; description: string }>;
+  readonly extensionRunner: {
+    getRegisteredCommands(): Array<{ invocationName: string; description?: string }>;
+  };
+  setScopedModels(scopedModels: Array<{ model: AnyModel; thinkingLevel?: ThinkingLevel }>): void;
+  getContextUsage(): ContextUsageInfo | undefined;
+  getSessionStats(): SessionStatsInfo;
+  compact(customInstructions?: string): Promise<CompactionResult>;
+  abortCompaction(): void;
+  abort(): Promise<void>;
+  dispose(): void;
+  readonly isStreaming: boolean;
+  readonly autoCompactionEnabled: boolean;
+  setAutoCompactionEnabled(enabled: boolean): void;
+  setAutoRetryEnabled(enabled: boolean): void;
+  readonly messages: unknown[];
+  readonly model?: AnyModel;
+  readonly sessionId: string;
+  readonly sessionFile?: string;
+  readonly sessionName?: string;
+  readonly sessionManager: {
+    getLeafId(): string | null;
+    getTree(): Array<{
+      entry: { type: string; id: string; parentId: string | null; [key: string]: unknown };
+      children: unknown[];
+      label?: string;
+    }>;
+  };
+  setSessionName(name: string): void;
+  getUserMessagesForForking(): Array<{ entryId: string; text: string }>;
+  navigateTree(targetId: string, options?: {
+    summarize?: boolean;
+    customInstructions?: string;
+  }): Promise<{ editorText?: string; cancelled: boolean; aborted?: boolean }>;
+  reload(): Promise<void>;
+  exportToHtml(outputPath?: string, options?: { themeName?: string }): Promise<string>;
+  exportToJsonl(outputPath?: string): string;
+}
+
+interface CacheEntry {
+  runtime: AgentSessionRuntime;
+  lastAccess: number;
+}
+
+class QueueCancelledError extends Error {
+  readonly code = "operation.aborted" as const;
+
+  constructor() {
+    super("请求已由 /abort 取消。");
+    this.name = "QueueCancelledError";
+  }
+}
+
+
+
+/** 从消息列表提取最后一条 assistant 消息的文本 */
+function entryText(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (!Array.isArray(value)) return "";
+  return value
+    .filter((item): item is { type?: string; text?: string } => typeof item === "object" && item !== null)
+    .filter((item) => item.type === "text")
+    .map((item) => item.text ?? "")
+    .join("")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function treeEntryLabel(entry: { type: string; [key: string]: unknown }, fallback?: string): string {
+  if (fallback?.trim()) return fallback.trim();
+  if (entry.type === "message") {
+    const message = entry.message as { role?: string; content?: unknown } | undefined;
+    const role = message?.role === "user" ? "用户" : message?.role === "assistant" ? "助手" : "消息";
+    return `${role}：${entryText(message?.content) || "（无文本）"}`;
+  }
+  if (entry.type === "model_change") return `模型：${entry.provider}/${entry.modelId}`;
+  if (entry.type === "thinking_level_change") return `思考等级：${entry.thinkingLevel}`;
+  if (entry.type === "compaction") return "上下文压缩";
+  if (entry.type === "branch_summary") return "分支摘要";
+  if (entry.type === "session_info") return `会话名称：${String(entry.name ?? "未命名")}`;
+  return entry.type;
+}
+
+/** 从消息列表提取最后一条 assistant 消息的文本 */
+function lastAssistant(messages: unknown[]):
+  | { content?: Array<{ type?: string; text?: string }>; stopReason?: string }
+  | undefined {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i] as
+      | { role?: string; content?: Array<{ type?: string; text?: string }>; stopReason?: string }
+      | undefined;
+    if (message?.role === "assistant") return message;
+  }
+  return undefined;
+}
+
+export function extractAssistantText(messages: unknown[]): string {
+  const message = lastAssistant(messages);
+  if (!Array.isArray(message?.content)) return "";
+  return message.content
+    .filter((block) => block.type === "text")
+    .map((block) => block.text ?? "")
+    .join("")
+    .trim();
+}
+
+export class PiAgentBackend implements AgentBackend {
+  readonly id = "pi";
+  readonly capabilities = {
+    sessions: { persistent: true, tree: true, fork: true, import: true, export: ["html", "jsonl"] },
+    conversation: { streaming: true, abort: true, compaction: true, images: true },
+    models: { selection: true, persistentDefault: true, thinking: true, scopedModels: true, discovery: true },
+    authentication: ["oauth", "device_code", "api_key", "ambient"],
+    settings: true,
+    resources: { promptTemplates: true, skills: true, extensionCommands: true, reload: true },
+  } as const;
+  private cache = new Map<string, CacheEntry>();
+  private userRuntimes = new Map<string, PiUserAgentRuntime>();
+  private userQueues = new Map<string, Promise<void>>();
+  private queueGenerations = new Map<string, number>();
+  private activeOperations = new Map<string, "chat" | "compact">();
+  private sweeper: ReturnType<typeof setInterval> | null = null;
+
+  constructor(
+    private readonly userSpace: UserSpace,
+    private readonly configService: ConfigService,
+    private readonly fileDelivery: FileDeliveryService,
+  ) {}
+
+  async openUserRuntime(input: OpenUserRuntimeInput): Promise<UserAgentRuntime> {
+    const { userId, workspaceDir, agentDir } = input;
+    await this.userSpace.ensureHome(userId);
+    if (workspaceDir !== this.userSpace.workspace(userId) || agentDir !== this.userSpace.agentDir(userId)) {
+      throw backendError("runtime.invalidated", "用户 runtime 目录与当前 DI 用户空间不一致。");
+    }
+    const current = this.userRuntimes.get(userId);
+    if (current) return current;
+    const runtime = new PiUserAgentRuntime(this, userId);
+    this.userRuntimes.set(userId, runtime);
+    return runtime;
+  }
+
+  async releaseUserRuntime(userId: string, runtime: PiUserAgentRuntime): Promise<void> {
+    if (this.userRuntimes.get(userId) === runtime) this.userRuntimes.delete(userId);
+    await this.invalidate(userId);
+  }
+
+  private session(entry: CacheEntry): SessionLike {
+    return entry.runtime.session as unknown as SessionLike;
+  }
+
+  private startSweeper(): void {
+    if (this.sweeper) return;
+    this.sweeper = setInterval(() => {
+      const now = Date.now();
+      for (const [key, entry] of this.cache) {
+        if (now - entry.lastAccess > IDLE_MS && !this.session(entry).isStreaming) {
+          void entry.runtime.dispose();
+          this.cache.delete(key);
+        }
+      }
+    }, 60 * 1000);
+    this.sweeper.unref?.();
+  }
+
+  private async ensureDefaultModel(
+    settingsManager: SettingsManager,
+    modelRuntime: ModelRuntime,
+  ): Promise<void> {
+    if (settingsManager.getDefaultModel()) return;
+    const configured = await this.configService.getGlobalDefaultModel();
+    let chosen: { provider: string; id: string } | undefined = configured ?? undefined;
+    if (!chosen) {
+      const first = (await modelRuntime.getAvailable())[0];
+      if (first) chosen = { provider: first.provider, id: first.id };
+    }
+    if (!chosen) throw new Error("没有可用的模型：请配置 models.json 与 auth.json");
+    settingsManager.setDefaultModelAndProvider(chosen.provider, chosen.id);
+    await settingsManager.flush();
+  }
+
+  private resolveInitialModel(
+    sessionManager: SessionManager,
+    settingsManager: SettingsManager,
+    modelRuntime: ModelRuntime,
+  ): AnyModel {
+    const restored = sessionManager.buildSessionContext().model;
+    if (restored) {
+      const restoredModel = modelRuntime.getModel(restored.provider, restored.modelId);
+      if (restoredModel) return restoredModel;
+    }
+
+    const provider = settingsManager.getDefaultProvider();
+    const modelId = settingsManager.getDefaultModel();
+    const fallback = provider && modelId ? modelRuntime.getModel(provider, modelId) : undefined;
+    if (!fallback) {
+      throw new Error(`默认模型不存在: ${provider ?? "(未设置)"}/${modelId ?? "(未设置)"}`);
+    }
+    return fallback;
+  }
+
+  private runtimeFactory(userId: string): CreateAgentSessionRuntimeFactory {
+    return async ({ cwd, sessionManager, sessionStartEvent }) => {
+      const agentDir = this.userSpace.agentDir(userId);
+      const settingsManager = SettingsManager.create(cwd, agentDir);
+      const modelRuntime = await this.configService.createModelRuntime(userId);
+      await this.ensureDefaultModel(settingsManager, modelRuntime);
+      const services = await createAgentSessionServices({
+        cwd,
+        agentDir,
+        settingsManager,
+        modelRuntime,
+      });
+      const model = this.resolveInitialModel(sessionManager, settingsManager, modelRuntime);
+      const enabledModels = settingsManager.getEnabledModels();
+      const scopedModels = enabledModels?.length
+        ? (await resolveModelScopeWithDiagnostics(enabledModels, modelRuntime)).scopedModels
+        : [];
+      return {
+        ...(await createAgentSessionFromServices({
+          services,
+          sessionManager,
+          sessionStartEvent,
+          // 自定义 provider 必须显式传入，避免回退为 unknown/unknown
+          model,
+          scopedModels,
+          customTools: [defineTool({
+            name: "deliver_file",
+            label: "Deliver file",
+            description: "Prepare one existing workspace file to be sent to the user through the current conversation channel. Use only after the user explicitly asks to receive or send a specific file. The path must be an exact workspace-relative path; do not guess when multiple files may match.",
+            promptSnippet: "Prepare a workspace file for explicit user-confirmed delivery",
+            promptGuidelines: [
+              "Use deliver_file only when the user explicitly asks to receive a specific file.",
+              "Pass an exact workspace-relative path. If the target is ambiguous, ask the user which file they mean.",
+              "deliver_file creates a confirmation request; it does not send the file immediately.",
+            ],
+            parameters: Type.Object({
+              path: Type.String({ description: "Exact path relative to the current user workspace" }),
+            }),
+            execute: async (_toolCallId, params) => {
+              const result = await this.fileDelivery.executeDeliveryTool(userId, params.path);
+              return {
+                content: [{ type: "text", text: result.text }],
+                details: result.details,
+              };
+            },
+          })],
+        })),
+        services,
+        diagnostics: services.diagnostics,
+      };
+    };
+  }
+
+  private async createEntry(userId: string): Promise<CacheEntry> {
+    const cwd = this.userSpace.workspace(userId);
+    const agentDir = this.userSpace.agentDir(userId);
+    const runtime = await createAgentSessionRuntime(this.runtimeFactory(userId), {
+      cwd,
+      agentDir,
+      sessionManager: SessionManager.create(cwd, this.userSpace.sessionsDir(userId)),
+    });
+    return { runtime, lastAccess: Date.now() };
+  }
+
+  private async getEntry(userId: string): Promise<CacheEntry> {
+    this.startSweeper();
+    const cached = this.cache.get(userId);
+    if (cached) {
+      cached.lastAccess = Date.now();
+      return cached;
+    }
+    await this.userSpace.ensureHome(userId);
+    const entry = await this.createEntry(userId);
+    this.cache.set(userId, entry);
+    return entry;
+  }
+
+  private enqueueForUser<T>(userId: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.userQueues.get(userId) ?? Promise.resolve();
+    const generation = this.queueGenerations.get(userId) ?? 0;
+    const result = previous.catch(() => undefined).then(async () => {
+      if ((this.queueGenerations.get(userId) ?? 0) !== generation) {
+        throw new QueueCancelledError();
+      }
+      return task();
+    });
+    const tail = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    this.userQueues.set(userId, tail);
+    void tail.then(() => {
+      if (this.userQueues.get(userId) === tail) this.userQueues.delete(userId);
+    });
+    return result;
+  }
+
+  /** 执行一轮对话；同一用户请求自动排队，并可上报当前 assistant 文本完整快照 */
+  async chat(
+    userId: string,
+    text: string,
+    onProgress?: (text: string) => Promise<void>,
+    images?: ImageContent[],
+    expandPromptTemplates = false,
+  ): Promise<ChatReply> {
+    return this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const session = this.session(entry);
+      const settings = entry.runtime.services.settingsManager;
+      const promptImages = settings.getBlockImages() ? undefined : images;
+      const assistantBefore = lastAssistant(session.messages);
+      this.activeOperations.set(userId, "chat");
+      let progressTail = Promise.resolve();
+      let fileDelivery: FileDeliveryProposal | undefined;
+      const unsubscribe = session.subscribe((event) => {
+        if (event.type === "tool_execution_end" && event.toolName === "deliver_file" && !event.isError) {
+          const details = event.result?.details as
+            | { type?: string; proposal?: FileDeliveryProposal }
+            | undefined;
+          if (details?.type === "file_delivery_proposal" && details.proposal) {
+            fileDelivery = details.proposal;
+          }
+          return;
+        }
+        if (
+          !onProgress ||
+          event.type !== "message_update" ||
+          event.assistantMessageEvent.type !== "text_delta"
+        ) return;
+        const snapshot = event.assistantMessageEvent.partial.content
+          .filter((block) => block.type === "text")
+          .map((block) => block.text)
+          .join("")
+          .trim();
+        if (snapshot) {
+          progressTail = progressTail
+            .then(() => onProgress(snapshot))
+            .catch(() => undefined);
+        }
+      });
+      try {
+        await session.prompt(text, {
+          ...(promptImages?.length ? { images: promptImages } : {}),
+          expandPromptTemplates,
+        });
+        const model = session.model;
+        const assistantAfter = lastAssistant(session.messages);
+        return {
+          text: assistantAfter === assistantBefore ? "" : extractAssistantText(session.messages),
+          aborted: assistantAfter !== assistantBefore && assistantAfter?.stopReason === "aborted",
+          generatedAssistant: assistantAfter !== assistantBefore,
+          model: { provider: model?.provider ?? "unknown", id: model?.id ?? "unknown" },
+          context: session.getContextUsage(),
+          fileDelivery,
+        };
+      } finally {
+        unsubscribe?.();
+        await progressTail;
+        if (this.activeOperations.get(userId) === "chat") this.activeOperations.delete(userId);
+      }
+    });
+  }
+
+  /** 立即中止活跃生成，并取消尚未开始的旧队列任务 */
+  async abort(userId: string): Promise<AbortResult> {
+    const previous = this.userQueues.get(userId);
+    this.queueGenerations.set(userId, (this.queueGenerations.get(userId) ?? 0) + 1);
+
+    const entry = this.cache.get(userId);
+    const session = entry ? this.session(entry) : undefined;
+    const operation = this.activeOperations.get(userId);
+    if (operation === "chat") await session?.abort();
+    if (operation === "compact") session?.abortCompaction();
+    return {
+      aborted: operation !== undefined,
+      clearedQueuedRequests: previous !== undefined,
+    };
+  }
+
+  /** 使用当前模型手动压缩上下文 */
+  async compact(userId: string, instructions?: string): Promise<CompactResultInfo> {
+    return this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const session = this.session(entry);
+      if (session.messages.length === 0) throw new Error("当前会话没有可压缩的上下文。");
+      let result: CompactionResult;
+      this.activeOperations.set(userId, "compact");
+      try {
+        result = await session.compact(instructions || undefined);
+      } catch (error) {
+        if (error instanceof Error && error.message.includes("Nothing to compact")) {
+          throw new Error("当前上下文较短，暂不需要压缩。");
+        }
+        throw error;
+      } finally {
+        if (this.activeOperations.get(userId) === "compact") this.activeOperations.delete(userId);
+      }
+      const model = session.model;
+      if (!model) throw new Error("当前会话没有可用模型");
+      return {
+        tokensBefore: result.tokensBefore,
+        estimatedTokensAfter: result.estimatedTokensAfter,
+        context: session.getContextUsage(),
+        model: { provider: model.provider, id: model.id, name: model.name, current: true },
+      };
+    });
+  }
+
+  /** 查看当前模型的实际思考能力和等级 */
+  async getThinking(userId: string): Promise<ThinkingInfo> {
+    return this.enqueueForUser(userId, async () => {
+      const session = this.session(await this.getEntry(userId));
+      const model = session.model;
+      if (!model) throw new Error("当前会话没有可用模型");
+      return {
+        current: session.thinkingLevel,
+        available: session.getAvailableThinkingLevels(),
+        supported: session.supportsThinking(),
+        model: { provider: model.provider, id: model.id, name: model.name, current: true },
+      };
+    });
+  }
+
+  /** 按 pi /thinking 原生语义切换等级；persist=true 等价于选择器的保存默认值操作。 */
+  async setThinking(userId: string, level: ThinkingLevel, persist = false): Promise<ThinkingInfo> {
+    return this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const session = this.session(entry);
+      const model = session.model;
+      if (!model) throw new Error("当前会话没有可用模型");
+      const available = session.getAvailableThinkingLevels();
+      if (!available.includes(level)) {
+        throw new Error(`当前模型不支持思考等级 ${level}。可用等级：${available.join(", ") || "无"}`);
+      }
+      session.setThinkingLevel(level, { persist });
+      return {
+        current: session.thinkingLevel,
+        available: session.getAvailableThinkingLevels(),
+        supported: session.supportsThinking(),
+        model: { provider: model.provider, id: model.id, name: model.name, current: true },
+      };
+    });
+  }
+
+  /** 当前用户 pi runtime 已加载、可由聊天渠道调用的 slash commands。 */
+  async listResourceCommands(userId: string): Promise<ResourceCommandInfo[]> {
+    return this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const session = this.session(entry);
+      const commands: ResourceCommandInfo[] = session.promptTemplates.map((template) => ({
+        name: template.name,
+        description: template.description,
+        kind: "prompt",
+      }));
+      commands.push(...entry.runtime.session.extensionRunner.getRegisteredCommands().map((command) => ({
+        name: command.invocationName,
+        description: command.description,
+        kind: "extension" as const,
+      })));
+      if (entry.runtime.services.settingsManager.getEnableSkillCommands()) {
+        commands.push(...entry.runtime.services.resourceLoader.getSkills().skills.map((skill) => ({
+          name: `skill:${skill.name}`,
+          description: skill.description,
+          kind: "skill" as const,
+        })));
+      }
+      return commands;
+    });
+  }
+
+  async hasResourceCommand(userId: string, name: string): Promise<boolean> {
+    const normalized = name.toLowerCase();
+    return (await this.listResourceCommands(userId)).some((command) => command.name.toLowerCase() === normalized);
+  }
+
+  /** 聊天服务安全白名单设置；值全部来自 pi SettingsManager/AgentSession。 */
+  async getSafeSettings(userId: string): Promise<SafeSettingsInfo> {
+    return this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const session = this.session(entry);
+      const settings = entry.runtime.services.settingsManager;
+      return {
+        autoCompact: session.autoCompactionEnabled,
+        autoRetry: settings.getRetryEnabled(),
+        blockImages: settings.getBlockImages(),
+        enableSkillCommands: settings.getEnableSkillCommands(),
+      };
+    });
+  }
+
+  /** 直接调用 pi setter，并 flush 用户 settings.json。 */
+  async setSafeSetting(userId: string, key: SafeSettingKey, enabled: boolean): Promise<SafeSettingsInfo> {
+    await this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const session = this.session(entry);
+      const settings = entry.runtime.services.settingsManager;
+      if (key === "autoCompact") session.setAutoCompactionEnabled(enabled);
+      else if (key === "autoRetry") {
+        settings.setRetryEnabled(enabled);
+        session.setAutoRetryEnabled(enabled);
+      } else if (key === "blockImages") settings.setBlockImages(enabled);
+      else settings.setEnableSkillCommands(enabled);
+      await settings.flush();
+      entry.lastAccess = Date.now();
+    });
+    return this.getSafeSettings(userId);
+  }
+
+  /** 返回 pi enabledModels 与当前 session scopedModels 的统一状态。 */
+  async getModelScope(userId: string): Promise<ModelScopeInfo> {
+    return this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const session = this.session(entry);
+      const { modelRuntime, settingsManager } = entry.runtime.services;
+      const models = [...modelRuntime.getAvailableSnapshot()];
+      const configuredPatterns = settingsManager.getEnabledModels();
+      const resolved = configuredPatterns?.length
+        ? await resolveModelScopeWithDiagnostics(configuredPatterns, modelRuntime)
+        : { scopedModels: [], diagnostics: [] };
+      const activeIds = session.scopedModels.length > 0
+        ? new Set(session.scopedModels.map((item) => `${item.model.provider}/${item.model.id}`))
+        : undefined;
+      return {
+        models: models.map((model) => ({
+          provider: model.provider,
+          id: model.id,
+          name: model.name,
+          current: model.provider === session.model?.provider && model.id === session.model?.id,
+          enabled: activeIds ? activeIds.has(`${model.provider}/${model.id}`) : true,
+        })),
+        allEnabled: !activeIds,
+        configuredPatterns: configuredPatterns ? [...configuredPatterns] : undefined,
+        diagnostics: resolved.diagnostics.map((item) => item.message),
+      };
+    });
+  }
+
+  /** 等价于 pi scoped-models 选择器 onChange：立即更新当前 session，不持久化。 */
+  async toggleScopedModel(userId: string, provider: string, modelId: string): Promise<ModelScopeInfo> {
+    await this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const session = this.session(entry);
+      const allModels = [...entry.runtime.services.modelRuntime.getAvailableSnapshot()];
+      const target = allModels.find((model) => model.provider === provider && model.id === modelId);
+      if (!target) throw backendError("model.not_found", `模型不存在或当前不可用：${provider}/${modelId}`);
+      const enabledIds = new Set(
+        session.scopedModels.length > 0
+          ? session.scopedModels.map((item) => `${item.model.provider}/${item.model.id}`)
+          : allModels.map((model) => `${model.provider}/${model.id}`),
+      );
+      const targetId = `${provider}/${modelId}`;
+      if (enabledIds.has(targetId)) {
+        if (enabledIds.size === 1) throw new Error("至少需要保留一个模型；如需恢复全部模型，请使用重置。");
+        enabledIds.delete(targetId);
+      } else {
+        enabledIds.add(targetId);
+      }
+      if (enabledIds.size === allModels.length) {
+        session.setScopedModels([]);
+      } else {
+        const patterns = [...enabledIds];
+        const resolved = await resolveModelScopeWithDiagnostics(patterns, entry.runtime.services.modelRuntime);
+        session.setScopedModels(resolved.scopedModels.map((item) => ({
+          model: item.model,
+          thinkingLevel: item.thinkingLevel,
+        })));
+      }
+      entry.lastAccess = Date.now();
+    });
+    return this.getModelScope(userId);
+  }
+
+  /** 等价于 pi scoped-models 选择器 onPersist。 */
+  async saveModelScope(userId: string): Promise<ModelScopeInfo> {
+    await this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const session = this.session(entry);
+      const patterns = session.scopedModels.length > 0
+        ? session.scopedModels.map((item) => `${item.model.provider}/${item.model.id}${item.thinkingLevel ? `:${item.thinkingLevel}` : ""}`)
+        : undefined;
+      entry.runtime.services.settingsManager.setEnabledModels(patterns);
+      await entry.runtime.services.settingsManager.flush();
+      entry.lastAccess = Date.now();
+    });
+    return this.getModelScope(userId);
+  }
+
+  /** 全部启用并按 pi 语义清除 enabledModels。 */
+  async resetModelScope(userId: string, persist: boolean): Promise<ModelScopeInfo> {
+    await this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      this.session(entry).setScopedModels([]);
+      if (persist) {
+        entry.runtime.services.settingsManager.setEnabledModels(undefined);
+        await entry.runtime.services.settingsManager.flush();
+      }
+      entry.lastAccess = Date.now();
+    });
+    return this.getModelScope(userId);
+  }
+
+  /** 返回 pi 当前会话 scope 内的模型；未设置 scope 时返回全部可用模型 */
+  async listModels(userId: string): Promise<ModelInfo[]> {
+    return this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const session = this.session(entry);
+      const current = session.model;
+      const available = session.scopedModels.length > 0
+        ? session.scopedModels.map((item) => item.model)
+        : await entry.runtime.services.modelRuntime.getAvailable();
+      return available.map((model) => ({
+        provider: model.provider,
+        id: model.id,
+        name: model.name,
+        current: model.provider === current?.provider && model.id === current?.id,
+      }));
+    });
+  }
+
+  /** 按 pi /model 原生语义切换模型；persist=true 等价于选择器的保存默认值操作。 */
+  async switchModel(userId: string, provider: string, modelId: string, persist = false): Promise<ModelInfo> {
+    return this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const { modelRuntime } = entry.runtime.services;
+      const model = modelRuntime.getModel(provider, modelId);
+      if (!model) throw backendError("model.not_found", `模型不存在: ${provider}/${modelId}`);
+      const scoped = this.session(entry).scopedModels;
+      if (
+        scoped.length > 0 &&
+        !scoped.some((item) => item.model.provider === model.provider && item.model.id === model.id)
+      ) {
+        throw backendError("model.out_of_scope", `模型不在当前会话允许的模型范围内: ${provider}/${modelId}`);
+      }
+      const hasAuth =
+        modelRuntime.hasConfiguredAuth(provider) || (await modelRuntime.checkAuth(provider)) !== undefined;
+      if (!hasAuth) throw backendError("auth.required", `模型 ${provider}/${modelId} 没有可用凭据`);
+
+      await this.session(entry).setModel(model, { persist });
+      entry.lastAccess = Date.now();
+      return { provider, id: modelId, name: model.name, current: true };
+    });
+  }
+
+  /** 列出 pi ModelRuntime 实际注册的登录方式。 */
+  async listLoginMethods(userId: string): Promise<LoginMethodInfo[]> {
+    return this.enqueueForUser(userId, async () => {
+      await this.userSpace.ensureHome(userId);
+      const runtime = await this.configService.createModelRuntime(userId);
+      const methods: LoginMethodInfo[] = [];
+      for (const provider of runtime.getProviders()) {
+        const status = runtime.getProviderAuthStatus(provider.id).configured;
+        if (provider.auth.oauth) {
+          methods.push({
+            providerId: provider.id,
+            providerName: provider.name,
+            type: "oauth",
+            configured: status,
+            interactive: true,
+          });
+        }
+        if (provider.auth.apiKey) {
+          methods.push({
+            providerId: provider.id,
+            providerName: provider.name,
+            type: "api_key",
+            configured: status,
+            interactive: Boolean(provider.auth.apiKey.login),
+          });
+        }
+      }
+      return methods.sort((a, b) => a.providerName.localeCompare(b.providerName));
+    });
+  }
+
+  /** 直接复用 pi ModelRuntime.login()；所有 prompt 都必须经请求级安全控制面处理。 */
+  async login(
+    userId: string,
+    providerId: string,
+    type: "api_key" | "oauth",
+    prompt: (request: BackendAuthPrompt) => Promise<string>,
+    notify: (event: BackendAuthEvent) => Promise<void>,
+  ): Promise<LoginMethodInfo> {
+    return this.enqueueForUser(userId, async () => {
+      await this.userSpace.ensureHome(userId);
+      const runtime = await this.configService.createModelRuntime(userId);
+      const provider = runtime.getProvider(providerId);
+      if (!provider) throw backendError("model.not_found", `供应商不存在：${providerId}`);
+      const supported = type === "oauth" ? provider.auth.oauth : provider.auth.apiKey?.login;
+      if (!supported) throw new Error(`供应商 ${providerId} 不支持可交互的 ${type === "oauth" ? "OAuth" : "API Key"} 登录。`);
+      await runtime.login(providerId, type, {
+        signal: AbortSignal.timeout(10 * 60 * 1000),
+        prompt,
+        notify: (event) => {
+          void notify(event).catch((error) => {
+            console.warn(`[auth] 无法展示 ${providerId} 登录进度:`, error);
+          });
+        },
+      });
+      await runtime.refresh({ providers: [providerId], signal: AbortSignal.timeout(15_000) });
+      const cached = this.cache.get(userId);
+      if (cached) {
+        this.cache.delete(userId);
+        await cached.runtime.dispose();
+      }
+      return {
+        providerId,
+        providerName: provider.name,
+        type,
+        configured: true,
+        interactive: true,
+      };
+    });
+  }
+
+  /** 列出 pi login 保存的用户凭据；环境变量和 models.json 内配置不会出现在这里。 */
+  async listStoredCredentials(userId: string): Promise<StoredCredentialInfo[]> {
+    return this.enqueueForUser(userId, async () => {
+      await this.userSpace.ensureHome(userId);
+      const runtime = await this.configService.createModelRuntime(userId);
+      const credentials = await runtime.listCredentials({ signal: AbortSignal.timeout(15_000) });
+      return credentials.map((item) => ({
+        providerId: item.providerId,
+        providerName: runtime.getProvider(item.providerId)?.name ?? item.providerId,
+        type: item.type,
+      }));
+    });
+  }
+
+  /** 直接复用 pi ModelRuntime.logout() 删除用户存储凭据。 */
+  async logout(userId: string, providerId: string): Promise<StoredCredentialInfo> {
+    return this.enqueueForUser(userId, async () => {
+      await this.userSpace.ensureHome(userId);
+      const runtime = await this.configService.createModelRuntime(userId);
+      const credentials = await runtime.listCredentials({ signal: AbortSignal.timeout(15_000) });
+      const credential = credentials.find((item) => item.providerId === providerId);
+      if (!credential) throw new Error(`没有已保存的供应商用户凭据：${providerId}`);
+      const result: StoredCredentialInfo = {
+        providerId,
+        providerName: runtime.getProvider(providerId)?.name ?? providerId,
+        type: credential.type,
+      };
+      await runtime.logout(providerId, { signal: AbortSignal.timeout(15_000) });
+      const cached = this.cache.get(userId);
+      if (cached) {
+        this.cache.delete(userId);
+        await cached.runtime.dispose();
+      }
+      return result;
+    });
+  }
+
+  async getCurrentModel(userId: string): Promise<ModelInfo> {
+    return this.enqueueForUser(userId, async () => {
+      const model = this.session(await this.getEntry(userId)).model;
+      if (!model) throw new Error("当前会话没有可用模型");
+      return { provider: model.provider, id: model.id, name: model.name, current: true };
+    });
+  }
+
+  async getSessionStats(userId: string): Promise<SessionStatsInfo> {
+    return this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const session = this.session(entry);
+      const stats = session.getSessionStats();
+      const entries = entry.runtime.session.sessionManager.getEntries() as SessionEntry[];
+      return {
+        ...stats,
+        sessionName: session.sessionName,
+        usageBreakdown: this.projectUsageBreakdown(entries),
+        cacheWaste: this.projectCacheWaste(entries, entry.runtime.services.modelRuntime),
+      };
+    });
+  }
+
+  /** pi /session 的 provider/model 费用拆分口径；公开 API 未导出其内部 formatter。 */
+  private projectUsageBreakdown(entries: SessionEntry[]): SessionUsageBreakdownInfo[] {
+    const totals = new Map<string, { cost: number; tokens: number }>();
+    for (const entry of entries) {
+      let key: string | undefined;
+      let usage: import("@earendil-works/pi-ai").Usage | undefined;
+      if (entry.type === "message" && entry.message.role === "assistant") {
+        key = `${entry.message.provider}/${entry.message.responseModel ?? entry.message.model}`;
+        usage = entry.message.usage;
+      } else if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.usage) {
+        key = "工具/摘要";
+        usage = entry.message.usage;
+      } else if ((entry.type === "branch_summary" || entry.type === "compaction") && entry.usage) {
+        key = "工具/摘要";
+        usage = entry.usage;
+      }
+      if (!key || !usage) continue;
+      const current = totals.get(key) ?? { cost: 0, tokens: 0 };
+      current.cost += usage.cost.total;
+      current.tokens += usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
+      totals.set(key, current);
+    }
+    return [...totals.entries()]
+      .map(([key, value]) => ({ key, ...value }))
+      .filter((item) => item.cost > 0 || item.tokens > 0)
+      .sort((a, b) => b.cost - a.cost);
+  }
+
+  /** pi 0.84.4 cache re-billed 口径投影：摘要/压缩后重置，忽略 <=1024 token 噪声。 */
+  private projectCacheWaste(entries: SessionEntry[], models: ModelRuntime): NonNullable<SessionStatsInfo["cacheWaste"]> {
+    let previous: { promptTokens: number; modelKey: string; timestamp: number; reportedCache: boolean } | undefined;
+    const totals = { missedTokens: 0, missedCost: 0, missCount: 0 };
+    for (const entry of entries) {
+      if (entry.type === "compaction" || entry.type === "branch_summary") {
+        previous = undefined;
+        continue;
+      }
+      if (entry.type !== "message" || entry.message.role !== "assistant") continue;
+      const message = entry.message;
+      const usage = message.usage;
+      const promptTokens = usage.input + usage.cacheRead + usage.cacheWrite;
+      if (previous && promptTokens > 0 && (usage.cacheRead + usage.cacheWrite > 0 || previous.reportedCache)) {
+        const missedTokens = Math.min(previous.promptTokens, promptTokens) - usage.cacheRead;
+        if (missedTokens > 1024) {
+          const paidTokens = usage.input + usage.cacheWrite;
+          const paidPerToken = paidTokens > 0
+            ? (usage.cost.input + usage.cost.cacheWrite) / paidTokens
+            : 0;
+          const readPerToken = usage.cacheRead > 0
+            ? usage.cost.cacheRead / usage.cacheRead
+            : (models.getModel(message.provider, message.model)?.cost.cacheRead ?? 0) / 1_000_000;
+          totals.missedTokens += missedTokens;
+          totals.missedCost += missedTokens * Math.max(0, paidPerToken - readPerToken);
+          totals.missCount += 1;
+        }
+      }
+      if (promptTokens > 0) {
+        previous = {
+          promptTokens,
+          modelKey: `${message.provider}/${message.model}`,
+          timestamp: message.timestamp,
+          reportedCache: (previous?.reportedCache ?? false) || usage.cacheRead + usage.cacheWrite > 0,
+        };
+      }
+    }
+    return totals;
+  }
+
+  async getSessionStatus(userId: string): Promise<SessionStatusInfo> {
+    return this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const session = this.session(entry);
+      const model = session.model;
+      if (!model) throw new Error("当前会话没有可用模型");
+      return {
+        id: session.sessionId,
+        file: session.sessionFile,
+        name: session.sessionName,
+        model: { provider: model.provider, id: model.id, name: model.name, current: true },
+        context: session.getContextUsage(),
+      };
+    });
+  }
+
+  /** 列出当前用户工作区的历史会话，最近修改优先 */
+  async listSessions(userId: string): Promise<SavedSessionInfo[]> {
+    return this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const currentPath = this.session(entry).sessionFile;
+      const sessions: SessionInfo[] = await SessionManager.list(
+        this.userSpace.workspace(userId),
+        this.userSpace.sessionsDir(userId),
+      );
+      return sessions
+        .sort((a, b) => b.modified.getTime() - a.modified.getTime())
+        .slice(0, MAX_RESUME_SESSIONS)
+        .map((session) => ({
+          id: session.id,
+          path: session.path,
+          name: session.name,
+          firstMessage: session.firstMessage,
+          messageCount: session.messageCount,
+          created: session.created,
+          modified: session.modified,
+          current: session.path === currentPath,
+        }));
+    });
+  }
+
+  /** 查看当前会话名称 */
+  async getSessionName(userId: string): Promise<string | undefined> {
+    return this.enqueueForUser(userId, async () =>
+      this.session(await this.getEntry(userId)).sessionName,
+    );
+  }
+
+  /** 按 pi /name 语义设置当前会话名称 */
+  async setSessionName(userId: string, name: string): Promise<string> {
+    return this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const session = this.session(entry);
+      session.setSessionName(name);
+      entry.lastAccess = Date.now();
+      return session.sessionName ?? name;
+    });
+  }
+
+  /** 返回 pi 可用于 /fork 的历史用户消息 */
+  async listForkPoints(userId: string): Promise<ForkPointInfo[]> {
+    return this.enqueueForUser(userId, async () => {
+      const session = this.session(await this.getEntry(userId));
+      return session.getUserMessagesForForking().slice(-MAX_FORK_POINTS);
+    });
+  }
+
+  /** 从指定用户消息之前创建独立会话，与 pi /fork 核心语义一致 */
+  async forkSession(userId: string, entryId: string): Promise<ForkResultInfo> {
+    return this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const point = this.session(entry)
+        .getUserMessagesForForking()
+        .find((item) => item.entryId === entryId);
+      if (!point) throw backendError("session.not_found", "分叉位置不存在或不属于当前会话。");
+
+      const result = await entry.runtime.fork(entryId);
+      if (result.cancelled) throw new Error("会话分叉已取消。");
+      entry.lastAccess = Date.now();
+      const session = this.session(entry);
+      const model = session.model;
+      if (!model) throw new Error("分叉后的会话没有可用模型");
+      return {
+        id: session.sessionId,
+        file: session.sessionFile,
+        name: session.sessionName,
+        model: { provider: model.provider, id: model.id, name: model.name, current: true },
+        context: session.getContextUsage(),
+        selectedText: result.selectedText,
+      };
+    });
+  }
+
+  /** 从当前叶节点克隆为独立会话，与 pi /clone 核心语义一致 */
+  async cloneSession(userId: string): Promise<SessionStatusInfo> {
+    return this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const leafId = this.session(entry).sessionManager.getLeafId();
+      if (!leafId) throw new Error("当前会话还没有可克隆的内容。");
+
+      const result = await entry.runtime.fork(leafId, { position: "at" });
+      if (result.cancelled) throw new Error("会话克隆已取消。");
+      entry.lastAccess = Date.now();
+      const session = this.session(entry);
+      const model = session.model;
+      if (!model) throw new Error("克隆后的会话没有可用模型");
+      return {
+        id: session.sessionId,
+        file: session.sessionFile,
+        name: session.sessionName,
+        model: { provider: model.provider, id: model.id, name: model.name, current: true },
+        context: session.getContextUsage(),
+      };
+    });
+  }
+
+  /** pi /tree 是否跳过“生成分支摘要”询问；只读取公开设置。 */
+  async getBranchSummarySkipPrompt(userId: string): Promise<boolean> {
+    return this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      return entry.runtime.services.settingsManager.getBranchSummarySkipPrompt();
+    });
+  }
+
+  /** 列出当前会话树节点，保持 pi 树结构顺序 */
+  async listTreePoints(userId: string): Promise<TreePointInfo[]> {
+    return this.enqueueForUser(userId, async () => {
+      const session = this.session(await this.getEntry(userId));
+      const leafId = session.sessionManager.getLeafId();
+      const points: TreePointInfo[] = [];
+      const visit = (nodes: ReturnType<SessionLike["sessionManager"]["getTree"]>, depth: number) => {
+        for (const node of nodes) {
+          points.push({
+            entryId: node.entry.id,
+            depth,
+            current: node.entry.id === leafId,
+            label: treeEntryLabel(node.entry, node.label).slice(0, 120),
+          });
+          visit(node.children as ReturnType<SessionLike["sessionManager"]["getTree"]>, depth + 1);
+        }
+      };
+      visit(session.sessionManager.getTree(), 0);
+      return points.slice(-100);
+    });
+  }
+
+  /** 在当前会话文件内切换树节点；默认不生成被放弃分支的摘要 */
+  async navigateTree(
+    userId: string,
+    entryId: string,
+    options?: { summarize?: boolean; customInstructions?: string },
+  ): Promise<TreeNavigateResultInfo> {
+    return this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const session = this.session(entry);
+      const points = session.sessionManager.getTree();
+      const contains = (nodes: typeof points): boolean => nodes.some(
+        (node) => node.entry.id === entryId || contains(node.children as typeof points),
+      );
+      if (!contains(points)) throw backendError("session.not_found", "会话树节点不存在或不属于当前会话。");
+      if (session.sessionManager.getLeafId() === entryId) throw new Error("当前已经位于该节点。");
+
+      const result = await session.navigateTree(entryId, {
+        summarize: options?.summarize ?? false,
+        customInstructions: options?.customInstructions,
+      });
+      if (result.cancelled) throw new Error("会话树切换已取消。");
+      if (result.aborted) throw new Error("会话树切换已中止。");
+      entry.lastAccess = Date.now();
+      const model = session.model;
+      if (!model) throw new Error("切换后的会话没有可用模型");
+      return {
+        id: session.sessionId,
+        file: session.sessionFile,
+        name: session.sessionName,
+        model: { provider: model.provider, id: model.id, name: model.name, current: true },
+        context: session.getContextUsage(),
+        editorText: result.editorText,
+      };
+    });
+  }
+
+  /** 导出当前会话到用户工作区，不自动外发 */
+  async exportSession(
+    userId: string,
+    outputPath: string,
+    format: "html" | "jsonl",
+  ): Promise<ExportResultInfo> {
+    return this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const output = await this.userSpace.resolveWorkspaceOutputPath(userId, outputPath);
+      const path = format === "jsonl"
+        ? this.session(entry).exportToJsonl(output.path)
+        : await this.session(entry).exportToHtml(output.path);
+      entry.lastAccess = Date.now();
+      return { path, relativePath: output.relativePath, format };
+    });
+  }
+
+  /** 从已校验的用户工作区 JSONL 导入并替换当前会话 */
+  async importSession(userId: string, inputPath: string): Promise<SessionStatusInfo> {
+    return this.enqueueForUser(userId, async () => {
+      const input = await this.userSpace.readWorkspaceFile(userId, inputPath);
+      if (!input.relativePath.toLowerCase().endsWith(".jsonl")) {
+        throw new Error("只能导入 .jsonl 会话文件。");
+      }
+      const entry = await this.getEntry(userId);
+      const result = await entry.runtime.importFromJsonl(
+        input.path,
+        this.userSpace.workspace(userId),
+      );
+      if (result.cancelled) throw new Error("会话导入已取消。");
+      entry.lastAccess = Date.now();
+      const session = this.session(entry);
+      const model = session.model;
+      if (!model) throw new Error("导入后的会话没有可用模型");
+      return {
+        id: session.sessionId,
+        file: session.sessionFile,
+        name: session.sessionName,
+        model: { provider: model.provider, id: model.id, name: model.name, current: true },
+        context: session.getContextUsage(),
+      };
+    });
+  }
+
+  /** 丢弃当前用户缓存；下次请求按最新 models.json/auth.json 重建 runtime。 */
+  async invalidate(userId: string): Promise<void> {
+    const entry = this.cache.get(userId);
+    if (!entry) return;
+    this.cache.delete(userId);
+    await entry.runtime.dispose();
+  }
+
+  /** 重载当前用户的 pi 资源，不重启共享 daemon */
+  async reload(userId: string): Promise<void> {
+    await this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      await this.session(entry).reload();
+      entry.lastAccess = Date.now();
+    });
+  }
+
+  /** 通过用户会话列表中的稳定 session id 恢复历史会话 */
+  async resumeSession(userId: string, sessionId: string): Promise<SessionStatusInfo> {
+    return this.enqueueForUser(userId, async () => {
+      const sessions = await SessionManager.list(
+        this.userSpace.workspace(userId),
+        this.userSpace.sessionsDir(userId),
+      );
+      const selected = sessions.find((session) => session.id === sessionId);
+      if (!selected) throw backendError("session.not_found", "会话不存在或不属于当前用户。");
+
+      const entry = await this.getEntry(userId);
+      const result = await entry.runtime.switchSession(selected.path, {
+        cwdOverride: this.userSpace.workspace(userId),
+      });
+      if (result.cancelled) throw new Error("会话恢复已取消。");
+      entry.lastAccess = Date.now();
+      const session = this.session(entry);
+      const model = session.model;
+      if (!model) throw new Error("恢复后的会话没有可用模型");
+      return {
+        id: session.sessionId,
+        file: session.sessionFile,
+        name: session.sessionName,
+        model: { provider: model.provider, id: model.id, name: model.name, current: true },
+        context: session.getContextUsage(),
+      };
+    });
+  }
+
+  /** 使用 runtime 正确创建新会话并触发扩展生命周期 */
+  async resetSession(userId: string): Promise<void> {
+    await this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const result = await entry.runtime.newSession();
+      if (result.cancelled) throw new Error("新会话创建已取消。");
+      entry.lastAccess = Date.now();
+    });
+  }
+
+  async shutdown(): Promise<void> {
+    if (this.sweeper) clearInterval(this.sweeper);
+    await Promise.allSettled(this.userQueues.values());
+    this.userQueues.clear();
+    this.queueGenerations.clear();
+    this.activeOperations.clear();
+    for (const runtime of this.userRuntimes.values()) runtime.invalidateFromBackend();
+    this.userRuntimes.clear();
+    await Promise.allSettled([...this.cache.values()].map((entry) => entry.runtime.dispose()));
+    this.cache.clear();
+  }
+}

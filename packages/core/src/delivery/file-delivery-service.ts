@@ -1,7 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
 import { basename } from "node:path";
-import { Type } from "typebox";
-import { defineTool, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { OutgoingAttachment } from "../adapter/types.js";
 import type { UserSpace } from "../userspace/user-space.js";
 
@@ -114,30 +112,14 @@ export class FileDeliveryService {
     return true;
   }
 
-  createTool(userId: string): ToolDefinition {
-    return defineTool({
-      name: "deliver_file",
-      label: "Deliver file",
-      description: "Prepare one existing workspace file to be sent to the user through the current conversation channel. Use only after the user explicitly asks to receive or send a specific file. The path must be an exact workspace-relative path; do not guess when multiple files may match.",
-      promptSnippet: "Prepare a workspace file for explicit user-confirmed delivery",
-      promptGuidelines: [
-        "Use deliver_file only when the user explicitly asks to receive a specific file.",
-        "Pass an exact workspace-relative path. If the target is ambiguous, ask the user which file they mean.",
-        "deliver_file creates a confirmation request; it does not send the file immediately.",
-      ],
-      parameters: Type.Object({
-        path: Type.String({ description: "Exact path relative to the current user workspace" }),
-      }),
-      execute: async (_toolCallId, params) => {
-        const proposal = await this.propose(userId, params.path);
-        return {
-          content: [{
-            type: "text",
-            text: `Prepared ${proposal.relativePath} for delivery. The user must confirm before it is sent.`,
-          }],
-          details: { type: "file_delivery_proposal", proposal },
-        };
-      },
-    });
+  async executeDeliveryTool(userId: string, relativePath: string): Promise<{
+    text: string;
+    details: { type: "file_delivery_proposal"; proposal: FileDeliveryProposal };
+  }> {
+    const proposal = await this.propose(userId, relativePath);
+    return {
+      text: `Prepared ${proposal.relativePath} for delivery. The user must confirm before it is sent.`,
+      details: { type: "file_delivery_proposal", proposal },
+    };
   }
 }

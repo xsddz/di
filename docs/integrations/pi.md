@@ -6,17 +6,20 @@
 
 ## 一、当前集成状态
 
-当前尚未存在独立的 `PiAgentBackend` 类。主要封装位置：
+顶层 `AgentBackend` Port 和独立 `PiAgentBackend` 已落地。主要封装位置：
 
 | 位置 | 职责 |
 |------|------|
-| `ChatService` | 用户 runtime 缓存、队列、session、模型、思考、scope、认证、设置、资源命令和统计 |
-| `ConfigService` | `ModelRuntime` 创建、全局/用户模型合并、默认模型 |
+| `backend/agent-backend.ts` | Core 使用的 `AgentBackend` 与用户绑定 `UserAgentRuntime` 接口 |
+| `backend/types.ts` | capability、认证、模型、会话和对话 DTO |
+| `backend/pi/pi-agent-backend.ts` | pi runtime 缓存、队列、session、模型、思考、scope、认证、设置、资源命令和统计 |
+| `backend/pi/pi-user-agent-runtime.ts` | 将多用户 pi 实现绑定为不可跨用户调用、可失效的用户 runtime handle |
+| `ConfigService` | `ModelRuntime` 创建、全局/用户模型合并、默认模型；仍属于待收口的 pi 耦合点 |
 | `ChainedCredentialStore` | 用户凭据优先、全局兜底、用户级写入和 logout 边界 |
-| `CommandService` | pi 同名命令的参数与渠道交互适配 |
-| `PiService` | 身份、命令/聊天路由和结构化 action 分发 |
+| `CommandService` | 通过 `AgentBackend.openUserRuntime()` 使用用户绑定 runtime，负责命令参数与渠道交互适配 |
+| `PiService` | 注入默认或替代 Backend，负责身份、命令/聊天路由和结构化 action 分发 |
 
-渠道 Adapter 不直接依赖 pi。当前替换 pi 的主要工作量集中在 Core 内部，而不是渠道层。
+渠道 Adapter 不直接依赖 pi。替换实现可以通过 `PiServiceOptions.backend` 注入，但 Provider 配置、细粒度 runtime/session 子 Port 和数据迁移仍需继续解耦。
 
 ## 二、Runtime 创建映射
 
@@ -181,7 +184,7 @@ DI `/provider`、`/admin`、远程 `/abort` 是 pi 缺失的服务能力。
 
 升级 pi 时重点检查：
 
-1. `ChatService.SessionLike` 对 `AgentSession` 结构的投影；
+1. `PiAgentBackend.SessionLike` 对 `AgentSession` 结构的投影；
 2. `AgentSessionRuntime` 的 session 替换和 dispose 行为；
 3. `runtime.services` 中 `modelRuntime/settingsManager/resourceLoader`；
 4. `AgentSessionEvent` 的 `message_update` 与 tool event；
@@ -229,4 +232,4 @@ DI `/provider`、`/admin`、远程 `/abort` 是 pi 缺失的服务能力。
 - Prompt/Skill/Extension 的替代机制或 capability=false；
 - 现有 pi 用户数据迁移方案。
 
-当前没有第二 backend，且 Port 尚未正式提取，因此替换仍是中大型改造。协议文档的作用是让影响可枚举、可测试，而不是承诺零成本替换。
+当前顶层 Port 已提取并可注入替代实现，但没有第二个完整 backend，细粒度 runtime/session Port、Provider 配置解耦和数据迁移仍未完成，因此完整替换仍是中大型改造。协议文档的作用是让影响可枚举、可测试，而不是承诺零成本替换。

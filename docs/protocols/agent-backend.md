@@ -2,7 +2,7 @@
 
 本文定义 DI Core 对底层 Agent 引擎的稳定能力需求。pi 是当前第一个实现，但本协议不以 pi 的类名、TUI 控件或配置文件结构作为抽象边界。
 
-> 状态：草案。当前 `ChatService` 已集中封装主要 pi 行为，但 TypeScript Port 尚未完全提取；协议用于指导后续重构、pi 升级评估和替换实现。
+> 状态：草案。顶层 `AgentBackend` Port、capability、错误类型和默认 `PiAgentBackend` 已落地；用户 runtime/session 子 Port 与完整符合性测试仍在提取。
 
 ## 一、目标与边界
 
@@ -64,6 +64,7 @@ interface AgentBackendCapabilities {
     discovery: boolean;
   };
   authentication: Array<"oauth" | "device_code" | "api_key" | "ambient">;
+  settings: boolean;
   resources: {
     promptTemplates: boolean;
     skills: boolean;
@@ -367,15 +368,22 @@ capability.unsupported
 当前代码已经做到：
 
 - 渠道不直接依赖 pi；
-- pi runtime 创建和主要行为集中在 `ChatService` / `ConfigService`；
-- CommandService 依赖稳定的业务方法而不是渠道 SDK；
+- `AgentBackend`、`UserAgentRuntime`、`AgentBackendCapabilities` 和稳定 `BackendError` 类型已落地；
+- `PiService` 与 `CommandService` 只依赖 Backend Port，并支持构造时注入替代实现；
+- `openUserRuntime()` 返回用户绑定 handle，重复 `dispose()` 安全，释放后操作返回 `runtime.invalidated`；
+- 默认 pi 实现集中在 `packages/core/src/backend/pi/PiAgentBackend` 和 `PiUserAgentRuntime`；
+- 命令帮助和执行入口会依据 capability 隐藏或拒绝不支持的会话、模型和对话能力；
+- `BaseAgentBackend` / `BaseUserAgentRuntime` 为测试实现和未来 backend 提供统一 unsupported 行为；
+- 基础符合性测试已覆盖 capability、用户 runtime、unsupported、释放失效和 Backend 注入；
 - 多数 pi 同名命令通过公开 API 映射。
 
 尚未做到：
 
-- `AgentBackend`、`UserAgentRuntime` 等 TypeScript Port 尚未正式落地；
-- `ChatService` 仍直接持有 pi runtime 和 session 类型；
+- `ConversationSession` 以及模型/认证/资源等更细粒度子 Port 尚未独立落地；
+- `PiAgentBackend` 内部仍直接持有 pi runtime、session、settings 和 model 类型；
+- `ConfigService` 与 `ProviderService` 仍有 pi `ModelRuntime` / provider 配置耦合；
 - pi 文件格式仍是当前持久化契约；
-- 尚无第二个 backend 或完整 backend conformance suite。
+- 尚无第二个完整 backend；当前只有基础 conformance suite，尚未覆盖真实 session、流式、认证和多用户隔离全集；
+- 稳定错误类型已定义，但 pi 原始异常尚未全部映射为稳定错误码。
 
-因此当前应描述为“具备提取边界”，而不是“已可无成本替换 pi”。
+因此当前应描述为“顶层可注入边界已成立，内部子边界和可验证替换能力仍未完成”。
