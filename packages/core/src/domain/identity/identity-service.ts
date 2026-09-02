@@ -5,7 +5,7 @@
  * - users:      内部用户（家目录、会话、配置跟随 user_id）
  * - identities: 渠道身份绑定（platform + platformUserId 唯一）
  *
- * 详见 docs/00-overview.md §3.1。
+ * 详见 docs/overview.md §3.1。
  */
 import { randomBytes } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";

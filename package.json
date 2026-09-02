@@ -11,6 +11,7 @@
   "scripts": {
     "dev:daemon": "tsx apps/daemon/src/main.ts",
     "dev:cli": "tsx apps/cli/src/main.ts",
+    "clean": "rm -rf packages/core/dist apps/daemon/dist apps/cli/dist packages/core/tsconfig.tsbuildinfo apps/daemon/tsconfig.tsbuildinfo apps/cli/tsconfig.tsbuildinfo",
     "build": "tsc -b packages/core apps/daemon apps/cli",
     "typecheck": "tsc -b packages/core apps/daemon apps/cli",
     "test": "tsx --test packages/core/test/**/*.test.ts"

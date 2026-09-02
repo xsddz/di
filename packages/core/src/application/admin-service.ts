@@ -1,5 +1,5 @@
 /**
- * AdminService：管理操作的唯一实现（docs/00-overview.md §3.5）。
+ * AdminService：管理操作的唯一实现（docs/overview.md §3.5）。
  *
  * 终端命令、对话命令（/admin*）、独立控制台（后续）都是本服务的薄壳。
  * MVP 命令集：model list / user list / user merge；其余在阶段 2 补齐。
