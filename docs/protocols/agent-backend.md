@@ -2,7 +2,7 @@
 
 本文定义 DI Core 对底层 Agent 引擎的稳定能力需求。pi 是当前第一个实现，但本协议不以 pi 的类名、TUI 控件或配置文件结构作为抽象边界。
 
-> 状态：草案。顶层 `AgentBackend` Port、capability、错误类型和默认 `PiAgentBackend` 已落地；用户 runtime/session 子 Port 与完整符合性测试仍在提取。
+> 状态：v1 草案。`AgentBackend`、用户绑定 `UserAgentRuntime`、组合子 Port、capability、稳定错误和默认 pi 实现均已落地；完整行为符合性套件仍在补充。
 
 ## 一、目标与边界
 
@@ -61,7 +61,6 @@ interface AgentBackendCapabilities {
     persistentDefault: boolean;
     thinking: boolean;
     scopedModels: boolean;
-    discovery: boolean;
   };
   authentication: Array<"oauth" | "device_code" | "api_key" | "ambient">;
   settings: boolean;
@@ -95,16 +94,18 @@ interface AgentBackend {
 ### 3.2 User Runtime
 
 ```ts
-interface UserAgentRuntime {
+interface UserAgentRuntime extends
+  ConversationPort,
+  SessionPort,
+  ModelPort,
+  AuthenticationPort,
+  SettingsPort,
+  ResourceCommandPort {
   readonly userId: string;
+  readonly backendId: string;
+  readonly capabilities: AgentBackendCapabilities;
 
-  currentSession(): ConversationSession;
-  newSession(): Promise<SessionSnapshot>;
-  switchSession(sessionId: string): Promise<SessionSnapshot>;
-  fork(entryId: string): Promise<ForkResult>;
-  clone(): Promise<SessionSnapshot>;
-  importSession(input: SessionImportInput): Promise<SessionSnapshot>;
-  reload(): Promise<ReloadResult>;
+  invalidate(): Promise<void>;
   dispose(): Promise<void>;
 }
 ```
@@ -368,22 +369,20 @@ capability.unsupported
 当前代码已经做到：
 
 - 渠道不直接依赖 pi；
-- `AgentBackend`、`UserAgentRuntime`、`AgentBackendCapabilities` 和稳定 `BackendError` 类型已落地；
-- `PiService` 与 `CommandService` 只依赖 Backend Port，并支持构造时注入替代实现；
+- `AgentBackend`、`UserAgentRuntime`、对话/session/模型/认证/设置/资源命令组合子 Port、capability 和稳定 `BackendError` 已落地；
+- `CoreService` 与 `CommandService` 只依赖 Port；`PiService` 是位于 infrastructure 的默认 pi 组合根；
 - `openUserRuntime()` 返回用户绑定 handle，重复 `dispose()` 安全，释放后操作返回 `runtime.invalidated`；
-- 默认 pi 实现集中在 `packages/core/src/backend/pi/PiAgentBackend` 和 `PiUserAgentRuntime`；
+- 默认 pi 实现集中在 `packages/core/src/infrastructure/pi/agent/`；
 - 命令帮助和执行入口会依据 capability 隐藏或拒绝不支持的会话、模型和对话能力；
 - `BaseAgentBackend` / `BaseUserAgentRuntime` 为测试实现和未来 backend 提供统一 unsupported 行为；
-- 基础符合性测试已覆盖 capability、用户 runtime、unsupported、释放失效和 Backend 注入；
+- 基础符合性测试已覆盖 capability、用户 runtime、unsupported、释放失效和 Backend 注入；架构测试禁止 application/domain/ports 反向依赖 pi；
 - 多数 pi 同名命令通过公开 API 映射。
 
 尚未做到：
 
-- `ConversationSession` 以及模型/认证/资源等更细粒度子 Port 尚未独立落地；
-- `PiAgentBackend` 内部仍直接持有 pi runtime、session、settings 和 model 类型；
-- `ConfigService` 与 `ProviderService` 仍有 pi `ModelRuntime` / provider 配置耦合；
-- pi 文件格式仍是当前持久化契约；
-- 尚无第二个完整 backend；当前只有基础 conformance suite，尚未覆盖真实 session、流式、认证和多用户隔离全集；
-- 稳定错误类型已定义，但 pi 原始异常尚未全部映射为稳定错误码。
+- `PiAgentBackend` infrastructure 内部仍直接持有 pi runtime、session、settings 和 model 类型，这是实现适配层的预期职责；
+- pi 文件格式仍是 pi implementation 的持久化格式，替换 backend 时仍需要迁移器；
+- 尚无第二个完整 backend；当前 conformance suite 尚未覆盖真实 session、流式、认证和多用户隔离全集；
+- 部分 pi 原始异常尚未全部映射为稳定错误码。
 
-因此当前应描述为“顶层可注入边界已成立，内部子边界和可验证替换能力仍未完成”。
+因此当前应描述为“协议驱动核心已经成立，生产级替换验证和数据迁移能力仍未完成”。

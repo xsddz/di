@@ -13,10 +13,11 @@ Feishu / Slack / API  ── PlatformAdapter ──> Service/Commands ── Age
 
 | 协议 | 方向 | 状态 | 代码真源 |
 |------|------|------|----------|
-| [渠道适配协议](./channel-adapter.md) | 外部渠道 ↔ Core | v1，已实现 | `packages/core/src/adapter/types.ts` |
+| [渠道适配协议](./channel-adapter.md) | 外部渠道 ↔ Core | v1，已实现 | `packages/core/src/ports/platform/types.ts` |
 | [交互协议](./interaction.md) | 渠道控件 → Core action | v1，已实现 | `PiService.handleInteraction()` 与 `OutgoingMessage.interaction` |
 | [Secret Input 协议](./secret-input.md) | Core 认证 prompt ↔ 渠道临时控制面 | v1，飞书已实现 | `PlatformRequestContext.requestSecret()` |
-| [Agent Backend 协议](./agent-backend.md) | Core ↔ Agent 引擎 | 草案；顶层与用户 runtime Port、基础符合性测试已实现，细粒度子 Port待完成 | `packages/core/src/backend/` |
+| [Agent Backend 协议](./agent-backend.md) | Core ↔ Agent 引擎 | v1 草案，顶层、用户 runtime、组合子 Port 与基础符合性测试已实现 | `packages/core/src/ports/agent/` |
+| [Provider Management 协议](./provider-management.md) | Core ↔ 供应商配置实现 | v1 草案，Port、pi 实现与基础结构测试已实现 | `packages/core/src/ports/provider/` |
 
 当前 pi 映射、耦合点和升级评估见 [pi 集成映射](../integrations/pi.md)。
 

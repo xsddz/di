@@ -1,11 +1,11 @@
-import type { UserAgentRuntime } from "../agent-backend.js";
-import { backendError } from "../backend-error.js";
+import type { UserAgentRuntime } from "../../../ports/agent/agent-backend.js";
+import { backendError } from "../../../ports/agent/backend-error.js";
 import type {
   AbortResult, AgentBackendCapabilities, BackendAuthEvent, BackendAuthPrompt, BackendImageInput, ChatReply,
   CompactResultInfo, ExportResultInfo, ForkPointInfo, ForkResultInfo, LoginMethodInfo, ModelInfo, ModelScopeInfo,
   ResourceCommandInfo, SafeSettingKey, SafeSettingsInfo, SavedSessionInfo, SessionStatsInfo, SessionStatusInfo,
   StoredCredentialInfo, ThinkingInfo, ThinkingLevel, TreeNavigateResultInfo, TreePointInfo,
-} from "../types.js";
+} from "../../../ports/agent/types.js";
 import type { PiAgentBackend } from "./pi-agent-backend.js";
 
 /** 将 pi backend 的多用户实现绑定为不可跨用户调用的单用户 runtime。 */

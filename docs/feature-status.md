@@ -27,7 +27,8 @@
 | 模型作用域 | ✅ | runtime 立即生效，显式保存到 pi `enabledModels` |
 | Prompt Template、Skill、Extension 命令 | ✅ | 当前用户 runtime 动态发现并由 pi 执行；DI 内置命令优先 |
 | 未知 slash command 拦截 | ✅ | 未注册命令不会进入 Agent 或模型上下文 |
-| Agent Backend 抽象 | 🟡 | `AgentBackend`、用户绑定 `UserAgentRuntime`、capability、稳定错误类型、默认 pi 实现、依赖注入和基础符合性测试已落地；细粒度 session/provider Port 与完整符合性套件尚未完成 |
+| 协议驱动核心 | ✅ | application/domain/ports 不依赖 pi；Agent、用户 runtime、Provider、Platform、管理目录 Port 与 pi composition root 已落地，并由架构测试约束依赖方向 |
+| Agent Backend 符合性 | 🟡 | 基础 capability、runtime 生命周期、失效、注入和错误测试已落地；真实流式、认证、session 全生命周期和多用户隔离全集仍需补充 |
 | 跨渠道自动合并身份 | 🟡 | 支持管理员手动 merge，尚未自动使用 union ID 合并 |
 
 ---

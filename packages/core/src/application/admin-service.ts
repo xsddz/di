@@ -4,13 +4,13 @@
  * 终端命令、对话命令（/admin*）、独立控制台（后续）都是本服务的薄壳。
  * MVP 命令集：model list / user list / user merge；其余在阶段 2 补齐。
  */
-import type { ConfigService } from "../config/config-service.js";
-import type { IdentityService } from "../identity/identity-service.js";
+import type { GlobalModelCatalog } from "../ports/administration/model-catalog.js";
+import type { IdentityService } from "../domain/identity/identity-service.js";
 
 export class AdminService {
   constructor(
     private readonly identity: IdentityService,
-    private readonly config: ConfigService,
+    private readonly config: GlobalModelCatalog,
   ) {}
 
   /** 执行管理命令（如 "model list"、"user merge u_a u_b"），返回文本结果 */

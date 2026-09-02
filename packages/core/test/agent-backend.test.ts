@@ -3,15 +3,28 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { BaseAgentBackend, BaseUserAgentRuntime, PiService, runBasicBackendConformance } from "../src/index.js";
-import type { AgentBackendCapabilities, ChatReply } from "../src/backend/types.js";
+import {
+  BaseAgentBackend,
+  BaseUserAgentRuntime,
+  CoreService,
+  FileDeliveryService,
+  IdentityService,
+  PiService,
+  UserSpace,
+  runBasicBackendConformance,
+} from "../src/index.js";
+import type {
+  AgentBackendCapabilities,
+  ChatReply,
+  ProviderManagement,
+} from "../src/index.js";
 
 class FakeAgentBackend extends BaseAgentBackend {
   readonly id = "fake";
   readonly capabilities: AgentBackendCapabilities = {
     sessions: { persistent: false, tree: false, fork: false, import: false, export: [] },
     conversation: { streaming: false, abort: false, compaction: false, images: false },
-    models: { selection: false, persistentDefault: false, thinking: false, scopedModels: false, discovery: false },
+    models: { selection: false, persistentDefault: false, thinking: false, scopedModels: false },
     authentication: [],
     settings: false,
     resources: { promptTemplates: false, skills: false, extensionCommands: false, reload: false },
@@ -52,6 +65,7 @@ test("basic backend conformance checks unsupported behavior and idempotent shutd
     "identity",
     "capabilities",
     "user-runtime",
+    "cross-user-runtime",
     "unsupported-error",
     "idempotent-runtime-dispose",
     "invalidated-runtime-guard",
@@ -59,9 +73,31 @@ test("basic backend conformance checks unsupported behavior and idempotent shutd
   ]);
 });
 
-test("PiService uses injected backend and capability-driven command guards", async () => {
+const noProviders: ProviderManagement = {
+  id: "none",
+  capabilities: { list: false, customProviders: false, builtInOverrides: false, discovery: false },
+  async list() { return []; },
+  async get() { return undefined; },
+  async prepareAuto() { throw new Error("unsupported"); },
+  async chooseProtocol() { throw new Error("unsupported"); },
+  async commit() { throw new Error("unsupported"); },
+  cancel() { return false; },
+  async remove() { return false; },
+};
+
+const noGlobalModels = { async listGlobalModels() { return []; } };
+
+test("CoreService uses injected ports and capability-driven command guards", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "di-backend-test-"));
-  const service = new PiService({ dataDir, backend: new FakeAgentBackend() });
+  const userSpace = new UserSpace(dataDir);
+  const service = new CoreService({
+    userSpace,
+    identity: new IdentityService(join(dataDir, "users.json")),
+    fileDelivery: new FileDeliveryService(userSpace),
+    backend: new FakeAgentBackend(),
+    provider: noProviders,
+    globalModels: noGlobalModels,
+  });
   try {
     const help = await service.handleChannelMessage(message("1", "/help"));
     assert.doesNotMatch(help.text, /\/compact/);
@@ -72,6 +108,18 @@ test("PiService uses injected backend and capability-driven command guards", asy
 
     const reply = await service.handleChannelMessage(message("3", "hello"));
     assert.equal(reply.text, "fake-ok");
+  } finally {
+    await service.shutdown();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("PiService remains the default pi composition root", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "di-pi-service-test-"));
+  const service = new PiService({ dataDir, backend: new FakeAgentBackend() });
+  try {
+    const help = await service.handleChannelMessage(message("pi-1", "/help"));
+    assert.match(help.text, /\/provider/);
   } finally {
     await service.shutdown();
     await rm(dataDir, { recursive: true, force: true });

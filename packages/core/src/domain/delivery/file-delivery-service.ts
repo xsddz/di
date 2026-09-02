@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { basename } from "node:path";
-import type { OutgoingAttachment } from "../adapter/types.js";
+import type { OutgoingAttachment } from "../../ports/platform/types.js";
 import type { UserSpace } from "../userspace/user-space.js";
 
 const DELIVERY_TTL_MS = 10 * 60 * 1000;

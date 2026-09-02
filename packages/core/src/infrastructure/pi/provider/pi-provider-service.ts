@@ -4,8 +4,18 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import { dirname } from "node:path";
 import type { Api, Credential } from "@earendil-works/pi-ai";
-import type { ConfigService } from "../config/config-service.js";
-import type { UserSpace } from "../userspace/user-space.js";
+import type {
+  ProviderDraft,
+  ProviderInfo,
+  ProviderManagement,
+  ProviderManagementCapabilities,
+  ProviderProtocol,
+  ProviderProtocolChoice,
+  UserModelDefinition,
+  UserProviderConfig,
+} from "../../../ports/provider/provider-management.js";
+import type { PiConfigService } from "../config/pi-config-service.js";
+import type { UserSpace } from "../../../domain/userspace/user-space.js";
 
 const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const SUPPORTED_APIS = new Set<Api>([
@@ -27,14 +37,8 @@ const API_ALIASES: Record<string, Api> = {
   "google-generative-ai": "google-generative-ai",
 };
 
-export interface UserModelDefinition {
-  id: string;
+interface PiProviderConfig {
   name?: string;
-}
-
-export interface UserProviderConfig {
-  name?: string;
-  /** 内置供应商覆盖可以只设置 baseUrl，并保留 pi 原有目录和认证。 */
   baseUrl?: string;
   api?: Api;
   authHeader?: boolean;
@@ -42,42 +46,8 @@ export interface UserProviderConfig {
 }
 
 interface UserModelsConfig {
-  providers?: Record<string, UserProviderConfig>;
+  providers?: Record<string, PiProviderConfig>;
   [key: string]: unknown;
-}
-
-export interface ProviderInfo extends UserProviderConfig {
-  id: string;
-  models: UserModelDefinition[];
-  authConfigured: boolean;
-  /** 仅覆盖 pi 已注册供应商，而不是定义新的供应商。 */
-  builtInOverride: boolean;
-}
-
-export interface ProviderProtocolChoice {
-  kind: "protocol-choice";
-  token: string;
-  providerId: string;
-  baseUrl: string;
-  expiresAt: number;
-}
-
-export interface ProviderDraft {
-  kind: "draft";
-  operation: "add" | "edit";
-  providerId: string;
-  api: Api;
-  baseUrl: string;
-  requestedModels: string[];
-  models: UserModelDefinition[];
-  discovery: "success" | "failed" | "unsupported";
-  discoveryError?: string;
-  missingRequestedModels: string[];
-  authConfigured: boolean;
-  /** 保存时只写 provider 覆盖，不复制或重定义 pi 内置模型目录。 */
-  preserveBuiltInModels: boolean;
-  token: string;
-  expiresAt: number;
 }
 
 interface PendingDraft extends ProviderDraft {
@@ -198,13 +168,17 @@ function authHeaders(credential: Credential | undefined, api: Api): Record<strin
   return { Authorization: `Bearer ${credential.key}` };
 }
 
-export class ProviderService {
+export class PiProviderManagement implements ProviderManagement {
+  readonly id = "pi";
+  readonly capabilities: ProviderManagementCapabilities = {
+    list: true, customProviders: true, builtInOverrides: true, discovery: true,
+  };
   private readonly pending = new Map<string, PendingDraft>();
   private readonly pendingProtocols = new Map<string, PendingProtocolChoice>();
 
   constructor(
     private readonly userSpace: UserSpace,
-    private readonly config: ConfigService,
+    private readonly config: PiConfigService,
   ) {}
 
   private sweep(): void {
@@ -222,7 +196,10 @@ export class ProviderService {
     const runtime = await this.config.createModelRuntime(userId);
     return Object.entries(config.providers ?? {}).map(([id, provider]) => ({
       id,
-      ...provider,
+      name: provider.name,
+      baseUrl: provider.baseUrl,
+      protocol: provider.api as ProviderProtocol | undefined,
+      authHeader: provider.authHeader,
       models: provider.models ?? [],
       authConfigured: runtime.getProviderAuthStatus(id).configured,
       builtInOverride: !provider.api && !provider.models,
@@ -298,7 +275,7 @@ export class ProviderService {
     if (operation === "edit" && !current && !registered) throw new Error(`供应商不存在: ${id}`);
     const preserveBuiltInModels = operation === "edit" && Boolean(registered) && (!current || current.builtInOverride) && requestedModelIds.length === 0;
     const registeredApi = registered?.getModels()[0]?.api;
-    const api = current?.api ?? registeredApi ?? this.inferApi(baseUrl);
+    const api = current?.protocol ?? registeredApi ?? this.inferApi(baseUrl);
     if (api) return this.prepare(userId, operation, id, api, baseUrl, requestedModelIds, preserveBuiltInModels);
 
     const choice: PendingProtocolChoice = {
@@ -378,7 +355,7 @@ export class ProviderService {
       userId,
       operation,
       providerId: id,
-      api,
+      protocol: api as ProviderProtocol,
       baseUrl,
       requestedModels,
       models,
@@ -407,11 +384,11 @@ export class ProviderService {
     const path = this.userSpace.userModelsPath(userId);
     const original = await readModels(path);
     const providers = { ...(original.providers ?? {}) };
-    const providerConfig: UserProviderConfig = draft.preserveBuiltInModels
+    const providerConfig: PiProviderConfig = draft.preserveBuiltInModels
       ? { baseUrl: draft.baseUrl }
       : {
           baseUrl: draft.baseUrl,
-          api: draft.api,
+          api: draft.protocol as Api,
           models: draft.models,
         };
     providers[draft.providerId] = providerConfig;
@@ -429,7 +406,10 @@ export class ProviderService {
     const runtime = await this.config.createModelRuntime(userId);
     return {
       id: draft.providerId,
-      ...providerConfig,
+      name: providerConfig.name,
+      baseUrl: providerConfig.baseUrl,
+      protocol: providerConfig.api as ProviderProtocol | undefined,
+      authHeader: providerConfig.authHeader,
       models: providerConfig.models ?? [],
       authConfigured: runtime.getProviderAuthStatus(draft.providerId).configured,
       builtInOverride: draft.preserveBuiltInModels,

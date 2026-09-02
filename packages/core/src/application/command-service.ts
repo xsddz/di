@@ -3,12 +3,17 @@
  *
  * 核心返回结构化结果；飞书将 picker 渲染为原生下拉卡片，CLI 则使用文本。
  */
-import type { OutgoingMessage, PlatformRequestContext } from "../adapter/types.js";
-import type { AgentBackend, UserAgentRuntime } from "../backend/agent-backend.js";
-import type { BackendAuthEvent, BackendAuthPrompt, ModelInfo } from "../backend/types.js";
-import type { UserRecord } from "../identity/identity-service.js";
-import type { ProviderDraft, ProviderInfo, ProviderProtocolChoice, ProviderService } from "../provider/provider-service.js";
-import type { UserSpace } from "../userspace/user-space.js";
+import type { OutgoingMessage, PlatformRequestContext } from "../ports/platform/types.js";
+import type { AgentBackend, UserAgentRuntime } from "../ports/agent/agent-backend.js";
+import type { BackendAuthEvent, BackendAuthPrompt, ModelInfo } from "../ports/agent/types.js";
+import type { UserRecord } from "../domain/identity/identity-service.js";
+import type {
+  ProviderDraft,
+  ProviderInfo,
+  ProviderManagement,
+  ProviderProtocolChoice,
+} from "../ports/provider/provider-management.js";
+import type { UserSpace } from "../domain/userspace/user-space.js";
 
 export interface CommandContext {
   user: UserRecord;
@@ -41,7 +46,7 @@ function thinkingLabel(level: string): string {
   return THINKING_LABELS[level] ? `${THINKING_LABELS[level]}（${level}）` : level;
 }
 
-function providerApiLabel(api: string): string {
+function providerProtocolLabel(api: string): string {
   const labels: Record<string, string> = {
     "openai-completions": "OpenAI 兼容（Chat Completions）",
     "openai-responses": "OpenAI Responses",
@@ -100,7 +105,7 @@ export class CommandService {
   constructor(
     private readonly chat: AgentBackend,
     private readonly userSpace: UserSpace,
-    private readonly provider: ProviderService,
+    private readonly provider: ProviderManagement,
   ) {
     this.register({
       name: "help",
@@ -417,7 +422,10 @@ export class CommandService {
       case "settings":
         return caps.settings;
       case "provider":
-        return caps.models.discovery || caps.authentication.length > 0;
+        return this.provider.capabilities.list ||
+          this.provider.capabilities.customProviders ||
+          this.provider.capabilities.builtInOverrides ||
+          caps.authentication.length > 0;
       default:
         return true;
     }
@@ -481,7 +489,7 @@ export class CommandService {
       title: "确认供应商配置",
       text: [
         `供应商：${draft.providerId}`,
-        `接口：${providerApiLabel(draft.api)}`,
+        `接口：${providerProtocolLabel(draft.protocol)}`,
         `Base URL：${draft.baseUrl}`,
         `模型发现：${discovery}`,
         draft.preserveBuiltInModels
@@ -492,7 +500,7 @@ export class CommandService {
       ].join("\n"),
       fallbackText: [
         `供应商配置待确认：${draft.providerId}`,
-        `接口：${providerApiLabel(draft.api)}`,
+        `接口：${providerProtocolLabel(draft.protocol)}`,
         `Base URL：${draft.baseUrl}`,
         `模型发现：${discovery}`,
         `模型：${draft.preserveBuiltInModels ? "保留 pi 内置目录" : draft.models.map((item) => item.id).join(", ") || "（空）"}`,
@@ -566,13 +574,13 @@ export class CommandService {
       if (!saved.authConfigured && (ctx.requestContext?.requestSecret || ctx.requestContext?.onProgress)) {
         return this.handleProviderAuth(ctx, saved.id, {
           title: "供应商已保存，继续认证",
-          prefix: [`${saved.id} · ${saved.api ? providerApiLabel(saved.api) : "pi 内置协议"}`, `模型：${saved.builtInOverride ? "保留 pi 内置目录" : saved.models.map((item) => item.id).join("、") || "空列表"}`],
+          prefix: [`${saved.id} · ${saved.protocol ? providerProtocolLabel(saved.protocol) : "pi 内置协议"}`, `模型：${saved.builtInOverride ? "保留 pi 内置目录" : saved.models.map((item) => item.id).join("、") || "空列表"}`],
         });
       }
       return {
         title: "供应商已保存",
         text: [
-          `${saved.id} · ${saved.api ? providerApiLabel(saved.api) : "pi 内置协议"}`,
+          `${saved.id} · ${saved.protocol ? providerProtocolLabel(saved.protocol) : "pi 内置协议"}`,
           `模型：${saved.builtInOverride ? "保留 pi 内置目录" : saved.models.map((item) => item.id).join("、") || "空列表"}`,
           saved.authConfigured
             ? "认证已配置。可使用 /model 选择模型。"
@@ -653,7 +661,7 @@ export class CommandService {
   private async handleSettingsCommand(ctx: CommandContext): Promise<CommandResult> {
     const args = ctx.args.trim().split(/\s+/).filter(Boolean);
     if (args.length === 0) return this.settingsResult(await ctx.chat.getSafeSettings());
-    const aliases: Record<string, import("../backend/types.js").SafeSettingKey> = {
+    const aliases: Record<string, import("../ports/agent/types.js").SafeSettingKey> = {
       autoCompact: "autoCompact",
       "auto-compact": "autoCompact",
       autoRetry: "autoRetry",

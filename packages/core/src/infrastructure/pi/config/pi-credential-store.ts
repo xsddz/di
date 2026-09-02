@@ -29,7 +29,7 @@ async function writeAuthFileAtomic(path: string, data: Record<string, Credential
   await rename(tmp, path);
 }
 
-export class ChainedCredentialStore implements CredentialStore {
+export class PiCredentialStore implements CredentialStore {
   private chain: Promise<unknown> = Promise.resolve();
 
   constructor(

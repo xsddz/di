@@ -28,13 +28,13 @@
 ┌─────────────────────────────────────┐
 │  Daemon（Node/TS 后台服务进程）       │
 │  ┌───────────────────────────────┐  │
-│  │ ChatService    会话管理与路由   │  │
-│  │ CommandService 命令解析与执行   │  │
-│  │ UserSpace      家目录生命周期   │  │
-│  │ IdentityService身份映射        │  │
-│  │ ConfigService  全局+用户配置合并 │  │
-│  │ AdminService   管理操作唯一实现 │  │
-│  │ SessionCache   会话缓存与清理   │  │
+│  │ CoreService     应用用例门面    │  │
+│  │ CommandService  命令解析与执行  │  │
+│  │ AgentBackend    Agent 稳定协议  │  │
+│  │ ProviderMgmt    供应商稳定协议  │  │
+│  │ UserSpace       家目录生命周期  │  │
+│  │ IdentityService 身份映射       │  │
+│  │ AdminService    管理操作唯一实现│  │
 │  └───────────────────────────────┘  │
 │  + WebSocket JSON-RPC API（预留）    │
 └──────────────────┬──────────────────┘
@@ -51,7 +51,7 @@
 | 原则 | 说明 |
 |------|------|
 | **渠道自闭环** | 每个渠道 Adapter 自己完成事件接收、消息解析、流式更新、文件收发的完整闭环；渠道差异不泄漏到核心层 |
-| **底层共享** | 所有渠道通过同一组核心服务（ChatService 等）调用 pi SDK，能力与策略只有一份实现 |
+| **协议驱动** | 渠道调用 `CoreService`；application/domain 只依赖 `ports`，pi SDK 只存在于 `infrastructure/pi`，能力由 Port 与 capability 描述 |
 | **命令分离** | 命令的解析、鉴权、执行在核心层（CommandService）；呈现与交互收集在渠道层（Adapter） |
 | **pi 命令优先** | pi 已有且适用于服务渠道的同名命令，必须复用 pi 公共能力并保持核心语义；终端专属行为不伪造迁移；只有 pi 缺少的多用户服务能力才由 DI 补充 |
 | **薄壳入口** | CLI / 管理终端 / 桌面端都是核心逻辑的薄封装，无独立业务逻辑；CLI 通过进程内 Adapter 复用渠道协议，但不依赖 daemon |
@@ -176,7 +176,7 @@ identities:  platform（如 'feishu'）· platform_user_id（open_id）· user_i
 
 ### 3.6 配置策略
 
-「全局共享 + 用户覆盖」，合并与认证兜底在 ConfigService 完成：
+「全局共享 + 用户覆盖」属于当前 pi infrastructure，由 `PiConfigService` 完成：
 
 - models.json：服务层合并全局 + 用户 → `ModelRuntime.create({ modelsPath: 合并结果 })`
 - API Key：链式 `CredentialStore`（用户优先 → 全局兜底）
@@ -189,14 +189,12 @@ identities:  platform（如 'feishu'）· platform_user_id（open_id）· user_i
 ```
 pi-service/
 ├── packages/
-│   └── core/              # 核心服务层（纯 TS 库，无 IO 入口）
-│       ├── identity/      #   IdentityService + users 存储
-│       ├── userspace/     #   UserSpace 家目录生命周期
-│       ├── chat/          #   ChatService + SessionCache
-│       ├── command/       #   CommandService（命令解析/执行/结构化结果）
-│       ├── config/        #   ConfigService（全局+用户合并）
-│       ├── admin/         #   AdminService
-│       └── adapter/       #   PlatformAdapter 接口定义 + 类型
+│   └── core/              # 共享 TypeScript 核心
+│       ├── ports/         #   Agent、Provider、Platform、管理目录稳定协议
+│       ├── application/   #   CoreService、CommandService、AdminService
+│       ├── domain/        #   Identity、UserSpace、FileDelivery 业务规则
+│       └── infrastructure/
+│           └── pi/        #   pi Agent、Provider、Config、Credential 与组合根
 ├── apps/
 │   ├── daemon/            # 后台服务进程：渠道装载 + API Server（预留）
 │   │   └── channels/

@@ -5,31 +5,42 @@ import type {
   StoredCredentialInfo, ThinkingInfo, ThinkingLevel, TreeNavigateResultInfo, TreePointInfo,
 } from "./types.js";
 
-/** 已绑定单个内部用户的 Agent runtime；方法不再接收 userId，避免调用方串用户。 */
-export interface UserAgentRuntime {
-  readonly userId: string;
-  readonly backendId: string;
-  readonly capabilities: AgentBackendCapabilities;
-
+export interface ConversationPort {
   chat(text: string, onProgress?: (text: string) => Promise<void>, images?: BackendImageInput[], expandPromptTemplates?: boolean): Promise<ChatReply>;
   abort(): Promise<AbortResult>;
   compact(instructions?: string): Promise<CompactResultInfo>;
+}
+
+export interface ModelPort {
   getThinking(): Promise<ThinkingInfo>;
   setThinking(level: ThinkingLevel, persist?: boolean): Promise<ThinkingInfo>;
-  listResourceCommands(): Promise<ResourceCommandInfo[]>;
-  hasResourceCommand(name: string): Promise<boolean>;
-  getSafeSettings(): Promise<SafeSettingsInfo>;
-  setSafeSetting(key: SafeSettingKey, enabled: boolean): Promise<SafeSettingsInfo>;
   getModelScope(): Promise<ModelScopeInfo>;
   toggleScopedModel(provider: string, modelId: string): Promise<ModelScopeInfo>;
   saveModelScope(): Promise<ModelScopeInfo>;
   resetModelScope(persist: boolean): Promise<ModelScopeInfo>;
   listModels(): Promise<ModelInfo[]>;
   switchModel(provider: string, modelId: string, persist?: boolean): Promise<ModelInfo>;
+}
+
+export interface AuthenticationPort {
   listLoginMethods(): Promise<LoginMethodInfo[]>;
   login(providerId: string, type: "api_key" | "oauth", prompt: (request: BackendAuthPrompt) => Promise<string>, notify: (event: BackendAuthEvent) => Promise<void>): Promise<LoginMethodInfo>;
   listStoredCredentials(): Promise<StoredCredentialInfo[]>;
   logout(providerId: string): Promise<StoredCredentialInfo>;
+}
+
+export interface SettingsPort {
+  getSafeSettings(): Promise<SafeSettingsInfo>;
+  setSafeSetting(key: SafeSettingKey, enabled: boolean): Promise<SafeSettingsInfo>;
+}
+
+export interface ResourceCommandPort {
+  listResourceCommands(): Promise<ResourceCommandInfo[]>;
+  hasResourceCommand(name: string): Promise<boolean>;
+  reload(): Promise<void>;
+}
+
+export interface SessionPort {
   getSessionStats(): Promise<SessionStatsInfo>;
   listSessions(): Promise<SavedSessionInfo[]>;
   getSessionName(): Promise<string | undefined>;
@@ -44,8 +55,17 @@ export interface UserAgentRuntime {
   importSession(inputPath: string): Promise<SessionStatusInfo>;
   resumeSession(sessionId: string): Promise<SessionStatusInfo>;
   resetSession(): Promise<void>;
-  reload(): Promise<void>;
+}
+
+/** 已绑定单个内部用户的 Agent runtime；组合稳定子 Port，方法不再接收 userId。 */
+export interface UserAgentRuntime extends ConversationPort, ModelPort, AuthenticationPort, SettingsPort, ResourceCommandPort, SessionPort {
+  readonly userId: string;
+  readonly backendId: string;
+  readonly capabilities: AgentBackendCapabilities;
+
+  /** 丢弃底层缓存但保留当前绑定 handle。 */
   invalidate(): Promise<void>;
+  /** 永久释放当前 handle；后续操作返回 runtime.invalidated。 */
   dispose(): Promise<void>;
 }
 

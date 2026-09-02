@@ -50,7 +50,7 @@ pi 的关键组件都是**实例级组件**，非全局单例：
 
 ## 二、通用平台适配器接口
 
-渠道接入遵循独立的 [PlatformAdapter v1 协议](./protocols/channel-adapter.md)，代码真源为 `packages/core/src/adapter/types.ts`。
+渠道接入遵循独立的 [PlatformAdapter v1 协议](./protocols/channel-adapter.md)，代码真源为 `packages/core/src/ports/platform/types.ts`。
 
 核心接口：
 
@@ -115,7 +115,7 @@ interface IncomingInteraction {
 ┌─────────────────────────────────────────────────────────────────┐
 │                        Application Layer                         │
 │  ┌─────────────────────────────────────────────────────────────┐│
-│  │  ChatService                                                ││
+│  │  AgentBackend                                                ││
 │  │  - 接收平台事件                                              ││
 │  │  - 管理用户会话 (SessionCache)                               ││
 │  │  - 调用 pi 处理消息                                          ││
@@ -151,7 +151,7 @@ interface IncomingInteraction {
 |------|------|
 | **PlatformAdapter** | 渠道自闭环：SDK、连接、事件、解析、reply/thread、富消息、回调、媒体与降级 |
 | **PiService / CommandService** | 身份映射、文本/交互路由、命令解析鉴权与业务执行 |
-| **ChatService** | pi 会话创建、缓存、消息串行、模型与上下文管理 |
+| **AgentBackend** | pi 会话创建、缓存、消息串行、模型与上下文管理 |
 | **SessionCache** | 会话缓存：用户会话创建、复用、过期清理 |
 | **pi SDK** | 核心能力：LLM 调用、工具执行、会话存储 |
 
@@ -162,7 +162,7 @@ interface IncomingInteraction {
                                                         │
                           ┌─────────────────────────────┴─────────────────────────────┐
                           ▼                                                           ▼
-                    CommandService                                                ChatService
+                    CommandService                                                AgentBackend
                           │                                                           │
                           └─────────────────────────────┬─────────────────────────────┘
                                                         ▼
@@ -179,7 +179,7 @@ interface IncomingInteraction {
 
 ```
 ┌──────────┐     ┌──────────┐     ┌──────────────┐     ┌──────────┐
-│   用户    │────>│ 飞书服务器 │────>│ FeishuAdapter │────>│  ChatService  │
+│   用户    │────>│ 飞书服务器 │────>│ FeishuAdapter │────>│  AgentBackend  │
 └──────────┘     └──────────┘     └──────────────┘     └──────────┘
                       │                   │                   │
                       │  事件通知          │                   │
@@ -216,7 +216,7 @@ interface IncomingInteraction {
 
 ```
 ┌──────────┐                                        ┌──────────┐
-│   用户    │                                        │  ChatService  │
+│   用户    │                                        │  AgentBackend  │
 └──────────┘                                        └──────────┘
                                                           │
                                                           │ session.prompt()

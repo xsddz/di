@@ -10,16 +10,17 @@
 
 | 位置 | 职责 |
 |------|------|
-| `backend/agent-backend.ts` | Core 使用的 `AgentBackend` 与用户绑定 `UserAgentRuntime` 接口 |
-| `backend/types.ts` | capability、认证、模型、会话和对话 DTO |
-| `backend/pi/pi-agent-backend.ts` | pi runtime 缓存、队列、session、模型、思考、scope、认证、设置、资源命令和统计 |
-| `backend/pi/pi-user-agent-runtime.ts` | 将多用户 pi 实现绑定为不可跨用户调用、可失效的用户 runtime handle |
-| `ConfigService` | `ModelRuntime` 创建、全局/用户模型合并、默认模型；仍属于待收口的 pi 耦合点 |
-| `ChainedCredentialStore` | 用户凭据优先、全局兜底、用户级写入和 logout 边界 |
-| `CommandService` | 通过 `AgentBackend.openUserRuntime()` 使用用户绑定 runtime，负责命令参数与渠道交互适配 |
-| `PiService` | 注入默认或替代 Backend，负责身份、命令/聊天路由和结构化 action 分发 |
+| `ports/agent/agent-backend.ts` | Core 使用的 `AgentBackend` 与用户绑定 `UserAgentRuntime` 接口 |
+| `ports/agent/types.ts` | capability、认证、模型、会话和对话 DTO |
+| `infrastructure/pi/agent/pi-agent-backend.ts` | pi runtime 缓存、队列、session、模型、思考、scope、认证、设置、资源命令和统计 |
+| `infrastructure/pi/agent/pi-user-agent-runtime.ts` | 将多用户 pi 实现绑定为不可跨用户调用、可失效的用户 runtime handle |
+| `infrastructure/pi/config/PiConfigService` | `ModelRuntime` 创建、全局/用户模型合并、默认模型；明确属于 pi implementation |
+| `infrastructure/pi/config/PiCredentialStore` | 用户凭据优先、全局兜底、用户级写入和 logout 边界 |
+| `application/CommandService` | 只依赖 Agent 与 Provider Port，负责命令参数与渠道交互适配 |
+| `application/CoreService` | 纯 Port 驱动的身份、命令/聊天路由和结构化 action 分发 |
+| `infrastructure/pi/PiService` | 默认 pi composition root，组装 pi Agent、Provider、Config 与 CoreService |
 
-渠道 Adapter 不直接依赖 pi。替换实现可以通过 `PiServiceOptions.backend` 注入，但 Provider 配置、细粒度 runtime/session 子 Port 和数据迁移仍需继续解耦。
+渠道 Adapter、application、domain 和 ports 均不直接依赖 pi；架构测试会阻止越层导入。替换实现可直接组装 `CoreService`，也可在渐进迁移时通过 `PiServiceOptions.backend` 替换 Agent。pi 数据迁移仍需单独实现。
 
 ## 二、Runtime 创建映射
 
@@ -27,7 +28,7 @@
 createAgentSessionRuntime()
   └─ runtimeFactory
       ├─ SettingsManager.create(cwd, agentDir)
-      ├─ ConfigService.createModelRuntime(userId)
+      ├─ PiConfigService.createModelRuntime(userId)
       ├─ createAgentSessionServices()
       ├─ resolveModelScopeWithDiagnostics()
       └─ createAgentSessionFromServices()
@@ -232,4 +233,4 @@ DI `/provider`、`/admin`、远程 `/abort` 是 pi 缺失的服务能力。
 - Prompt/Skill/Extension 的替代机制或 capability=false；
 - 现有 pi 用户数据迁移方案。
 
-当前顶层 Port 已提取并可注入替代实现，但没有第二个完整 backend，细粒度 runtime/session Port、Provider 配置解耦和数据迁移仍未完成，因此完整替换仍是中大型改造。协议文档的作用是让影响可枚举、可测试，而不是承诺零成本替换。
+当前 Agent 与 Provider Port、用户 runtime 和 composition root 已提取，application/domain 不依赖 pi；但没有第二个完整 backend，pi 用户数据迁移和生产级完整符合性验证仍未完成，因此存量系统完整替换仍是中大型改造。协议文档的作用是让影响可枚举、可测试，而不是承诺零成本替换。

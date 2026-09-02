@@ -1,15 +1,25 @@
-export type { AgentBackend, OpenUserRuntimeInput, UserAgentRuntime } from "./backend/agent-backend.js";
-export { BaseAgentBackend, BaseUserAgentRuntime } from "./backend/base-agent-backend.js";
-export { BackendError, backendError, type BackendErrorCode } from "./backend/backend-error.js";
-export { runBasicBackendConformance, type BackendConformanceResult } from "./backend/conformance.js";
-export { PiAgentBackend } from "./backend/pi/pi-agent-backend.js";
+export type {
+  AgentBackend,
+  AuthenticationPort,
+  ConversationPort,
+  ModelPort,
+  OpenUserRuntimeInput,
+  ResourceCommandPort,
+  SessionPort,
+  SettingsPort,
+  UserAgentRuntime,
+} from "./ports/agent/agent-backend.js";
+export { BaseAgentBackend, BaseUserAgentRuntime } from "./ports/agent/base-agent-backend.js";
+export { BackendError, backendError, type BackendErrorCode } from "./ports/agent/backend-error.js";
+export { runBasicBackendConformance, type BackendConformanceResult } from "./ports/agent/conformance.js";
+export { PiAgentBackend } from "./infrastructure/pi/agent/pi-agent-backend.js";
 export type {
   AgentBackendCapabilities,
   BackendAuthEvent,
   BackendAuthPrompt,
   BackendImageInput,
   ResourceCommandInfo,
-} from "./backend/types.js";
+} from "./ports/agent/types.js";
 
 export type {
   PlatformAdapter,
@@ -32,38 +42,41 @@ export type {
   PickerInteraction,
   ConfirmationInteraction,
   PickerOption,
-} from "./adapter/types.js";
-export { IdentityService, type UserRecord, type IdentityRecord } from "./identity/identity-service.js";
-export { UserSpace } from "./userspace/user-space.js";
-export { ConfigService } from "./config/config-service.js";
-export { ChainedCredentialStore } from "./config/credential-store.js";
+} from "./ports/platform/types.js";
+export { IdentityService, type UserRecord, type IdentityRecord } from "./domain/identity/identity-service.js";
+export { UserSpace } from "./domain/userspace/user-space.js";
+export { PiConfigService } from "./infrastructure/pi/config/pi-config-service.js";
+export { PiCredentialStore } from "./infrastructure/pi/config/pi-credential-store.js";
 export {
   FileDeliveryService,
   type FileDeliveryProposal,
-} from "./delivery/file-delivery-service.js";
-export {
-  ProviderService,
-  type ProviderInfo,
-  type ProviderDraft,
-  type ProviderProtocolChoice,
-  type UserProviderConfig,
-  type UserModelDefinition,
-} from "./provider/provider-service.js";
-export {
-  ChatService,
-  extractAssistantText,
-  type ChatReply,
-  type ContextUsageInfo,
-  type ModelInfo,
-  type StoredCredentialInfo,
-  type LoginMethodInfo,
-  type ModelScopeInfo,
-  type PiSlashCommandInfo,
-  type SafeSettingKey,
-  type SafeSettingsInfo,
-  type SessionUsageBreakdownInfo,
-  type SessionStatusInfo,
-} from "./chat/chat-service.js";
-export { CommandService, type CommandContext, type CommandResult } from "./command/command-service.js";
-export { AdminService } from "./admin/admin-service.js";
-export { PiService, type PiServiceOptions } from "./service.js";
+} from "./domain/delivery/file-delivery-service.js";
+export { PiProviderManagement } from "./infrastructure/pi/provider/pi-provider-service.js";
+export type {
+  ProviderDraft,
+  ProviderInfo,
+  ProviderManagement,
+  ProviderManagementCapabilities,
+  ProviderProtocol,
+  ProviderProtocolChoice,
+  UserModelDefinition,
+  UserProviderConfig,
+} from "./ports/provider/provider-management.js";
+export { extractAssistantText } from "./infrastructure/pi/agent/pi-agent-backend.js";
+export type {
+  ChatReply,
+  ContextUsageInfo,
+  LoginMethodInfo,
+  ModelInfo,
+  ModelScopeInfo,
+  PiSlashCommandInfo,
+  SafeSettingKey,
+  SafeSettingsInfo,
+  SessionStatusInfo,
+  SessionUsageBreakdownInfo,
+  StoredCredentialInfo,
+} from "./ports/agent/types.js";
+export { CommandService, type CommandContext, type CommandResult } from "./application/command-service.js";
+export { AdminService } from "./application/admin-service.js";
+export { CoreService, type CoreServiceOptions } from "./application/service.js";
+export { PiService, type PiServiceOptions } from "./infrastructure/pi/pi-service.js";

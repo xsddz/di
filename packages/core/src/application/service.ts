@@ -9,25 +9,27 @@ import type {
   IncomingMessage,
   OutgoingMessage,
   PlatformRequestContext,
-} from "./adapter/types.js";
-import { AdminService } from "./admin/admin-service.js";
-import type { AgentBackend } from "./backend/agent-backend.js";
-import { PiAgentBackend } from "./backend/pi/pi-agent-backend.js";
-import { CommandService } from "./command/command-service.js";
-import { ConfigService } from "./config/config-service.js";
-import { FileDeliveryService } from "./delivery/file-delivery-service.js";
-import { IdentityService, type UserRecord } from "./identity/identity-service.js";
-import { ProviderService } from "./provider/provider-service.js";
-import { UserSpace } from "./userspace/user-space.js";
+} from "../ports/platform/types.js";
+import { AdminService } from "./admin-service.js";
+import type { AgentBackend } from "../ports/agent/agent-backend.js";
+import { BackendError } from "../ports/agent/backend-error.js";
+import { CommandService } from "./command-service.js";
+import { FileDeliveryService } from "../domain/delivery/file-delivery-service.js";
+import { IdentityService, type UserRecord } from "../domain/identity/identity-service.js";
+import type { ProviderManagement } from "../ports/provider/provider-management.js";
+import type { GlobalModelCatalog } from "../ports/administration/model-catalog.js";
+import { UserSpace } from "../domain/userspace/user-space.js";
 import { writeFile } from "node:fs/promises";
 import { basename, extname, resolve } from "node:path";
 import { randomUUID } from "node:crypto";
 
-export interface PiServiceOptions {
-  /** 数据根目录；默认 ./data（生产环境建议显式指定，如 /data） */
-  dataDir?: string;
-  /** 可注入替代 Agent 引擎；默认使用 PiAgentBackend。 */
-  backend?: AgentBackend;
+export interface CoreServiceOptions {
+  userSpace: UserSpace;
+  identity: IdentityService;
+  fileDelivery: FileDeliveryService;
+  backend: AgentBackend;
+  provider: ProviderManagement;
+  globalModels: GlobalModelCatalog;
 }
 
 const MAX_ATTACHMENTS = 5;
@@ -67,26 +69,23 @@ function formatContextUsage(context: {
   return `${compactTokens(context.tokens)}/${compactTokens(context.contextWindow)}${percent}`;
 }
 
-export class PiService {
+export class CoreService {
   readonly userSpace: UserSpace;
   readonly identity: IdentityService;
-  readonly config: ConfigService;
   readonly fileDelivery: FileDeliveryService;
-  readonly provider: ProviderService;
+  readonly provider: ProviderManagement;
   readonly chat: AgentBackend;
   readonly command: CommandService;
   readonly admin: AdminService;
 
-  constructor(options: PiServiceOptions = {}) {
-    const dataDir = resolve(options.dataDir ?? process.env.PI_SERVICE_DATA_DIR ?? "./data");
-    this.userSpace = new UserSpace(dataDir);
-    this.identity = new IdentityService(resolve(dataDir, "users.json"));
-    this.config = new ConfigService(this.userSpace);
-    this.fileDelivery = new FileDeliveryService(this.userSpace);
-    this.provider = new ProviderService(this.userSpace, this.config);
-    this.chat = options.backend ?? new PiAgentBackend(this.userSpace, this.config, this.fileDelivery);
+  constructor(options: CoreServiceOptions) {
+    this.userSpace = options.userSpace;
+    this.identity = options.identity;
+    this.fileDelivery = options.fileDelivery;
+    this.provider = options.provider;
+    this.chat = options.backend;
     this.command = new CommandService(this.chat, this.userSpace, this.provider);
-    this.admin = new AdminService(this.identity, this.config);
+    this.admin = new AdminService(this.identity, options.globalModels);
   }
 
   /**
@@ -408,7 +407,7 @@ export class PiService {
         },
       };
     } catch (error) {
-      if (error instanceof Error && error.name === "QueueCancelledError") {
+      if (error instanceof BackendError && error.code === "operation.aborted") {
         return {
           title: "请求已取消",
           text: "这条等待中的请求已由 /abort 取消。",

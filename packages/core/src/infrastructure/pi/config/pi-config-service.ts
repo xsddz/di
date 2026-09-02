@@ -1,5 +1,5 @@
 /**
- * ConfigService：全局共享 + 用户覆盖的配置管理（docs/02-config.md）。
+ * PiConfigService：pi 全局共享 + 用户覆盖配置管理（docs/02-config.md）。
  *
  * - models.json 合并：全局为基础，用户覆盖同名 provider → 写入合并文件
  * - 认证：链式 CredentialStore（用户优先，全局兜底）
@@ -8,8 +8,8 @@
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import { ChainedCredentialStore } from "./credential-store.js";
-import type { UserSpace } from "../userspace/user-space.js";
+import { PiCredentialStore } from "./pi-credential-store.js";
+import type { UserSpace } from "../../../domain/userspace/user-space.js";
 
 interface ModelsConfig {
   providers?: Record<string, unknown>;
@@ -26,12 +26,12 @@ async function readJson(path: string): Promise<ModelsConfig> {
   }
 }
 
-export class ConfigService {
+export class PiConfigService {
   constructor(private readonly userSpace: UserSpace) {}
 
   /** 用户优先、全局兜底的 pi CredentialStore；写入始终落到用户 auth.json。 */
-  createCredentialStore(userId: string): ChainedCredentialStore {
-    return new ChainedCredentialStore(
+  createCredentialStore(userId: string): PiCredentialStore {
+    return new PiCredentialStore(
       this.userSpace.userAuthPath(userId),
       this.userSpace.globalAuthPath(),
     );

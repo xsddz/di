@@ -45,7 +45,7 @@ pi 的设计目标是：
 │  │  • PlatformAdapter 渠道接入（飞书 WS 长连接）         │   │
 │  │  • 用户身份映射（IdentityService）                   │   │
 │  │  • 用户专属空间管理（UserSpace）                     │   │
-│  │  • 会话路由/命令系统/管理服务（ChatService 等）       │   │
+│  │  • 会话路由/命令系统/管理服务（AgentBackend 等）       │   │
 │  │  • WebSocket JSON-RPC API（为桌面端预留）             │   │
 │  └─────────────────────────────────────────────────────┘   │
 │                           │                                 │

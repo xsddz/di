@@ -1,6 +1,6 @@
 # 渠道适配协议（PlatformAdapter v1）
 
-本文档定义核心服务与 CLI、飞书、Slack、Discord、桌面端等渠道之间的稳定边界。CLI 可以是进程内、按调用启动的内置 Adapter；远程渠道通常由 daemon 装载。实现一个渠道时，应以本文和 `packages/core/src/adapter/types.ts` 为准。具体 action、value schema、确认和重放规则见[结构化交互协议](./interaction.md)；认证秘密输入见[Secret Input 协议](./secret-input.md)。
+本文档定义核心服务与 CLI、飞书、Slack、Discord、桌面端等渠道之间的稳定边界。CLI 可以是进程内、按调用启动的内置 Adapter；远程渠道通常由 daemon 装载。实现一个渠道时，应以本文和 `packages/core/src/ports/platform/types.ts` 为准。具体 action、value schema、确认和重放规则见[结构化交互协议](./interaction.md)；认证秘密输入见[Secret Input 协议](./secret-input.md)。
 
 ## 一、目标
 
@@ -60,7 +60,7 @@ apps/daemon/src/channels/feishu/
 代码真源：
 
 ```text
-packages/core/src/adapter/types.ts
+packages/core/src/ports/platform/types.ts
 ```
 
 ### 3.1 入站文本
@@ -464,4 +464,4 @@ apps/daemon/src/channels/slack/
 - 修改已有字段语义或删除字段必须升级大版本；
 - 新增 interaction 类型时，旧渠道必须能使用 `fallbackText`；
 - 新增或扩展 files/images/streaming 前，先扩展能力声明和类型，再实现具体渠道；
-- `packages/core/src/adapter/types.ts` 是代码真源，本文是设计与接入规范，两者必须同步更新。
+- `packages/core/src/ports/platform/types.ts` 是代码真源，本文是设计与接入规范，两者必须同步更新。

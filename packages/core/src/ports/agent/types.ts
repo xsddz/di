@@ -19,7 +19,6 @@ export interface AgentBackendCapabilities {
     persistentDefault: boolean;
     thinking: boolean;
     scopedModels: boolean;
-    discovery: boolean;
   };
   authentication: ReadonlyArray<"oauth" | "device_code" | "api_key" | "ambient">;
   settings: boolean;

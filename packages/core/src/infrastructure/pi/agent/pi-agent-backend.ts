@@ -1,5 +1,5 @@
 /**
- * ChatService：会话运行时、缓存、模型切换与对话执行。
+ * PiAgentBackend：pi 会话运行时、缓存、模型切换与对话执行。
  *
  * 每用户一组 pi AgentSessionRuntime，可正确执行 new/resume 等会话替换。
  * 普通操作按用户串行；abort 可绕过队列立即中止当前生成，并使尚未开始的旧请求失效。
@@ -24,12 +24,12 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import type { Api, ImageContent, Model } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
-import type { AgentBackend, OpenUserRuntimeInput, UserAgentRuntime } from "../agent-backend.js";
-import { backendError } from "../backend-error.js";
+import type { AgentBackend, OpenUserRuntimeInput, UserAgentRuntime } from "../../../ports/agent/agent-backend.js";
+import { BackendError, backendError } from "../../../ports/agent/backend-error.js";
 import { PiUserAgentRuntime } from "./pi-user-agent-runtime.js";
-import type { ConfigService } from "../../config/config-service.js";
-import type { FileDeliveryService, FileDeliveryProposal } from "../../delivery/file-delivery-service.js";
-import type { UserSpace } from "../../userspace/user-space.js";
+import type { PiConfigService } from "../config/pi-config-service.js";
+import type { FileDeliveryService, FileDeliveryProposal } from "../../../domain/delivery/file-delivery-service.js";
+import type { UserSpace } from "../../../domain/userspace/user-space.js";
 
 const IDLE_MS = 30 * 60 * 1000;
 const MAX_RESUME_SESSIONS = 100;
@@ -61,7 +61,7 @@ import type {
   ThinkingLevel,
   TreeNavigateResultInfo,
   TreePointInfo,
-} from "../types.js";
+} from "../../../ports/agent/types.js";
 
 interface SessionLike {
   prompt(text: string, options?: { images?: ImageContent[]; expandPromptTemplates?: boolean }): Promise<void>;
@@ -116,11 +116,9 @@ interface CacheEntry {
   lastAccess: number;
 }
 
-class QueueCancelledError extends Error {
-  readonly code = "operation.aborted" as const;
-
+class QueueCancelledError extends BackendError {
   constructor() {
-    super("请求已由 /abort 取消。");
+    super("operation.aborted", "请求已由 /abort 取消。");
     this.name = "QueueCancelledError";
   }
 }
@@ -183,7 +181,7 @@ export class PiAgentBackend implements AgentBackend {
   readonly capabilities = {
     sessions: { persistent: true, tree: true, fork: true, import: true, export: ["html", "jsonl"] },
     conversation: { streaming: true, abort: true, compaction: true, images: true },
-    models: { selection: true, persistentDefault: true, thinking: true, scopedModels: true, discovery: true },
+    models: { selection: true, persistentDefault: true, thinking: true, scopedModels: true },
     authentication: ["oauth", "device_code", "api_key", "ambient"],
     settings: true,
     resources: { promptTemplates: true, skills: true, extensionCommands: true, reload: true },
@@ -197,7 +195,7 @@ export class PiAgentBackend implements AgentBackend {
 
   constructor(
     private readonly userSpace: UserSpace,
-    private readonly configService: ConfigService,
+    private readonly configService: PiConfigService,
     private readonly fileDelivery: FileDeliveryService,
   ) {}
 
