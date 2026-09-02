@@ -1,6 +1,6 @@
 # Pi 多用户服务：平台总览
 
-本文档汇总当前平台定位、已固化的架构决策和文档导航。早期方案三部曲为 `01-architecture.md`、`02-config.md`、`03-platform.md`；功能状态、渠道协议和运行模式是独立参考文档。适用于 pi 0.84+。
+本文档汇总当前平台定位、已固化的架构决策和文档导航。早期方案三部曲统一收录在 `design/`；当前事实、稳定协议和实现映射分别由功能矩阵、`protocols/` 与 `integrations/` 维护。适用于 pi 0.84+。
 
 ---
 
@@ -151,7 +151,7 @@ identities:  platform（如 'feishu'）· platform_user_id（open_id）· user_i
 | `file` | 文件消息 | 写入本地路径 | 链接或省略 |
 | `confirm` | 卡片确认按钮 | y/n 输入 | 文本确认 |
 
-**pi 命令迁移映射**（详见[渠道集成](./03-platform.md)）：
+**pi 命令迁移映射**（设计背景见[渠道集成方案](./design/03-platform.md)，当前事实以[功能矩阵](./feature-status.md)为准）：
 
 | 类别 | 命令 | 说明 |
 |------|------|------|
@@ -180,7 +180,7 @@ identities:  platform（如 'feishu'）· platform_user_id（open_id）· user_i
 
 - models.json：服务层合并全局 + 用户 → `ModelRuntime.create({ modelsPath: 合并结果 })`
 - API Key：链式 `CredentialStore`（用户优先 → 全局兜底）
-- 详见[配置管理](./02-config.md)
+- 设计背景见[配置管理方案](./design/02-config.md)；当前 pi 映射见[pi 集成文档](./integrations/pi.md)
 
 ---
 
@@ -260,13 +260,14 @@ pi-service/
 
 ## 七、文档索引
 
-### 早期方案三部曲
+### 设计背景
 
 | 文档 | 内容 |
 |------|------|
-| [01-architecture.md](./01-architecture.md) | 架构方案：隔离机制、存储方案、完整实现示例、SDK API 参考 |
-| [02-config.md](./02-config.md) | 配置管理：全局+用户合并、API Key 兜底、热重载 |
-| [03-platform.md](./03-platform.md) | 渠道集成：PlatformAdapter 接口、飞书适配、命令交互、文件收发 |
+| [design/](./design/README.md) | 早期方案、设计推导和历史实现想法；不作为当前代码或协议真源 |
+| [design/01-architecture.md](./design/01-architecture.md) | 多用户隔离、存储和早期整体架构方案 |
+| [design/02-config.md](./design/02-config.md) | 全局/用户配置、凭据组合和热重载方案 |
+| [design/03-platform.md](./design/03-platform.md) | 渠道接入、飞书适配和命令交互方案 |
 
 ### 当前参考文档
 

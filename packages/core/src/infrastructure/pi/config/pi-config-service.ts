@@ -1,5 +1,5 @@
 /**
- * PiConfigService：pi 全局共享 + 用户覆盖配置管理（docs/02-config.md）。
+ * PiConfigService：pi 全局共享 + 用户覆盖配置管理（docs/design/02-config.md）。
  *
  * - models.json 合并：全局为基础，用户覆盖同名 provider → 写入合并文件
  * - 认证：链式 CredentialStore（用户优先，全局兜底）
