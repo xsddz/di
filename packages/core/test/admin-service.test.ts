@@ -14,7 +14,7 @@ test("AdminService manages admin role, user status and runtime operations", asyn
   const user = await identity.resolveOrCreate("local", "admin-target", "Target");
   const calls: string[] = [];
   const runtimes: RuntimeAdministration = {
-    async listActiveRuntimes() { return [{ userId: user.userId, activeOperation: "chat", queued: true, cached: true }]; },
+    async listActiveRuntimes() { return [{ userId: user.userId, activeOperation: "chat", queued: true, queuedRequests: 2, cached: true }]; },
     async abortUser(userId) { calls.push(`abort:${userId}`); return { userId, aborted: true, clearedQueuedRequests: true }; },
     async invalidateUser(userId) { calls.push(`invalidate:${userId}`); return true; },
   };
@@ -22,7 +22,7 @@ test("AdminService manages admin role, user status and runtime operations", asyn
   try {
     assert.match(await admin.execute(`admin grant ${user.userId}`), /已授予/);
     assert.equal((await identity.findUser(user.userId))?.isAdmin, true);
-    assert.match(await admin.execute("runtime list"), /chat \[queued\] \[cached\]/);
+    assert.match(await admin.execute("runtime list"), /chat \[queued:2\] \[cached\]/);
     assert.match(await admin.execute(`runtime abort ${user.userId}`), /已中止活动操作/);
     assert.match(await admin.execute(`user disable ${user.userId}`), /已禁用/);
     assert.equal((await identity.findUser(user.userId))?.status, "disabled");

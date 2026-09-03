@@ -191,16 +191,20 @@ export function extractAssistantText(messages: unknown[]): string {
 
 export interface PiAgentBackendOptions {
   sessionMode?: "persistent" | "memory";
+  /** 每用户执行中与等待中的普通操作总数上限；abort 不计入。 */
+  maxPendingOperationsPerUser?: number;
 }
 
 export class PiAgentBackend implements AgentBackend, RuntimeAdministration {
   readonly id = "pi";
   readonly capabilities;
   private readonly sessionMode: "persistent" | "memory";
+  private readonly maxPendingOperationsPerUser: number;
   private cache = new Map<string, CacheEntry>();
   private userRuntimes = new Map<string, PiUserAgentRuntime>();
   private userQueues = new Map<string, Promise<void>>();
   private queueGenerations = new Map<string, number>();
+  private pendingOperationCounts = new Map<string, number>();
   private activeOperations = new Map<string, "chat" | "compact">();
   private sweeper: ReturnType<typeof setInterval> | null = null;
 
@@ -211,6 +215,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration {
     options: PiAgentBackendOptions = {},
   ) {
     this.sessionMode = options.sessionMode ?? "persistent";
+    this.maxPendingOperationsPerUser = Math.max(1, options.maxPendingOperationsPerUser ?? 8);
     const persistent = this.sessionMode === "persistent";
     this.capabilities = {
       sessions: {
@@ -384,6 +389,11 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration {
   }
 
   private enqueueForUser<T>(userId: string, task: () => Promise<T>): Promise<T> {
+    const pending = this.pendingOperationCounts.get(userId) ?? 0;
+    if (pending >= this.maxPendingOperationsPerUser) {
+      return Promise.reject(backendError("operation.busy", `当前用户等待中的操作过多（上限 ${this.maxPendingOperationsPerUser}）。`));
+    }
+    this.pendingOperationCounts.set(userId, pending + 1);
     const previous = this.userQueues.get(userId) ?? Promise.resolve();
     const generation = this.queueGenerations.get(userId) ?? 0;
     const result = previous.catch(() => undefined).then(async () => {
@@ -402,6 +412,9 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration {
     );
     this.userQueues.set(userId, tail);
     void tail.then(() => {
+      const remaining = Math.max(0, (this.pendingOperationCounts.get(userId) ?? 1) - 1);
+      if (remaining === 0) this.pendingOperationCounts.delete(userId);
+      else this.pendingOperationCounts.set(userId, remaining);
       if (this.userQueues.get(userId) === tail) this.userQueues.delete(userId);
     });
     return result;
@@ -1189,6 +1202,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration {
       userId,
       activeOperation: this.activeOperations.get(userId),
       queued: this.userQueues.has(userId),
+      queuedRequests: this.pendingOperationCounts.get(userId) ?? 0,
       cached: this.cache.has(userId),
       lastAccess: this.cache.get(userId)?.lastAccess,
     }));
@@ -1268,6 +1282,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration {
     await Promise.allSettled(this.userQueues.values());
     this.userQueues.clear();
     this.queueGenerations.clear();
+    this.pendingOperationCounts.clear();
     this.activeOperations.clear();
     for (const runtime of this.userRuntimes.values()) runtime.invalidateFromBackend();
     this.userRuntimes.clear();

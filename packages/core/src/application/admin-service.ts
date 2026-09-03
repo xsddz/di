@@ -90,7 +90,7 @@ export class AdminService {
   private async runtimeList(): Promise<string> {
     const items = await this.requireRuntimes().listActiveRuntimes();
     if (items.length === 0) return "当前没有活动用户 runtime。";
-    return ["活动 runtime：", ...items.map((item) => `  ${item.userId}  ${item.activeOperation ?? "idle"}${item.queued ? " [queued]" : ""}${item.cached ? " [cached]" : ""}`)].join("\n");
+    return ["活动 runtime：", ...items.map((item) => `  ${item.userId}  ${item.activeOperation ?? "idle"}${item.queued ? ` [queued:${item.queuedRequests}]` : ""}${item.cached ? " [cached]" : ""}`)].join("\n");
   }
 
   private async runtimeAbort(userId: string): Promise<string> {

@@ -2,6 +2,7 @@ export interface ActiveRuntimeInfo {
   userId: string;
   activeOperation?: "chat" | "compact";
   queued: boolean;
+  queuedRequests: number;
   cached: boolean;
   lastAccess?: number;
 }

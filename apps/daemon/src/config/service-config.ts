@@ -3,6 +3,9 @@ import { resolve } from "node:path";
 
 export interface ServiceConfig {
   dataDir: string;
+  agent: {
+    maxPendingOperationsPerUser: number;
+  };
   channels: {
     feishu: {
       enabled: boolean;
@@ -18,9 +21,13 @@ export interface ServiceConfigInput {
   feishuEnabled?: boolean;
   feishuGroupMode?: "disabled" | "mention" | "open";
   feishuReplyInThread?: boolean;
+  maxPendingOperationsPerUser?: number;
 }
 
 interface ServiceFileShape {
+  agent?: {
+    maxPendingOperationsPerUser?: number;
+  };
   channels?: {
     feishu?: {
       enabled?: boolean;
@@ -30,7 +37,8 @@ interface ServiceFileShape {
   };
 }
 
-const ROOT_KEYS = new Set(["channels"]);
+const ROOT_KEYS = new Set(["agent", "channels"]);
+const AGENT_KEYS = new Set(["maxPendingOperationsPerUser"]);
 const CHANNEL_KEYS = new Set(["feishu"]);
 const FEISHU_KEYS = new Set(["enabled", "groupMode", "replyInThread"]);
 
@@ -50,6 +58,13 @@ function parseBoolean(value: string | undefined, name: string): boolean | undefi
   throw new Error(`${name} 必须是 true 或 false。`);
 }
 
+function parsePositiveInteger(value: string | undefined, name: string): number | undefined {
+  if (value === undefined || value === "") return undefined;
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 100) throw new Error(`${name} 必须是 1 到 100 的整数。`);
+  return parsed;
+}
+
 function parseGroupMode(value: string | undefined, name: string): ServiceConfig["channels"]["feishu"]["groupMode"] | undefined {
   if (value === undefined || value === "") return undefined;
   if (value === "disabled" || value === "mention" || value === "open") return value;
@@ -59,7 +74,14 @@ function parseGroupMode(value: string | undefined, name: string): ServiceConfig[
 function validateFile(value: unknown): ServiceFileShape {
   assertObject(value, "service.json");
   rejectUnknown(value, ROOT_KEYS, "service.json");
-  if (value.channels === undefined) return {};
+  if (value.agent !== undefined) {
+    assertObject(value.agent, "service.json.agent");
+    rejectUnknown(value.agent, AGENT_KEYS, "service.json.agent");
+    if (value.agent.maxPendingOperationsPerUser !== undefined) {
+      parsePositiveInteger(String(value.agent.maxPendingOperationsPerUser), "agent.maxPendingOperationsPerUser");
+    }
+  }
+  if (value.channels === undefined) return value as ServiceFileShape;
   assertObject(value.channels, "service.json.channels");
   rejectUnknown(value.channels, CHANNEL_KEYS, "service.json.channels");
   const feishu = value.channels.feishu;
@@ -85,6 +107,7 @@ export function parseDaemonArgs(argv: string[]): ServiceConfigInput {
     };
     if (arg === "--data-dir") result.dataDir = value();
     else if (arg === "--config") result.configPath = value();
+    else if (arg === "--max-pending-operations-per-user") result.maxPendingOperationsPerUser = parsePositiveInteger(value(), arg);
     else if (arg === "--feishu-enabled") result.feishuEnabled = true;
     else if (arg === "--feishu-disabled") result.feishuEnabled = false;
     else if (arg === "--feishu-group-mode") result.feishuGroupMode = parseGroupMode(value(), arg);
@@ -112,6 +135,9 @@ export async function loadServiceConfig(
   const fromFile = file.channels?.feishu;
   return {
     dataDir,
+    agent: {
+      maxPendingOperationsPerUser: input.maxPendingOperationsPerUser ?? parsePositiveInteger(env.PI_MAX_PENDING_OPERATIONS_PER_USER, "PI_MAX_PENDING_OPERATIONS_PER_USER") ?? file.agent?.maxPendingOperationsPerUser ?? 8,
+    },
     channels: {
       feishu: {
         enabled: input.feishuEnabled ?? parseBoolean(env.FEISHU_ENABLED, "FEISHU_ENABLED") ?? fromFile?.enabled ?? false,

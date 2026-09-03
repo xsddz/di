@@ -1,4 +1,7 @@
 {
+  "agent": {
+    "maxPendingOperationsPerUser": 8
+  },
   "channels": {
     "feishu": {
       "enabled": false,

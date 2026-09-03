@@ -6,7 +6,10 @@ import { loadServiceConfig, parseDaemonArgs } from "./config/service-config.js";
 async function main(): Promise<void> {
   const flags = parseDaemonArgs(process.argv.slice(2));
   const config = await loadServiceConfig(flags);
-  const service = new PiService({ dataDir: config.dataDir });
+  const service = new PiService({
+    dataDir: config.dataDir,
+    maxPendingOperationsPerUser: config.agent.maxPendingOperationsPerUser,
+  });
   const channels = createChannelRegistry(config, {
     feishuAppId: process.env.FEISHU_APP_ID,
     feishuAppSecret: process.env.FEISHU_APP_SECRET,

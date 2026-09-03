@@ -9,6 +9,8 @@ import {
   CoreService,
   FileDeliveryService,
   IdentityService,
+  PiAgentBackend,
+  PiConfigService,
   PiService,
   UserSpace,
   runBasicBackendConformance,
@@ -138,6 +140,23 @@ test("CoreService uses injected ports and capability-driven command guards", asy
     assert.match(disabled.text, /已被管理员禁用/);
   } finally {
     await service.shutdown();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("PiAgentBackend rejects per-user queue overflow with operation.busy", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "di-pi-queue-test-"));
+  const userSpace = new UserSpace(dataDir);
+  const backend = new PiAgentBackend(userSpace, new PiConfigService(userSpace), new FileDeliveryService(userSpace), { maxPendingOperationsPerUser: 1 });
+  try {
+    const userId = "u_queue";
+    await userSpace.ensureHome(userId);
+    const runtime = await backend.openUserRuntime({ userId, workspaceDir: userSpace.workspace(userId), agentDir: userSpace.agentDir(userId) });
+    const first = runtime.listLoginMethods();
+    await assert.rejects(runtime.listLoginMethods(), (error: unknown) => error instanceof Error && "code" in error && error.code === "operation.busy");
+    await first;
+  } finally {
+    await backend.shutdown();
     await rm(dataDir, { recursive: true, force: true });
   }
 });
