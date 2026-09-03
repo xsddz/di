@@ -64,14 +64,14 @@ CLI 是默认可用的进程内渠道，`di ask` 直接 import core 并遵循 `P
   "channels": {
     "feishu": {
       "enabled": true,
-      "groupMode": "mention",
+      "groupMode": "disabled",
       "replyInThread": true
     }
   }
 }
 ```
 
-对应覆盖项：`FEISHU_ENABLED`、`FEISHU_GROUP_MODE=disabled|mention|open`、`FEISHU_REPLY_IN_THREAD`，以及 `--feishu-enabled`、`--feishu-disabled`、`--feishu-group-mode`、`--feishu-reply-in-thread`。可用 `PI_SERVICE_CONFIG` 或 `--config` 指定文件。
+对应覆盖项：`FEISHU_ENABLED`、`FEISHU_GROUP_MODE=disabled|mention|open`、`FEISHU_REPLY_IN_THREAD`，以及 `--feishu-enabled`、`--feishu-disabled`、`--feishu-group-mode`、`--feishu-reply-in-thread`。可用 `PI_SERVICE_CONFIG` 或 `--config` 指定文件。当前生产 registry 只接受 `groupMode=disabled`：群聊消息策略与线程回复代码已实现，但在 Agent runtime 支持 `user + conversation scope` 隔离前，开启 mention/open 会启动失败，防止单聊上下文泄漏到群聊。
 
 飞书开发者后台需要完成：
 
@@ -139,4 +139,4 @@ CLI 是默认可用的进程内渠道，`di ask` 直接 import core 并遵循 `P
 
 ## 状态
 
-当前已完成飞书单聊与可配置群聊（关闭、仅 @、开放）、话题内回复、文本/图片/文件接收分析、用户确认后的工作区文件发送、节流式正文增量更新、状态卡片、消息队列、重复事件过滤、会话控制命令和模型切换。CLI 支持显式 `--file` 入站附件。后续能力见 [docs/overview.md](./docs/overview.md) 演进路线。
+当前已完成飞书单聊、文本/图片/文件接收分析、用户确认后的工作区文件发送、节流式正文增量更新、超长回复分卡、状态卡片、消息队列、重复事件过滤、会话控制命令和模型切换。群聊策略与话题回复已实现但由 registry 安全阻断，等待 conversation-scope 会话隔离。CLI 支持显式 `--file` 入站附件。后续能力见 [docs/overview.md](./docs/overview.md) 演进路线。

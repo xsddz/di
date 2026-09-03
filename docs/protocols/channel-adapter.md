@@ -452,6 +452,11 @@ apps/daemon/src/channels/slack/
 - [ ] 流式失败只关闭中间更新，不影响最终结果
 - [ ] 长度、限流和平台错误有处理策略
 
+### 会话范围
+
+- [ ] 群聊、线程或共享空间不得默认复用同一用户的私聊 session；Adapter 必须上报稳定 conversation scope，且 Agent Backend 必须按 `user + scope` 隔离后方可启用
+- [ ] 在协议尚未表达 conversation scope 时，渠道 registry 必须安全阻断群聊，而不是把 chat ID 拼入平台用户 ID
+
 ### 生命周期
 
 - [ ] `initialize()` 在渠道真正可用后才 resolve
