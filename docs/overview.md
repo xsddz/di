@@ -224,23 +224,24 @@ pi-service/
   + 模型查看/切换（/model，飞书下拉卡片 + 文本降级）
   + CLI 对话与基础管理命令
 
-阶段 1：体验增强
-  流式回复（飞书状态卡片 patch，节流）
+阶段 1（已完成）：体验增强
+  飞书节流流式卡片与超长最终回复分卡
   文件收发（下载分析 / 用户确认后的自然语言发送）
-  补充命令（/compact /resume /abort 等直接迁移类）
+  完整会话控制、模型、思考、设置和动态 pi 资源命令
 
-阶段 2：管理与安全完善
-  统一 provider/模型/认证入口（/provider，已完成；多选/manual code 待完成）
-  CLI Adapter（已完成）+ 远程渠道显式启停（飞书已完成；通用注册表待完成）
-  管理对话命令 + 用户自有 API Key
-  bash 安全包装 + 审计日志
-  会话/目录配额与清理策略
+阶段 2（主体已完成，安全项继续）：管理与配置
+  统一 provider/模型/认证入口；secret/select/text/manual code 请求级续接
+  CLI 一次性任务、附件输入与认证续接
+  service.json、环境变量、进程 flags 与通用渠道注册表
+  管理员角色、用户禁用、runtime 查询/abort/invalidate
+  每用户队列上限；时间窗口限流、token/费用配额待完成
+  bash/read/edit/write 安全包装、Extension 权限与审计仍是开放多租户前置条件
 
-阶段 3：扩展
-  独立控制台（挂 WebSocket API）
-  桌面客户端（API 复用）
-  更多渠道（Slack/Discord）
-  分布式演进（会话/配置入数据库，见架构文档方案二/三）
+阶段 3：范围隔离与扩展
+  user + conversation scope 会话协议，完成后开放飞书群聊/话题
+  独立控制台与 WebSocket/API Server
+  更多渠道（Slack/Discord）和桌面客户端
+  持久化 proposal、SQLite/多实例一致性与 Backend 数据迁移
 ```
 
 ---
