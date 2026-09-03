@@ -26,13 +26,15 @@ export async function runBasicBackendConformance(backend: AgentBackend): Promise
   if (runtime.userId !== input.userId || runtime.backendId !== backend.id) {
     throw new Error("openUserRuntime 未返回正确绑定的用户/runtime 身份");
   }
+  const same = await backend.openUserRuntime(input);
+  if (same !== runtime) throw new Error("同一用户没有复用稳定 runtime handle");
   const other = await backend.openUserRuntime({
     userId: "conformance-other-user",
     workspaceDir: "/conformance/other-workspace",
     agentDir: "/conformance/other-agent",
   });
   if (other.userId === runtime.userId) throw new Error("不同用户 runtime 未隔离");
-  const checks = ["identity", "capabilities", "user-runtime", "cross-user-runtime"]; 
+  const checks = ["identity", "capabilities", "user-runtime", "same-user-runtime", "cross-user-runtime"];
   const unsupportedCandidate = !caps.conversation.compaction
     ? () => runtime.compact()
     : !caps.models.thinking
@@ -58,8 +60,14 @@ export async function runBasicBackendConformance(backend: AgentBackend): Promise
     if (!(error instanceof BackendError) || error.code !== "runtime.invalidated") throw error;
     checks.push("invalidated-runtime-guard");
   }
-  await other.dispose();
   await backend.shutdown();
+  try {
+    await other.compact();
+    throw new Error("Backend shutdown 后旧 runtime 仍接受操作");
+  } catch (error) {
+    if (!(error instanceof BackendError) || error.code !== "runtime.invalidated") throw error;
+    checks.push("shutdown-invalidates-runtime");
+  }
   await backend.shutdown();
   checks.push("idempotent-shutdown");
   return { backendId: backend.id, checks };

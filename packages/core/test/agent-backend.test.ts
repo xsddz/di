@@ -21,6 +21,7 @@ import type {
 
 class FakeAgentBackend extends BaseAgentBackend {
   readonly id = "fake";
+  private runtimes = new Map<string, FakeUserRuntime>();
   readonly capabilities: AgentBackendCapabilities = {
     sessions: {
       persistent: false,
@@ -41,7 +42,16 @@ class FakeAgentBackend extends BaseAgentBackend {
   };
 
   async openUserRuntime(input: { userId: string }) {
-    return new FakeUserRuntime(input.userId, this.id, this.capabilities);
+    const current = this.runtimes.get(input.userId);
+    if (current) return current;
+    const runtime = new FakeUserRuntime(input.userId, this.id, this.capabilities);
+    this.runtimes.set(input.userId, runtime);
+    return runtime;
+  }
+
+  async shutdown() {
+    await Promise.all([...this.runtimes.values()].map((runtime) => runtime.dispose()));
+    this.runtimes.clear();
   }
 }
 
@@ -75,10 +85,12 @@ test("basic backend conformance checks unsupported behavior and idempotent shutd
     "identity",
     "capabilities",
     "user-runtime",
+    "same-user-runtime",
     "cross-user-runtime",
     "unsupported-error",
     "idempotent-runtime-dispose",
     "invalidated-runtime-guard",
+    "shutdown-invalidates-runtime",
     "idempotent-shutdown",
   ]);
 });

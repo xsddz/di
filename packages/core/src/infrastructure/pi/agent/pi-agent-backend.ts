@@ -139,6 +139,18 @@ function entryText(value: unknown): string {
     .trim();
 }
 
+function normalizePiError(error: unknown): BackendError {
+  if (error instanceof BackendError) return error;
+  const message = error instanceof Error ? error.message : String(error);
+  const lower = message.toLowerCase();
+  if (/abort|cancel|取消|中止/.test(lower)) return backendError("operation.aborted", "操作已取消。", error);
+  if (/credential|api key|auth|凭据|认证/.test(lower)) return backendError("auth.required", "当前操作缺少可用认证。", error);
+  if (/model|模型/.test(lower)) return backendError("model.not_found", message, error);
+  if (/session|jsonl|会话|导入/.test(lower)) return backendError("session.incompatible", message, error);
+  if (/already processing|busy|正在处理/.test(lower)) return backendError("operation.busy", "当前用户已有操作正在执行。", error);
+  return backendError("backend.unknown", "底层 Agent 操作失败。", error);
+}
+
 function treeEntryLabel(entry: { type: string; [key: string]: unknown }, fallback?: string): string {
   if (fallback?.trim()) return fallback.trim();
   if (entry.type === "message") {
@@ -378,7 +390,11 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration {
       if ((this.queueGenerations.get(userId) ?? 0) !== generation) {
         throw new QueueCancelledError();
       }
-      return task();
+      try {
+        return await task();
+      } catch (error) {
+        throw normalizePiError(error);
+      }
     });
     const tail = result.then(
       () => undefined,
@@ -782,7 +798,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration {
       const provider = runtime.getProvider(providerId);
       if (!provider) throw backendError("model.not_found", `供应商不存在：${providerId}`);
       const supported = type === "oauth" ? provider.auth.oauth : provider.auth.apiKey?.login;
-      if (!supported) throw new Error(`供应商 ${providerId} 不支持可交互的 ${type === "oauth" ? "OAuth" : "API Key"} 登录。`);
+      if (!supported) throw backendError("capability.unsupported", `供应商 ${providerId} 不支持可交互的 ${type === "oauth" ? "OAuth" : "API Key"} 登录。`);
       await runtime.login(providerId, type, {
         signal: AbortSignal.timeout(10 * 60 * 1000),
         prompt,
@@ -829,7 +845,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration {
       const runtime = await this.configService.createModelRuntime(userId);
       const credentials = await runtime.listCredentials({ signal: AbortSignal.timeout(15_000) });
       const credential = credentials.find((item) => item.providerId === providerId);
-      if (!credential) throw new Error(`没有已保存的供应商用户凭据：${providerId}`);
+      if (!credential) throw backendError("auth.required", `没有已保存的供应商用户凭据：${providerId}`);
       const result: StoredCredentialInfo = {
         providerId,
         providerName: runtime.getProvider(providerId)?.name ?? providerId,

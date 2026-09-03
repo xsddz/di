@@ -28,7 +28,7 @@
 | Prompt Template、Skill、Extension 命令 | ✅ | 当前用户 runtime 动态发现并由 pi 执行；DI 内置命令优先 |
 | 未知 slash command 拦截 | ✅ | 未注册命令不会进入 Agent 或模型上下文 |
 | 协议驱动核心 | ✅ | application/domain/ports 不依赖 pi；Agent、用户 runtime、Provider、Platform、管理目录 Port 与 pi composition root 已落地，并由架构测试约束依赖方向 |
-| Agent Backend 符合性 | 🟡 | 基础 capability、runtime 生命周期、失效、注入和错误测试已落地；真实流式、认证、session 全生命周期和多用户隔离全集仍需补充 |
+| Agent Backend 符合性 | 🟡 | capability、同用户 handle、跨用户隔离、dispose/shutdown 失效、注入和稳定错误测试已落地；真实流式、认证与 session 全生命周期全集仍需补充 |
 | 跨渠道自动合并身份 | 🟡 | 支持管理员手动 merge，尚未自动使用 union ID 合并 |
 
 ---
@@ -157,7 +157,7 @@
 | Extension 权限和审计 | ⏳ | 尚未按用户限制扩展命令和副作用 |
 | 请求限流、队列上限和配额 | ⏳ | 尚未实现 |
 | 结构化日志、Trace 和审计 | ⏳ | 当前主要使用 console 日志 |
-| 错误信息全面脱敏 | 🟡 | 认证错误已收敛，其他底层错误仍可能包含服务器路径 |
+| 稳定 Backend 错误 | 🟡 | pi 用户队列边界已统一包装 BackendError，模型/认证/session/忙碌/取消有稳定 code；仍需逐用例细化少量 backend.unknown |
 | 健康检查和指标 | ⏳ | 尚未实现 |
 | 多进程/多实例一致性 | ⏳ | JSON 身份存储和内存 proposal 不支持分布式事务 |
 | 自动化测试体系 | 🟡 | 已覆盖 Backend 基础符合性、架构边界、认证控制面、CLI、Card schema、服务配置、渠道策略和管理员用例；仍缺真实模型端到端全集 |

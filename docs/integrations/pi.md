@@ -112,8 +112,8 @@ createAgentSessionRuntime()
 | `device_code` | 显示 user code 和 verification URI |
 | `info` | 显示非敏感说明和链接 |
 | `progress` | 请求级进度卡片 |
-| `secret` prompt | 通过 `PlatformRequestContext.requestSecret()`；飞书单聊使用 Card 2.0 password form |
-| `manual_code` / text prompt | 当前聊天拒绝，除非后续有专门安全交互 |
+| `secret` prompt | 通过 `PlatformRequestContext.requestSecret()`；飞书使用 password form，CLI 使用无回显 TTY |
+| `select` / `manual_code` / text prompt | 通过 `requestInput()`；飞书受控表单、CLI 同进程 TTY，均不转换成普通消息 |
 
 ### 3.5 设置
 
@@ -139,6 +139,10 @@ createAgentSessionRuntime()
 | 执行 | `session.prompt(text, { expandPromptTemplates: true })` |
 
 路由前 Core 先验证命令真实注册。未知 slash command 不传给模型。
+
+### 3.8 错误归一化
+
+`PiAgentBackend` 在统一用户队列边界保留既有 `BackendError`，并将 pi 原始异常归一化为模型、认证、session、忙碌、取消或 `backend.unknown` 等稳定 code；原异常只作为 `cause` 保留在 infrastructure 内。队列外的认证能力与 logout 缺凭据同样显式返回稳定 code。
 
 ### 3.7 统计
 
