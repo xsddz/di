@@ -69,10 +69,11 @@
 | models.json/models-store | ✅ | 全局模型基础上叠加用户配置，运行缓存按用户隔离 |
 | auth.json/OAuth | ✅ | 用户凭据优先、全局凭据兜底；用户操作不能删除全局凭据 |
 | 工作区与附件 | ✅ | 入站附件、导入导出和文件发送均限制到当前用户空间并二次校验 |
-| read/edit/write 工具 | ⏳ | pi 默认文件工具尚未替换为强制用户家目录边界版本 |
-| bash 工具 | ⏳ | cwd 不构成安全边界；尚无沙箱、降权执行或容器隔离 |
+| read/edit/write 工具 | ✅ | 复用 pi 公共工具定义和原有 schema/截断/diff 行为，文件 operations 强制限制在当前用户 workspace，并阻止绝对路径、`..` 与符号链接逃逸 |
+| Agent 访问 `.pi/agent` | ✅ 阻断 | 文件工具不能读取 home 下的 auth.json、models.json、settings.json 等配置和秘密 |
+| bash/powershell 工具 | 🟡 | 当前从 Agent 工具集合安全移除；尚未实现沙箱、降权执行或容器隔离，因此暂不提供 shell 能力 |
 
-> 因文件工具和 shell 尚未形成强制边界，当前适合内部可信用户；严格的互不信任多租户隔离尚未完成。
+> 当前已完成 Session、资源、配置、凭据和 workspace 文件工具隔离。严格多租户仍缺少可安全启用的 shell 执行环境。
 
 ### 1.4 会话与并发
 

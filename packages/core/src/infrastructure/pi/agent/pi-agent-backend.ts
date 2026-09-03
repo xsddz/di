@@ -28,6 +28,7 @@ import type { AgentBackend, OpenUserRuntimeInput, UserAgentRuntime } from "../..
 import type { ActiveRuntimeInfo, RuntimeAdministration, RuntimeAbortInfo } from "../../../ports/administration/runtime-administration.js";
 import { BackendError, backendError } from "../../../ports/agent/backend-error.js";
 import { PiUserAgentRuntime } from "./pi-user-agent-runtime.js";
+import { createSandboxedFileTools } from "./pi-sandboxed-tools.js";
 import type { PiConfigService } from "../config/pi-config-service.js";
 import type { FileDeliveryService, FileDeliveryProposal } from "../../../domain/delivery/file-delivery-service.js";
 import type { UserSpace } from "../../../domain/userspace/user-space.js";
@@ -334,7 +335,8 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration {
           // 自定义 provider 必须显式传入，避免回退为 unknown/unknown
           model,
           scopedModels,
-          customTools: [defineTool({
+          excludeTools: ["bash", "powershell"],
+          customTools: [...createSandboxedFileTools(cwd), defineTool({
             name: "deliver_file",
             label: "Deliver file",
             description: "Prepare one existing workspace file to be sent to the user through the current conversation channel. Use only after the user explicitly asks to receive or send a specific file. The path must be an exact workspace-relative path; do not guess when multiple files may match.",

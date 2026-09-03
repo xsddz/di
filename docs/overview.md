@@ -126,15 +126,9 @@ identities:  platform（如 'feishu'）· platform_user_id（open_id）· user_i
 
 ### 3.3 安全边界
 
-**家目录边界对 `read`/`edit`/`write` 工具通过路径校验保证；对 `bash` 工具需要额外措施**（任意命令执行不受 cwd 约束）：
+Agent 文件工具只允许访问当前用户 `workspace/`，不能访问同一 home 下的 `.pi/agent/auth.json`、模型配置或其他秘密。实现复用 pi 公共 read/edit/write 工具定义，仅替换文件 operations，并校验绝对路径、相对越界与符号链接逃逸。
 
-| 档位 | 方案 | 阶段 |
-|------|------|------|
-| 轻（MVP） | 自定义 bash 工具包装：路径前缀校验 + 危险命令黑名单 + 会话审计日志 | 起步 |
-| 中 | 每用户降权系统身份执行 | 演进 |
-| 重 | 每用户容器/chroot，或 pi RPC 模式独立进程 | 远期 |
-
-底线要求：**任何用户不能读写其他用户的家目录**。`!command` shell 直通在服务端禁用。
+`bash`/`powershell` 不受 cwd 构成的文件边界约束；在实现每用户降权进程、容器/chroot 或等价沙箱前，当前从 Agent 工具集合中安全移除。服务端同时禁用 `!command` shell 直通。
 
 ### 3.4 命令系统
 
@@ -235,7 +229,7 @@ pi-service/
   service.json、环境变量、进程 flags 与通用渠道注册表
   管理员角色、用户禁用、runtime 查询/abort/invalidate
   每用户队列上限；时间窗口限流、token/费用配额待完成
-  bash/read/edit/write 安全包装、Extension 权限与审计仍是开放多租户前置条件
+  read/edit/write workspace 隔离已完成；安全 shell 沙箱仍是开放严格多租户前置条件
 
 阶段 3：范围隔离与扩展
   user + conversation scope 会话协议，完成后开放飞书群聊/话题
@@ -259,7 +253,7 @@ pi-service/
 | 7 | WebSocket JSON-RPC API 预留 | 桌面端/控制台的统一接入点 |
 | 8 | 命令核心执行 + 渠道渲染分离 | 交互效果渠道自闭环，能力实现只有一份 |
 | 9 | 管理三入口共享 AdminService | 行为一致，避免多实现漂移 |
-| 10 | bash 轻量包装起步 | MVP 平衡安全与成本，档位可升级 |
+| 10 | 无安全沙箱时禁用 shell | cwd 与命令黑名单不足以形成多租户边界；read/edit/write 使用 workspace 强制隔离 |
 
 ---
 

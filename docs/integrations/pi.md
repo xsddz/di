@@ -40,7 +40,8 @@ createAgentSessionRuntime()
 - `agentDir` 为用户 `.pi/agent/`；
 - session 目录按用户隔离；
 - 自定义 provider 模型显式传给 session，避免 `unknown/unknown`；
-- custom tool 通过 `customTools` 注入；
+- 同名 read/edit/write 安全工具和 `deliver_file` 通过 `customTools` 注入；
+- `bash`/`powershell` 通过 `excludeTools` 移除；
 - runtime 替换由 `AgentSessionRuntime` 管理。
 
 ## 三、能力映射
@@ -56,6 +57,8 @@ createAgentSessionRuntime()
 | 恢复 | `AgentSessionRuntime.switchSession()` | runtime 负责失效旧 session |
 | reload | `AgentSession.reload()` | 重载扩展、Skill、Prompt、主题和上下文 |
 | dispose | `AgentSessionRuntime.dispose()` | idle cache、logout、配置变更时释放 |
+| read/edit/write | `createReadToolDefinition()`、`createEditToolDefinition()`、`createWriteToolDefinition()` | 保留 pi schema/渲染/截断/diff，仅注入 workspace 边界 operations |
+| bash/powershell | `excludeTools` | 当前禁用；有真实进程或容器沙箱后才能重新启用 |
 
 ### 3.2 Session
 
