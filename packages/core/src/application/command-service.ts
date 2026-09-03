@@ -381,7 +381,7 @@ export class CommandService {
     this.register({
       name: "provider",
       description: "管理供应商、对应模型和认证",
-      usage: "/provider [add|edit|remove|auth|logout]",
+      usage: "/provider [add|edit|remove|reset|auth|logout]",
       run: async (ctx) => this.handleProviderCommand(ctx),
     });
 
@@ -598,6 +598,23 @@ export class CommandService {
     }
     if (subcommand === "auth") return this.handleProviderAuth(ctx, rest.join(" "));
     if (subcommand === "logout") return this.handleProviderLogout(ctx, rest.join(" "));
+    if (subcommand === "reset") {
+      const providerId = rest[0];
+      const confirmed = rest[1] === "--confirm";
+      if (!providerId) throw new Error("用法：/provider reset <id> [--confirm]");
+      const current = await this.provider.get(ctx.user.userId, providerId);
+      if (!current) throw new Error(`供应商用户覆盖不存在: ${providerId}`);
+      if (!current.builtInOverride) throw new Error("自定义供应商不能 reset；请使用 /provider remove。");
+      if (!confirmed) {
+        return {
+          title: "确认重置供应商",
+          text: [`供应商：${providerId}`, "将删除用户级 Base URL 覆盖并恢复 pi 内置配置。", `确认后发送：\`/provider reset ${providerId} --confirm\``].join("\n"),
+        };
+      }
+      await this.provider.reset(ctx.user.userId, providerId);
+      await ctx.chat.invalidate();
+      return { title: "供应商已重置", text: `${providerId} 已恢复 pi 内置配置；用户认证未删除。` };
+    }
     if (subcommand === "remove") {
       const providerId = rest[0];
       const confirmed = rest[1] === "--confirm";
@@ -630,7 +647,7 @@ export class CommandService {
         ? this.providerProtocolResult(result)
         : this.providerDraftResult(result);
     }
-    throw new Error("用法：/provider [add|edit|remove|auth|logout]；发送 /provider 查看列表。");
+    throw new Error("用法：/provider [add|edit|remove|reset|auth|logout]；发送 /provider 查看列表。");
   }
 
   private settingsResult(settings: Awaited<ReturnType<UserAgentRuntime["getSafeSettings"]>>): CommandResult {

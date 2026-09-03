@@ -1,14 +1,45 @@
 import type { OutgoingMessage, RequestInputRequest, SecretInputRequest } from "@di/core";
 
-const MAX_MARKDOWN_CHARS = 28_000;
+export const MAX_CARD_MARKDOWN_CHARS = 28_000;
 
 function truncateMarkdown(text: string): string {
-  if (text.length <= MAX_MARKDOWN_CHARS) return text;
-  return `${text.slice(0, MAX_MARKDOWN_CHARS)}\n\n> 内容过长，已截断显示。`;
+  if (text.length <= MAX_CARD_MARKDOWN_CHARS) return text;
+  return `${text.slice(0, MAX_CARD_MARKDOWN_CHARS)}\n\n> 正在生成较长内容，最终结果将分卡发送。`;
 }
 
 function escapeInline(text: string): string {
   return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
+}
+
+function splitText(text: string, limit: number): string[] {
+  if (text.length <= limit) return [text];
+  const parts: string[] = [];
+  let remaining = text;
+  while (remaining.length > limit) {
+    const candidate = remaining.slice(0, limit);
+    const paragraph = candidate.lastIndexOf("\n\n");
+    const line = candidate.lastIndexOf("\n");
+    const boundary = paragraph >= Math.floor(limit * 0.5) ? paragraph : line >= Math.floor(limit * 0.7) ? line : limit;
+    parts.push(remaining.slice(0, boundary).trimEnd());
+    remaining = remaining.slice(boundary).trimStart();
+  }
+  if (remaining) parts.push(remaining);
+  return parts;
+}
+
+/** 最终回复分卡；确认控件和运行状态只保留在最后一张。 */
+export function splitOutgoingMessage(message: OutgoingMessage): OutgoingMessage[] {
+  const titleReserve = message.title && message.title !== "AI 助手" ? Math.min(message.title.length + 8, 256) : 0;
+  const chunks = splitText(message.text, MAX_CARD_MARKDOWN_CHARS - titleReserve);
+  if (chunks.length === 1) return [message];
+  return chunks.map((text, index) => ({
+    ...message,
+    title: index === 0 ? message.title : undefined,
+    text,
+    fallbackText: undefined,
+    interaction: index === chunks.length - 1 ? message.interaction : undefined,
+    status: index === chunks.length - 1 ? message.status : undefined,
+  }));
 }
 
 function buildMainContent(message: OutgoingMessage): string {

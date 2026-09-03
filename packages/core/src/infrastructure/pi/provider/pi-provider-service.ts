@@ -432,4 +432,11 @@ export class PiProviderManagement implements ProviderManagement {
     await writeModels(path, config);
     return true;
   }
+
+  async reset(userId: string, providerId: string): Promise<boolean> {
+    const current = await this.get(userId, providerId);
+    if (!current) return false;
+    if (!current.builtInOverride) throw new Error("自定义供应商不能 reset；请使用 /provider remove。");
+    return this.remove(userId, providerId);
+  }
 }

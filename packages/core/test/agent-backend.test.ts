@@ -93,6 +93,7 @@ const noProviders: ProviderManagement = {
   async commit() { throw new Error("unsupported"); },
   cancel() { return false; },
   async remove() { return false; },
+  async reset() { return false; },
 };
 
 const noGlobalModels = { async listGlobalModels() { return []; } };

@@ -1,6 +1,22 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildRequestInputCard, buildSecretInputCard } from "../src/channels/feishu/card-renderer.js";
+import { buildRequestInputCard, buildSecretInputCard, MAX_CARD_MARKDOWN_CHARS, splitOutgoingMessage } from "../src/channels/feishu/card-renderer.js";
+
+test("Feishu final replies split without losing text and keep controls on the last card", () => {
+  const text = `${"a".repeat(MAX_CARD_MARKDOWN_CHARS - 100)}\n\n${"b".repeat(500)}`;
+  const parts = splitOutgoingMessage({
+    title: "AI 助手",
+    text,
+    status: { state: "success", label: "done" },
+    interaction: { type: "confirmation", confirmAction: "ok", cancelAction: "cancel", token: "t", confirmLabel: "OK", cancelLabel: "Cancel" },
+  });
+  assert.equal(parts.length, 2);
+  assert.equal(parts.map((part) => part.text).join("\n\n"), text);
+  assert.equal(parts[0]?.status, undefined);
+  assert.equal(parts[0]?.interaction, undefined);
+  assert.equal(parts[1]?.status?.state, "success");
+  assert.equal(parts[1]?.interaction?.type, "confirmation");
+});
 
 test("Feishu auth cards do not embed submitted credentials", () => {
   const secret = JSON.stringify(buildSecretInputCard({

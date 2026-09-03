@@ -85,7 +85,7 @@ CLI 是默认可用的进程内渠道，`di ask` 直接 import core 并遵循 `P
 飞书回复默认使用极简 Card 2.0：
 
 - 通过 `replyTo` 回复原问题；
-- 普通模型对话收到后立即回复轻量占位卡片，随后以最多每秒一次的频率增量更新 assistant 正文，正常完成或异常时写入最终卡片；纯命令直接回复结果；
+- 普通模型对话收到后立即回复轻量占位卡片，随后以最多每秒一次的频率增量更新 assistant 正文；超长最终回复按段落分为多张卡，正文不截断；纯命令直接回复结果；
 - 模型对话的正文与运行信息之间使用分割线；
 - 模型对话下方用一行小号灰色备注展示当前模型、上下文 token 使用量和耗时；
 - 纯命令和本地逻辑不展示运行备注或分割线；
@@ -112,7 +112,8 @@ CLI 是默认可用的进程内渠道，`di ask` 直接 import core 并遵循 `P
 /provider add <名称> <Base URL> [模型ID,模型ID]
 /provider edit <名称> <Base URL> [模型ID,模型ID]
 /provider edit <名称> <Base URL> [模型ID,模型ID]
-/provider remove <id>              删除前显示显式确认命令
+/provider remove <id>              删除自定义供应商，需显式确认
+/provider reset <id>               重置内置供应商覆盖，需显式确认
 /admin model list                  查看全局模型
 /admin user list|merge|enable|disable ...
 /admin admin grant|revoke <userId>

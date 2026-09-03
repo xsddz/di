@@ -59,7 +59,8 @@
 | `/provider logout <provider>` | ✅ | 删除当前用户存储凭据，不影响全局、环境变量或 `models.json` 认证 |
 | `/provider add` | ✅ | 新增兼容供应商，保存后在支持渠道继续认证 |
 | `/provider edit` | 🟡 | 支持自定义供应商和内置供应商 Base URL 覆盖；尚未完整开放 pi `headers`、`compat`、`modelOverrides` 等配置 |
-| `/provider remove` | ✅ | 显式确认后删除用户 `models.json` 中的自定义定义或内置覆盖 |
+| `/provider remove` | ✅ | 显式确认后删除自定义供应商或用户配置 |
+| `/provider reset` | ✅ | 仅重置 pi 内置供应商的用户级 Base URL 覆盖，恢复内置目录且不删除用户认证 |
 | Prompt Template 命令 | ✅ | 与 DI 内置命令不冲突时由 pi 展开和执行 |
 | `/skill:name` | ✅ | 受 pi `enableSkillCommands` 设置控制 |
 | Extension slash command | 🟡 | 可由 pi 执行；尚未增加多用户权限分级、allowlist 和副作用审计 |
@@ -109,7 +110,7 @@
 | 附件限制 | ✅ | 最多 5 个、单个 20 MiB、总计 30 MiB；Adapter 与 core 双重校验 |
 | 群聊、@机器人和话题线程 | ✅ | `groupMode` 支持 disabled/mention/open；群回复默认进入话题，可关闭，新消息已有 thread 时始终保持线程 |
 | 音频、视频和贴纸 | ⏳ | 当前明确提示不支持 |
-| 长回复分页或分卡 | ⏳ | 超过卡片正文限制时截断 |
+| 长回复分页或分卡 | ✅ | 流式中间态有界；最终按段落分成多张 Card 2.0，正文不丢失，状态与确认控件仅在末卡 |
 | 大文件流式传输 | ⏳ | 当前使用有界 base64 协议 |
 
 ### 其他渠道

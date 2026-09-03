@@ -26,6 +26,7 @@ import {
   buildPendingCard,
   buildRequestInputCard,
   buildSecretInputCard,
+  splitOutgoingMessage,
 } from "./card-renderer.js";
 import { feishuReplyOptions, shouldHandleFeishuMessage } from "./feishu-policy.js";
 
@@ -242,17 +243,20 @@ export class FeishuAdapter implements PlatformAdapter {
         text: error instanceof Error ? error.message : String(error),
       };
     }
-    const finalCard = buildFeishuCard(result, Date.now() - startedAt);
+    const parts = splitOutgoingMessage(result);
+    const cards = parts.map((part) => buildFeishuCard(part, part.status ? Date.now() - startedAt : undefined));
+    let startIndex = 0;
     if (cardMessageId) {
       try {
-        await this.channel.updateCard(cardMessageId, finalCard);
-        return;
+        await this.channel.updateCard(cardMessageId, cards[0]!);
+        startIndex = 1;
       } catch (error) {
         console.error(`[feishu] 更新回复卡片失败 message=${cardMessageId}，降级为新回复:`, error);
       }
     }
-
-    await this.channel.send(message.chatId, { card: finalCard }, this.replyOptions(message));
+    for (let index = startIndex; index < cards.length; index++) {
+      await this.channel.send(message.chatId, { card: cards[index]! }, this.replyOptions(message));
+    }
   }
 
   private async onCardAction(event: CardActionEvent, handler: PlatformMessageHandler): Promise<void> {

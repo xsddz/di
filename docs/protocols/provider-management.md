@@ -41,6 +41,7 @@ interface ProviderManagement {
   commit(userId: string, token: string): Promise<ProviderInfo>;
   cancel(userId: string, token: string): boolean;
   remove(userId: string, providerId: string): Promise<boolean>;
+  reset(userId: string, providerId: string): Promise<boolean>;
 }
 ```
 
@@ -78,7 +79,9 @@ interface ProviderManagementCapabilities {
 - DNS 解析到本机、内网或保留地址时必须拒绝；
 - API Key 不得写入草稿、普通消息、交互 value 或日志；
 - 保存后必须由实现权威解析器验证，失败时原子回滚；
-- 用户删除只能删除用户层供应商覆盖。
+- 用户删除只能删除用户层供应商覆盖；
+- `reset` 只删除内置供应商的用户级覆盖并恢复内置定义，自定义供应商使用 `remove`；
+- `headers`、`apiKey`、`samplingParams` 等支持 shell、环境插值或任意请求覆盖的实现字段不得由通用用户命令原样透传；`compat` 和 `modelOverrides` 只能通过稳定逐字段 allowlist schema 开放。
 
 ## 六、当前实现
 
