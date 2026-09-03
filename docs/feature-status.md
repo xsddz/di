@@ -87,7 +87,7 @@
 | `--json` 输出 | ✅ | 输出单行序列化 `OutgoingMessage`，便于脚本解析 |
 | `--model` / `--thinking` 参数 | ✅ | 仅影响本次进程的活动 session，不修改默认值 |
 | `--no-session` | ✅ | 使用 pi `SessionManager.inMemory()`，不读取或创建 session JSONL |
-| TTY Secret Input | ✅ | API Key 可在交互终端中无回显输入；非 TTY 拒绝读取秘密 |
+| TTY 认证输入 | ✅ | API Key 无回显；select/text/manual code 在同一次 `di ask` 进程内续接；非 TTY 明确拒绝交互输入 |
 | picker/confirmation 延续 | 不适用 | 当前 CLI 定位为单次命令；需要多步选择或 proposal 确认时使用显式 slash command 或飞书 |
 | 流式终端输出 | 不适用 | 当前单次命令只输出最终结果；流式 UI 属于后续交互式 CLI |
 | 图片和文件参数 | ✅ | 显式 `--file <path>` 可重复指定，转换为标准有界附件并由 Core 再次校验、落入当前用户 inbox |

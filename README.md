@@ -57,7 +57,7 @@ FEISHU_ENABLED="true" FEISHU_APP_ID="你的App ID" FEISHU_APP_SECRET="你的App 
 
 ## 渠道配置
 
-CLI 是默认可用的进程内渠道，`di ask` 直接 import core 并遵循 `PlatformAdapter`，不需要启动 daemon。当前定位为 Unix 风格单次命令：执行一条对话或 slash command、输出最终结果并退出；交互式连续对话后续作为独立模式实现。远程渠道由 daemon 显式启用。长期非秘密设置位于 `{DATA_DIR}/config/service.json`（样例见 [`docs/service-config.example.json`](./docs/service-config.example.json)），优先级为代码默认值 → 配置文件 → 环境变量 → 当前 daemon CLI flags。飞书凭据只从 Secret Store/环境变量读取，不写入该文件；凭据存在不会隐式启用渠道。禁用时不会初始化 SDK 或建立连接，启用但缺少凭据时启动失败。
+CLI 是默认可用的进程内渠道，`di ask` 直接 import core 并遵循 `PlatformAdapter`，不需要启动 daemon。当前定位为 Unix 风格单次命令：执行一条对话或 slash command、输出最终结果并退出；同一次供应商认证所需的 TTY secret/select/text/manual code 可在进程内续接，但这不是 REPL。交互式连续对话后续作为独立模式实现。远程渠道由 daemon 显式启用。长期非秘密设置位于 `{DATA_DIR}/config/service.json`（样例见 [`docs/service-config.example.json`](./docs/service-config.example.json)），优先级为代码默认值 → 配置文件 → 环境变量 → 当前 daemon CLI flags。飞书凭据只从 Secret Store/环境变量读取，不写入该文件；凭据存在不会隐式启用渠道。禁用时不会初始化 SDK 或建立连接，启用但缺少凭据时启动失败。
 
 ```json
 {

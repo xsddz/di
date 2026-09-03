@@ -1,4 +1,5 @@
-import { stdin, stdout } from "node:process";
+import { stderr, stdin, stdout } from "node:process";
+import { createInterface } from "node:readline/promises";
 import type {
   IncomingAttachment,
   IncomingMessage,
@@ -6,6 +7,7 @@ import type {
   PlatformAdapter,
   PlatformCapabilities,
   PlatformMessageHandler,
+  RequestInputRequest,
   SecretInputRequest,
 } from "@di/core";
 
@@ -25,7 +27,7 @@ export class CliAdapter implements PlatformAdapter {
   readonly platform = "local";
   readonly capabilities: PlatformCapabilities = {
     secretInput: true,
-    requestInput: [],
+    requestInput: ["select", "text", "manual_code"],
     reply: false,
     update: false,
     richMessage: false,
@@ -47,7 +49,14 @@ export class CliAdapter implements PlatformAdapter {
       ? { ...base, type: "attachment", text: this.options.message || undefined, attachments: this.options.attachments }
       : { ...base, type: "text", text: this.options.message };
     return handler(incoming, {
+      onProgress: async (progress) => {
+        // CLI 仍只在 stdout 输出最终结果；这里只把认证 URL/device code 写到 stderr。
+        if (progress.status?.label === "等待认证" && progress.text.trim()) {
+          stderr.write(`${progress.text.trim()}\n`);
+        }
+      },
       requestSecret: (request) => this.readSecret(request),
+      requestInput: (request) => this.readInput(request),
     });
   }
 
@@ -65,6 +74,38 @@ export class CliAdapter implements PlatformAdapter {
     stdout.write(`${message.fallbackText ?? message.text}\n`);
     if ((message.attachments?.length ?? 0) > 0) {
       stdout.write("当前 CLI 不写出附件；请直接使用用户工作区中的对应文件。\n");
+    }
+  }
+
+  private async readInput(request: RequestInputRequest): Promise<string> {
+    if (!stdin.isTTY || !stdout.isTTY) {
+      throw new Error("当前 CLI 输入不是交互终端，不能继续需要选择或文本输入的认证流程。");
+    }
+    stdout.write(`${request.title}\n${request.message}\n`);
+    const readline = createInterface({ input: stdin, output: stdout });
+    try {
+      if (request.type === "select") {
+        const options = request.options ?? [];
+        if (options.length === 0) throw new Error("认证流程没有提供可选项。");
+        for (const [index, option] of options.entries()) {
+          stdout.write(`${index + 1}. ${option.label}${option.description ? ` — ${option.description}` : ""}\n`);
+        }
+        for (;;) {
+          const answer = (await readline.question("> ")).trim();
+          const index = Number.parseInt(answer, 10);
+          if (String(index) === answer && index >= 1 && index <= options.length) return options[index - 1]!.value;
+          const direct = options.find((option) => option.value === answer);
+          if (direct) return direct.value;
+          stdout.write(`请输入 1-${options.length} 的序号。\n`);
+        }
+      }
+      const value = (await readline.question(`${request.placeholder ?? "> "}: `)).trim();
+      if (!value) throw new Error("认证输入不能为空。");
+      const maxLength = Math.min(Math.max(request.maxLength ?? 2000, 1), 2000);
+      if (value.length > maxLength) throw new Error(`认证输入超过 ${maxLength} 字符限制。`);
+      return value;
+    } finally {
+      readline.close();
     }
   }
 

@@ -79,6 +79,21 @@ test("CliAdapter forwards explicit files as standard attachments", async () => {
   assert.equal(result.text, "ok");
 });
 
+test("CliAdapter exposes auth continuations but rejects them without a TTY", async () => {
+  const cli = new CliAdapter({ message: "/provider auth test" });
+  await assert.rejects(cli.run(async (_incoming, context) => {
+    assert.ok(context?.onProgress);
+    assert.ok(context?.requestInput);
+    return { text: await context.requestInput({
+      type: "text",
+      purpose: "authentication",
+      providerId: "test",
+      title: "Auth",
+      message: "Domain",
+    }) };
+  }), /不是交互终端/);
+});
+
 test("CLI no-session mode does not create session JSONL", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "di-cli-memory-test-"));
   try {
