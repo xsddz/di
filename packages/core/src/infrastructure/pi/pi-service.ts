@@ -37,6 +37,7 @@ export class PiService extends CoreService {
       backend,
       provider,
       globalModels: config,
+      runtimeAdministration: backend instanceof PiAgentBackend ? backend : undefined,
     };
     super(coreOptions);
     this.config = config;

@@ -16,6 +16,7 @@ export interface UserRecord {
   userId: string;
   displayName: string;
   isAdmin: boolean;
+  status: "active" | "disabled";
   createdAt: number;
 }
 
@@ -48,7 +49,10 @@ export class IdentityService {
     try {
       const raw = await readFile(this.storePath, "utf-8");
       const parsed = JSON.parse(raw) as StoreShape;
-      this.store = { users: parsed.users ?? [], identities: parsed.identities ?? [] };
+      this.store = {
+        users: (parsed.users ?? []).map((user) => ({ ...user, status: user.status ?? "active" })),
+        identities: parsed.identities ?? [],
+      };
     } catch {
       this.store = { users: [], identities: [] };
     }
@@ -89,6 +93,7 @@ export class IdentityService {
         userId: binding.userId,
         displayName: displayName ?? platformUserId,
         isAdmin: false,
+        status: "active",
         createdAt: Date.now(),
       };
       store.users.push(fresh);
@@ -100,6 +105,7 @@ export class IdentityService {
       userId: newUserId(),
       displayName: displayName ?? platformUserId,
       isAdmin: false,
+      status: "active",
       createdAt: Date.now(),
     };
     store.users.push(user);
@@ -120,6 +126,13 @@ export class IdentityService {
     const user = (await this.load()).users.find((u) => u.userId === userId);
     if (!user) throw new Error(`用户不存在: ${userId}`);
     user.isAdmin = isAdmin;
+    await this.persist();
+  }
+
+  async setStatus(userId: string, status: "active" | "disabled"): Promise<void> {
+    const user = (await this.load()).users.find((u) => u.userId === userId);
+    if (!user) throw new Error(`用户不存在: ${userId}`);
+    user.status = status;
     await this.persist();
   }
 

@@ -30,6 +30,7 @@ Agent Backend 负责：
 
 Agent Backend 不负责：
 
+- 管理员运维命令；活动 runtime 的跨用户查询、abort 和 invalidate 由独立 `RuntimeAdministration` Port 表达；
 - 渠道 SDK、卡片、回复关联和附件上传下载；
 - 平台身份映射；
 - 用户 home 的平台级授权策略；

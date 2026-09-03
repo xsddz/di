@@ -18,6 +18,7 @@ import { FileDeliveryService } from "../domain/delivery/file-delivery-service.js
 import { IdentityService, type UserRecord } from "../domain/identity/identity-service.js";
 import type { ProviderManagement } from "../ports/provider/provider-management.js";
 import type { GlobalModelCatalog } from "../ports/administration/model-catalog.js";
+import type { RuntimeAdministration } from "../ports/administration/runtime-administration.js";
 import { UserSpace } from "../domain/userspace/user-space.js";
 import { writeFile } from "node:fs/promises";
 import { basename, extname, resolve } from "node:path";
@@ -30,6 +31,7 @@ export interface CoreServiceOptions {
   backend: AgentBackend;
   provider: ProviderManagement;
   globalModels: GlobalModelCatalog;
+  runtimeAdministration?: RuntimeAdministration;
 }
 
 const MAX_ATTACHMENTS = 5;
@@ -85,7 +87,7 @@ export class CoreService {
     this.provider = options.provider;
     this.chat = options.backend;
     this.command = new CommandService(this.chat, this.userSpace, this.provider);
-    this.admin = new AdminService(this.identity, options.globalModels);
+    this.admin = new AdminService(this.identity, options.globalModels, options.runtimeAdministration);
   }
 
   /**
@@ -101,6 +103,9 @@ export class CoreService {
       message.platformUserId,
       message.displayName,
     );
+    if (user.status === "disabled") {
+      return { title: "账号已禁用", text: "当前账号已被管理员禁用。如有疑问，请联系服务管理员。" };
+    }
     await this.userSpace.ensureHome(user.userId);
 
     if (message.type === "interaction") {

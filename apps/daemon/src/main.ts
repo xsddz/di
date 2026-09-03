@@ -1,34 +1,22 @@
-/**
- * daemon 入口：装配核心服务与各渠道适配器。
- *
- * 环境变量：
- *   FEISHU_ENABLED                      是否启用飞书渠道（true/false，默认 false）
- *   FEISHU_APP_ID / FEISHU_APP_SECRET   飞书应用凭证
- *   PI_SERVICE_DATA_DIR                 数据根目录（默认 ./data）
- */
-import { PiService, type PlatformAdapter } from "@di/core";
-import { FeishuAdapter } from "./channels/feishu/feishu-adapter.js";
+/** daemon 入口：加载服务配置，通过渠道注册表装配所有远程 Adapter。 */
+import { PiService } from "@di/core";
+import { createChannelRegistry } from "./channels/channel-registry.js";
+import { loadServiceConfig, parseDaemonArgs } from "./config/service-config.js";
 
 async function main(): Promise<void> {
-  const service = new PiService();
-
-  const channels: Array<{ name: string; adapter: PlatformAdapter }> = [];
-
-  const { FEISHU_ENABLED, FEISHU_APP_ID, FEISHU_APP_SECRET } = process.env;
-  const feishuEnabled = FEISHU_ENABLED?.toLowerCase() === "true";
-  if (feishuEnabled) {
-    if (!FEISHU_APP_ID || !FEISHU_APP_SECRET) {
-      throw new Error("飞书渠道已启用，但缺少 FEISHU_APP_ID 或 FEISHU_APP_SECRET。");
-    }
-    const feishu = new FeishuAdapter({ appId: FEISHU_APP_ID, appSecret: FEISHU_APP_SECRET });
-    channels.push({ name: "feishu", adapter: feishu });
-  } else {
-    console.log("[daemon] 飞书渠道未启用");
-  }
+  const flags = parseDaemonArgs(process.argv.slice(2));
+  const config = await loadServiceConfig(flags);
+  const service = new PiService({ dataDir: config.dataDir });
+  const channels = createChannelRegistry(config, {
+    feishuAppId: process.env.FEISHU_APP_ID,
+    feishuAppSecret: process.env.FEISHU_APP_SECRET,
+  });
 
   if (channels.length === 0) {
-    console.error("[daemon] 没有可用渠道，退出");
-    process.exit(1);
+    console.error("[daemon] 没有启用的远程渠道，退出");
+    await service.shutdown();
+    process.exitCode = 1;
+    return;
   }
 
   for (const channel of channels) {
@@ -36,7 +24,6 @@ async function main(): Promise<void> {
     console.log(`[daemon] 渠道已启动: ${channel.name}`);
   }
 
-  // 优雅退出
   let shuttingDown = false;
   const shutdown = async (signal: string) => {
     if (shuttingDown) return;
@@ -50,4 +37,7 @@ async function main(): Promise<void> {
   process.on("SIGTERM", () => void shutdown("SIGTERM"));
 }
 
-void main();
+void main().catch((error) => {
+  console.error("[daemon] 启动失败:", error instanceof Error ? error.message : String(error));
+  process.exitCode = 1;
+});

@@ -4,6 +4,7 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { CliAdapter } from "../src/cli-adapter.js";
 
 const cwd = new URL("../../..", import.meta.url).pathname;
 
@@ -60,6 +61,22 @@ test("CLI accepts argument, stdin and JSON output", async () => {
   } finally {
     await rm(dataDir, { recursive: true, force: true });
   }
+});
+
+test("CliAdapter forwards explicit files as standard attachments", async () => {
+  const cli = new CliAdapter({
+    message: "inspect",
+    attachments: [{ type: "file", name: "a.txt", mimeType: "text/plain", size: 1, data: "YQ==" }],
+  });
+  const result = await cli.run(async (incoming) => {
+    assert.equal(incoming.type, "attachment");
+    if (incoming.type === "attachment") {
+      assert.equal(incoming.text, "inspect");
+      assert.equal(incoming.attachments[0]?.name, "a.txt");
+    }
+    return { text: "ok" };
+  });
+  assert.equal(result.text, "ok");
 });
 
 test("CLI no-session mode does not create session JSONL", async () => {

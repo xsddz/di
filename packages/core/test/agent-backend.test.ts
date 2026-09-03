@@ -118,6 +118,11 @@ test("CoreService uses injected ports and capability-driven command guards", asy
 
     const reply = await service.handleChannelMessage(message("3", "hello"));
     assert.equal(reply.text, "fake-ok");
+
+    const user = await service.identity.resolveOrCreate("local", "backend-test");
+    await service.identity.setStatus(user.userId, "disabled");
+    const disabled = await service.handleChannelMessage(message("4", "must-not-run"));
+    assert.match(disabled.text, /已被管理员禁用/);
   } finally {
     await service.shutdown();
     await rm(dataDir, { recursive: true, force: true });

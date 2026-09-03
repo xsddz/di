@@ -27,10 +27,13 @@ import {
   buildRequestInputCard,
   buildSecretInputCard,
 } from "./card-renderer.js";
+import { feishuReplyOptions, shouldHandleFeishuMessage } from "./feishu-policy.js";
 
 export interface FeishuAdapterOptions {
   appId: string;
   appSecret: string;
+  groupMode?: "disabled" | "mention" | "open";
+  replyInThread?: boolean;
 }
 
 const STREAM_UPDATE_INTERVAL_MS = 1_000;
@@ -103,7 +106,8 @@ export class FeishuAdapter implements PlatformAdapter {
       },
       policy: {
         dmMode: "open",
-        requireMention: false,
+        requireMention: options.groupMode === "mention",
+        respondToMentionAll: false,
       },
       outbound: {
         retry: { maxAttempts: 3, baseDelayMs: 500 },
@@ -143,9 +147,12 @@ export class FeishuAdapter implements PlatformAdapter {
     console.log("[feishu] WebSocket 长连接已建立，开始监听消息与卡片回调");
   }
 
+  private replyOptions(message: NormalizedMessage): { replyTo: string; replyInThread?: boolean } {
+    return feishuReplyOptions(message, this.options.replyInThread !== false);
+  }
+
   private async onMessage(message: NormalizedMessage, handler: PlatformMessageHandler): Promise<void> {
-    // 当前阶段处理单聊文本、图片和文件；群聊、音视频和贴纸后续开放。
-    if (message.chatType !== "p2p") return;
+    if (!shouldHandleFeishuMessage(message, this.options.groupMode ?? "disabled")) return;
     const unsupportedResources = message.resources.filter(
       (resource) => resource.type !== "image" && resource.type !== "file",
     );
@@ -158,7 +165,7 @@ export class FeishuAdapter implements PlatformAdapter {
             text: "目前支持图片和普通文件；音频、视频和贴纸将在后续版本开放。",
           }),
         },
-        { replyTo: message.messageId },
+        this.replyOptions(message),
       );
       return;
     }
@@ -183,7 +190,7 @@ export class FeishuAdapter implements PlatformAdapter {
         const sent = await this.channel.send(
           message.chatId,
           { card: buildPendingCard() },
-          { replyTo: message.messageId },
+          this.replyOptions(message),
         );
         cardMessageId = sent.messageId;
       } catch (error) {
@@ -215,8 +222,8 @@ export class FeishuAdapter implements PlatformAdapter {
           };
       result = await handler(incoming, {
         onProgress: progressUpdater ? (progress) => progressUpdater.push(progress) : undefined,
-        requestSecret: (request) => this.requestSecret(message, request),
-        requestInput: (request) => this.requestInput(message, request),
+        requestSecret: message.chatType === "p2p" ? (request) => this.requestSecret(message, request) : undefined,
+        requestInput: message.chatType === "p2p" ? (request) => this.requestInput(message, request) : undefined,
       });
     } catch (error) {
       result = {
@@ -228,7 +235,7 @@ export class FeishuAdapter implements PlatformAdapter {
 
     await progressUpdater?.flush();
     try {
-      await this.sendOutgoingAttachments(message.chatId, result, message.messageId);
+      await this.sendOutgoingAttachments(message.chatId, result, this.replyOptions(message));
     } catch (error) {
       result = {
         title: "文件发送失败",
@@ -245,7 +252,7 @@ export class FeishuAdapter implements PlatformAdapter {
       }
     }
 
-    await this.channel.send(message.chatId, { card: finalCard }, { replyTo: message.messageId });
+    await this.channel.send(message.chatId, { card: finalCard }, this.replyOptions(message));
   }
 
   private async onCardAction(event: CardActionEvent, handler: PlatformMessageHandler): Promise<void> {
@@ -322,7 +329,7 @@ export class FeishuAdapter implements PlatformAdapter {
 
     await progressUpdater?.flush();
     try {
-      await this.sendOutgoingAttachments(event.chatId, result, event.messageId);
+      await this.sendOutgoingAttachments(event.chatId, result, { replyTo: event.messageId });
     } catch (error) {
       result = {
         title: "文件发送失败",
@@ -445,7 +452,7 @@ export class FeishuAdapter implements PlatformAdapter {
   private async sendOutgoingAttachments(
     chatId: string,
     message: OutgoingMessage,
-    replyTo?: string,
+    options?: { replyTo?: string; replyInThread?: boolean },
   ): Promise<void> {
     const attachments = message.attachments ?? [];
     if (attachments.length > MAX_ATTACHMENTS) {
@@ -468,12 +475,12 @@ export class FeishuAdapter implements PlatformAdapter {
         throw new Error("本次发送的附件总大小超过 30 MiB 限制。");
       }
       if (attachment.type === "image") {
-        await this.channel.send(chatId, { image: { source: data } }, replyTo ? { replyTo } : undefined);
+        await this.channel.send(chatId, { image: { source: data } }, options);
       } else {
         await this.channel.send(
           chatId,
           { file: { source: data, fileName: attachment.name } },
-          replyTo ? { replyTo } : undefined,
+          options,
         );
       }
     }

@@ -41,6 +41,7 @@ printf '总结这段内容' | pnpm dev:cli ask  # stdin 管道输入
 pnpm dev:cli ask --no-session "一次性任务" # 内存 session，不读取或保存历史
 pnpm dev:cli ask --json /help          # 单行 JSON 输出
 pnpm dev:cli ask --model openai/gpt-5 --thinking high "分析问题"
+pnpm dev:cli ask --file ./report.pdf "总结附件"
 pnpm dev:cli admin model list          # 管理命令
 
 # daemon（显式启用飞书渠道；环境变量仅对本次命令生效）
@@ -56,7 +57,21 @@ FEISHU_ENABLED="true" FEISHU_APP_ID="你的App ID" FEISHU_APP_SECRET="你的App 
 
 ## 渠道配置
 
-CLI 是默认可用的进程内渠道，`di ask` 直接 import core 并遵循 `PlatformAdapter`，不需要启动 daemon。当前定位为 Unix 风格单次命令：执行一条对话或 slash command、输出最终结果并退出；交互式连续对话后续作为独立模式实现。远程渠道由 daemon 显式启用；飞书使用 `FEISHU_ENABLED=true`，禁用时不会初始化 SDK 或建立连接，启用但缺少凭据时启动失败。
+CLI 是默认可用的进程内渠道，`di ask` 直接 import core 并遵循 `PlatformAdapter`，不需要启动 daemon。当前定位为 Unix 风格单次命令：执行一条对话或 slash command、输出最终结果并退出；交互式连续对话后续作为独立模式实现。远程渠道由 daemon 显式启用。长期非秘密设置位于 `{DATA_DIR}/config/service.json`（样例见 [`docs/service-config.example.json`](./docs/service-config.example.json)），优先级为代码默认值 → 配置文件 → 环境变量 → 当前 daemon CLI flags。飞书凭据只从 Secret Store/环境变量读取，不写入该文件；凭据存在不会隐式启用渠道。禁用时不会初始化 SDK 或建立连接，启用但缺少凭据时启动失败。
+
+```json
+{
+  "channels": {
+    "feishu": {
+      "enabled": true,
+      "groupMode": "mention",
+      "replyInThread": true
+    }
+  }
+}
+```
+
+对应覆盖项：`FEISHU_ENABLED`、`FEISHU_GROUP_MODE=disabled|mention|open`、`FEISHU_REPLY_IN_THREAD`，以及 `--feishu-enabled`、`--feishu-disabled`、`--feishu-group-mode`、`--feishu-reply-in-thread`。可用 `PI_SERVICE_CONFIG` 或 `--config` 指定文件。
 
 飞书开发者后台需要完成：
 
@@ -98,7 +113,10 @@ CLI 是默认可用的进程内渠道，`di ask` 直接 import core 并遵循 `P
 /provider edit <名称> <Base URL> [模型ID,模型ID]
 /provider edit <名称> <Base URL> [模型ID,模型ID]
 /provider remove <id>              删除前显示显式确认命令
-/admin ...                         管理命令（仅管理员）
+/admin model list                  查看全局模型
+/admin user list|merge|enable|disable ...
+/admin admin grant|revoke <userId>
+/admin runtime list|abort|invalidate ...
 ```
 
 ## 配置
@@ -120,4 +138,4 @@ CLI 是默认可用的进程内渠道，`di ask` 直接 import core 并遵循 `P
 
 ## 状态
 
-当前已完成飞书单聊文本、图片和文件接收分析、用户确认后的工作区文件发送、原消息回复、节流式正文增量更新、状态卡片、消息队列、重复事件过滤、会话控制命令和模型切换。群聊和更完整的管理能力见 [docs/overview.md](./docs/overview.md) 演进路线。
+当前已完成飞书单聊与可配置群聊（关闭、仅 @、开放）、话题内回复、文本/图片/文件接收分析、用户确认后的工作区文件发送、节流式正文增量更新、状态卡片、消息队列、重复事件过滤、会话控制命令和模型切换。CLI 支持显式 `--file` 入站附件。后续能力见 [docs/overview.md](./docs/overview.md) 演进路线。

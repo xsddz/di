@@ -63,7 +63,7 @@
 | Prompt Template 命令 | ✅ | 与 DI 内置命令不冲突时由 pi 展开和执行 |
 | `/skill:name` | ✅ | 受 pi `enableSkillCommands` 设置控制 |
 | Extension slash command | 🟡 | 可由 pi 执行；尚未增加多用户权限分级、allowlist 和副作用审计 |
-| `/admin ...` | 🟡 | 已有管理员鉴权和基础操作，管理范围尚不完整 |
+| `/admin ...` | ✅ | 共享 AdminService，支持模型/用户/管理员/runtime 管理；全局配置写操作仍单列为待实现 |
 
 以下 pi 终端/TUI 专属命令不直接迁移到聊天渠道：`/hotkeys`、`/quit`、`/copy`、`/trust`、`!command`、`!!command`。
 
@@ -81,7 +81,6 @@
 | `di ask <message>` | ✅ | 通过标准 `IncomingMessage` / `OutgoingMessage` 执行对话和命令 |
 | `di user` | ✅ | 查看本地用户、家目录和工作区 |
 | `di admin ...` | ✅ | 可信终端入口，直接调用同一 `AdminService` |
-| TTY Secret Input | ✅ | 交互终端中不回显输入；非 TTY 环境拒绝读取秘密 |
 | Unix 风格单次执行 | ✅ | 每次进程执行一条对话或 slash command，输出最终结果后退出；交互式连续对话留待独立模式 |
 | stdin 管道输入 | ✅ | 参数可与管道内容合并；纯管道也可作为消息，限制 10 MiB |
 | `--json` 输出 | ✅ | 输出单行序列化 `OutgoingMessage`，便于脚本解析 |
@@ -90,7 +89,7 @@
 | TTY Secret Input | ✅ | API Key 可在交互终端中无回显输入；非 TTY 拒绝读取秘密 |
 | picker/confirmation 延续 | 不适用 | 当前 CLI 定位为单次命令；需要多步选择或 proposal 确认时使用显式 slash command 或飞书 |
 | 流式终端输出 | 不适用 | 当前单次命令只输出最终结果；流式 UI 属于后续交互式 CLI |
-| 图片和文件参数 | ⏳ | 尚未提供 `@file` 或附件参数 |
+| 图片和文件参数 | ✅ | 显式 `--file <path>` 可重复指定，转换为标准有界附件并由 Core 再次校验、落入当前用户 inbox |
 | 出站附件处理 | ⏳ | 当前不自动写出 `OutgoingAttachment` |
 
 ### 飞书
@@ -98,8 +97,8 @@
 | 能力 | 状态 | 当前边界 |
 |------|------|----------|
 | WebSocket 长连接 | ✅ | 使用官方 `LarkChannel`，支持重连和渠道级事件去重 |
-| 显式启停 | 🟡 | 已支持 `FEISHU_ENABLED=true/false`；通用渠道配置文件和注册表尚未实现 |
-| 单聊文本 | ✅ | 当前处理 `p2p` 消息 |
+| 显式启停 | ✅ | `service.json`、环境变量和 daemon flags 均可覆盖；凭据存在不会隐式启用 |
+| 单聊文本 | ✅ | 处理 `p2p` 消息 |
 | 回复原消息 | ✅ | 使用 `replyTo` |
 | Card 2.0 | ✅ | 支持简洁正文、运行信息、picker 和 confirmation |
 | 流式回复 | ✅ | 完整正文快照更新，1 秒节流，最终结果覆盖中间状态 |
@@ -108,7 +107,7 @@
 | 普通文件输入 | ✅ | 保存到用户 inbox，模型可从工作区读取 |
 | 文件和图片发送 | ✅ | 仅在 Agent 提案并经用户确认后发送 |
 | 附件限制 | ✅ | 最多 5 个、单个 20 MiB、总计 30 MiB；Adapter 与 core 双重校验 |
-| 群聊、@机器人和话题线程 | ⏳ | 尚未开放 |
+| 群聊、@机器人和话题线程 | ✅ | `groupMode` 支持 disabled/mention/open；群回复默认进入话题，可关闭，新消息已有 thread 时始终保持线程 |
 | 音频、视频和贴纸 | ⏳ | 当前明确提示不支持 |
 | 长回复分页或分卡 | ⏳ | 超过卡片正文限制时截断 |
 | 大文件流式传输 | ⏳ | 当前使用有界 base64 协议 |
@@ -121,7 +120,7 @@
 | Discord | ⏳ | 尚无 Adapter |
 | Web/API | ⏳ | JSON-RPC/API Server 尚未实现 |
 | 桌面客户端 | ⏳ | 尚未实现 |
-| 通用渠道配置文件 | ⏳ | 当前只有飞书环境变量启停，尚无统一非敏感配置文件 |
+| 通用渠道配置文件 | ✅ | `{DATA_DIR}/config/service.json` 严格 schema；默认值 → 文件 → 环境 → flags；daemon 通过渠道注册表统一构造 Adapter |
 
 ---
 
@@ -133,10 +132,11 @@
 | `admin user list` | ✅ | 查看内部用户列表 |
 | `admin user merge <from> <to>` | 🟡 | 转移身份绑定，不合并两个用户家目录的数据 |
 | 渠道 `/admin ...` | ✅ | 先检查 `isAdmin`，再调用同一 `AdminService` |
-| 设置或取消管理员 | ⏳ | `IdentityService.setAdmin()` 已存在，尚无管理命令入口 |
-| 禁用或删除用户 | ⏳ | 尚未实现 |
-| 查看 runtime 和请求队列 | ⏳ | 尚未实现 |
-| 中止指定用户请求 | ⏳ | 尚未实现 |
+| 设置或取消管理员 | ✅ | `admin grant|revoke <userId>` |
+| 禁用或启用用户 | ✅ | `user disable|enable <userId>`；禁用时终止并失效 runtime，Core 在执行前门禁 |
+| 删除用户 | ⏳ | 尚未实现；不会隐式删除用户家目录 |
+| 查看 runtime 和请求队列 | ✅ | `runtime list` 返回活动操作、排队与缓存状态，不暴露 prompt/凭据 |
+| 中止或失效指定用户 runtime | ✅ | `runtime abort|invalidate <userId>` 走稳定 RuntimeAdministration Port |
 | 管理全局配置和凭据 | ⏳ | 当前通过文件或部署环境维护 |
 | 管理控制台 | ⏳ | 尚未实现 |
 
@@ -159,7 +159,7 @@
 | 错误信息全面脱敏 | 🟡 | 认证错误已收敛，其他底层错误仍可能包含服务器路径 |
 | 健康检查和指标 | ⏳ | 尚未实现 |
 | 多进程/多实例一致性 | ⏳ | JSON 身份存储和内存 proposal 不支持分布式事务 |
-| 自动化测试体系 | 🟡 | 有类型检查、构建和针对性冒烟验证，缺少系统化单元/集成/符合性测试 |
+| 自动化测试体系 | 🟡 | 已覆盖 Backend 基础符合性、架构边界、认证控制面、CLI、Card schema、服务配置、渠道策略和管理员用例；仍缺真实模型端到端全集 |
 | CI/CD | ⏳ | 尚未配置 |
 
 > 当前适合内部可信用户验证。read/edit/write/bash 和 Extension 安全边界完成前，不应开放给互不信任的多租户用户。

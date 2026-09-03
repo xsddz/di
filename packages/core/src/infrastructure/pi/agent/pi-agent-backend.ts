@@ -25,6 +25,7 @@ import type {
 import type { Api, ImageContent, Model } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import type { AgentBackend, OpenUserRuntimeInput, UserAgentRuntime } from "../../../ports/agent/agent-backend.js";
+import type { ActiveRuntimeInfo, RuntimeAdministration, RuntimeAbortInfo } from "../../../ports/administration/runtime-administration.js";
 import { BackendError, backendError } from "../../../ports/agent/backend-error.js";
 import { PiUserAgentRuntime } from "./pi-user-agent-runtime.js";
 import type { PiConfigService } from "../config/pi-config-service.js";
@@ -180,7 +181,7 @@ export interface PiAgentBackendOptions {
   sessionMode?: "persistent" | "memory";
 }
 
-export class PiAgentBackend implements AgentBackend {
+export class PiAgentBackend implements AgentBackend, RuntimeAdministration {
   readonly id = "pi";
   readonly capabilities;
   private readonly sessionMode: "persistent" | "memory";
@@ -1159,6 +1160,35 @@ export class PiAgentBackend implements AgentBackend {
         context: session.getContextUsage(),
       };
     });
+  }
+
+  async listActiveRuntimes(): Promise<ActiveRuntimeInfo[]> {
+    const userIds = new Set([
+      ...this.userRuntimes.keys(),
+      ...this.cache.keys(),
+      ...this.userQueues.keys(),
+      ...this.activeOperations.keys(),
+    ]);
+    return [...userIds].sort().map((userId) => ({
+      userId,
+      activeOperation: this.activeOperations.get(userId),
+      queued: this.userQueues.has(userId),
+      cached: this.cache.has(userId),
+      lastAccess: this.cache.get(userId)?.lastAccess,
+    }));
+  }
+
+  async abortUser(userId: string): Promise<RuntimeAbortInfo> {
+    return { userId, ...(await this.abort(userId)) };
+  }
+
+  async invalidateUser(userId: string): Promise<boolean> {
+    const existed = this.cache.has(userId) || this.userRuntimes.has(userId);
+    const runtime = this.userRuntimes.get(userId);
+    runtime?.invalidateFromBackend();
+    this.userRuntimes.delete(userId);
+    await this.invalidate(userId);
+    return existed;
   }
 
   /** 丢弃当前用户缓存；下次请求按最新 models.json/auth.json 重建 runtime。 */

@@ -1,0 +1,9 @@
+{
+  "channels": {
+    "feishu": {
+      "enabled": false,
+      "groupMode": "disabled",
+      "replyInThread": true
+    }
+  }
+}

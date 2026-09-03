@@ -1,5 +1,6 @@
 import { stdin, stdout } from "node:process";
 import type {
+  IncomingAttachment,
   IncomingMessage,
   OutgoingMessage,
   PlatformAdapter,
@@ -13,6 +14,7 @@ export interface CliAdapterOptions {
   platformUserId?: string;
   displayName?: string;
   output?: "text" | "json";
+  attachments?: IncomingAttachment[];
 }
 
 /**
@@ -29,20 +31,21 @@ export class CliAdapter implements PlatformAdapter {
     richMessage: false,
     interactions: [],
     streaming: false,
-    files: { receive: false, send: false },
-    images: { receive: false, send: false },
+    files: { receive: true, send: false },
+    images: { receive: true, send: false },
   };
 
   constructor(private readonly options: CliAdapterOptions) {}
 
   async run(handler: PlatformMessageHandler): Promise<OutgoingMessage> {
-    const incoming: IncomingMessage = {
-      type: "text",
+    const base = {
       platform: this.platform,
       platformUserId: this.options.platformUserId ?? "local",
       displayName: this.options.displayName ?? "Local User",
-      text: this.options.message,
     };
+    const incoming: IncomingMessage = this.options.attachments?.length
+      ? { ...base, type: "attachment", text: this.options.message || undefined, attachments: this.options.attachments }
+      : { ...base, type: "text", text: this.options.message };
     return handler(incoming, {
       requestSecret: (request) => this.readSecret(request),
     });

@@ -107,7 +107,8 @@ identities:  platform（如 'feishu'）· platform_user_id（open_id）· user_i
 - 文件路径只使用内部 `user_id`（如 `u_a1b2c3`），平台 ID 只存在于 identities 存储
 - 飞书绑定键用 `open_id`（应用内稳定），同时记录 `union_id` 备用
 - 跨渠道同一用户：先各自独立成 user，后续由管理员 `/admin user merge` 合并身份——家目录等全部跟随 user_id，无需迁移文件
-- MVP 阶段身份存储用 JSON 文件（`/data/users.json`），结构按上述模型设计，后续可无痛换 SQLite
+- MVP 阶段身份存储用 JSON 文件（`/data/users.json`），结构按上述模型设计，后续可换 SQLite
+- 用户状态支持 `active` / `disabled`；禁用用户在创建家目录或 Agent runtime 前即被 Core 拒绝
 
 ### 3.2 家目录即世界
 
@@ -172,9 +173,12 @@ identities:  platform（如 'feishu'）· platform_user_id（open_id）· user_i
 
 - 管理员标记存储在 users 存储（`is_admin`）
 - 管理命令不进入普通用户会话，避免误操作用户空间
-- 典型命令：`model list/add/remove`、`provider add`、`user list/reset/merge`、`config get/set`
+- 当前命令：`model list`、`user list/merge/enable/disable`、`admin grant/revoke`、`runtime list/abort/invalidate`
+- Runtime 运维通过稳定 `RuntimeAdministration` Port，不依赖 pi 类名；全局模型/凭据写操作仍待补充
 
 ### 3.6 配置策略
+
+Daemon 长期非秘密配置使用 `{DATA_DIR}/config/service.json`，优先级为代码默认值 → 文件 → 环境变量 → 当前进程 flags。远程渠道必须显式 `enabled`；凭据仍来自环境或 Secret Store，凭据存在不代表启用。渠道由 registry 统一构造和管理生命周期。
 
 「全局共享 + 用户覆盖」属于当前 pi infrastructure，由 `PiConfigService` 完成：
 
