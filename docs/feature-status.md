@@ -1,166 +1,248 @@
 # 功能与能力矩阵
 
-本文只回答三件事：**当前已经实现什么、部分实现什么、尚未实现什么**。详细架构、协议和实现语义分别见[平台总览](./overview.md)、[协议索引](./protocols/README.md)和 [pi 集成映射](./integrations/pi.md)。
+本文是当前功能事实索引，只回答：**项目目标需要哪些能力、哪些已经实现、哪些尚未实现或被明确排除**。
+
+详细架构见[平台总览](./overview.md)，稳定边界见[协议索引](./protocols/README.md)，pi 0.84.4 实现关系见 [pi 集成映射](./integrations/pi.md)。当文档冲突时，权威顺序为：代码与测试 → 协议文档 → 本文 → 集成与总览 → 历史设计。
 
 ## 状态说明
 
 | 状态 | 含义 |
 |------|------|
-| ✅ 已支持 | 已接入当前主流程，并通过类型检查、构建或针对性冒烟验证 |
-| 🟡 部分支持 | 主体能力可用，但仍有明确边界或缺失分支 |
-| ⏳ 待实现 | 当前代码尚未提供 |
+| ✅ 已支持 | 已接入当前主流程，并有代码或自动化测试验证 |
+| 🟡 部分支持 | 主体可用，但仍有明确缺失分支或安全边界 |
+| ⏳ 待实现 | 属于目标能力，但当前没有实现 |
+| 🚫 不迁移 | pi 终端/TUI 专属，或不适合服务渠道 |
+| ◇ 待决策 | 是否纳入产品范围尚未确定 |
+
+## 当前产品范围
+
+当前基线范围是：
+
+- 基于 pi SDK 的多用户服务核心；
+- CLI 一次性任务渠道；
+- 飞书 WebSocket 单聊渠道；
+- 每用户独立会话、资源、模型、认证、设置和工作区；
+- pi 中适合服务渠道的默认命令；
+- Provider、管理员和文件收发等多用户服务补充能力。
+
+飞书群聊、交互式 CLI、其他渠道、公开互联网服务和多实例部署不属于当前基线范围，但矩阵会记录其前置条件。
 
 ---
 
-## 一、核心能力
+## 一、核心架构与多租户隔离
+
+### 1.1 核心架构
 
 | 能力 | 状态 | 当前边界 |
 |------|------|----------|
-| 多用户身份映射 | ✅ | `platform + platformUserId` 映射内部 user ID，首次访问自动开通 |
-| 用户家目录 | ✅ | 每用户独立 `.pi/agent/` 和 `workspace/` |
-| 用户会话持久化 | ✅ | 使用用户独立的 pi sessions 目录 |
-| 活动会话缓存 | ✅ | 每用户一个活动 runtime，空闲 30 分钟释放 |
-| 用户请求并发 | ✅ | 同一用户普通操作串行，不同用户并行；默认每用户最多 8 个执行中/等待操作，超限返回 operation.busy；`/abort` 绕过队列与上限 |
-| 全局与用户配置合并 | ✅ | 用户 provider 配置覆盖全局同名配置 |
-| 用户与全局凭据组合 | ✅ | 用户凭据优先、全局凭据兜底；用户操作不能删除全局凭据 |
-| 模型与思考切换 | ✅ | 当前会话与显式保存默认值分离，复用 pi 语义 |
-| 模型作用域 | ✅ | runtime 立即生效，显式保存到 pi `enabledModels` |
-| Prompt Template、Skill、Extension 命令 | ✅ | 当前用户 runtime 动态发现并由 pi 执行；DI 内置命令优先 |
-| 未知 slash command 拦截 | ✅ | 未注册命令不会进入 Agent 或模型上下文 |
-| 协议驱动核心 | ✅ | application/domain/ports 不依赖 pi；Agent、用户 runtime、Provider、Platform、管理目录 Port 与 pi composition root 已落地，并由架构测试约束依赖方向 |
-| Agent Backend 符合性 | 🟡 | capability、同用户 handle、跨用户隔离、dispose/shutdown 失效、注入和稳定错误测试已落地；真实流式、认证与 session 全生命周期全集仍需补充 |
-| 跨渠道自动合并身份 | 🟡 | 支持管理员手动 merge，尚未自动使用 union ID 合并 |
+| 协议驱动分层 | ✅ | application/domain/ports 不依赖 pi；所有 `@earendil-works/*` 导入限定在 `infrastructure/pi/`，由架构测试约束 |
+| Agent Backend | ✅ | `AgentBackend`、用户绑定 `UserAgentRuntime` 和 Conversation/Session/Model/Auth/Settings/Resource 子 Port 已落地 |
+| Provider Management | ✅ | Provider 配置、发现、确认草稿和稳定 protocol 已从 pi 实现中抽象 |
+| PlatformAdapter v1 | ✅ | CLI 与飞书使用同一入站、出站、能力和请求级控制面协议 |
+| Runtime Administration | ✅ | 活动 runtime 查询、按用户 abort/invalidate 使用独立 Port |
+| pi 默认组合根 | ✅ | `PiService` 组装 pi infrastructure；`CoreService` 可注入其他实现 |
+| Agent Backend 完整符合性 | 🟡 | 已验证 capability、同用户 handle、跨用户隔离、dispose/shutdown、稳定错误和队列上限；缺真实流式、认证与完整 session 生命周期集成测试 |
+| Backend 数据迁移 | ⏳ | 尚无 pi session/provider/credential 到未来 Backend 的迁移协议和实现 |
+
+### 1.2 身份与用户空间
+
+| 能力 | 状态 | 当前边界 |
+|------|------|----------|
+| 渠道身份映射 | ✅ | `platform + platformUserId` 映射内部 user ID，首次访问自动开通 |
+| 内部用户 ID | ✅ | 文件路径只使用 `u_xxxxxx`，不使用渠道 open_id |
+| 用户家目录 | ✅ | 每用户独立 `.pi/agent/`、`workspace/` 和 `workspace/inbox/` |
+| 用户状态 | ✅ | 支持 active/disabled；禁用后 Core 在创建家目录或 runtime 前拒绝请求 |
+| 手动身份合并 | ✅ | 管理员可转移身份绑定到目标 user ID |
+| 自动跨渠道身份合并 | 🟡 | 已保留 union ID 数据位，但尚未据此自动合并 |
+| 用户数据合并 | ⏳ | 身份 merge 不合并两个用户家目录、session 或配置内容 |
+
+### 1.3 pi 数据与资源隔离
+
+| 隔离对象 | 状态 | 当前实现 |
+|----------|------|----------|
+| Session | ✅ | 每用户独立 pi sessions 目录和活动 runtime |
+| Skills | ✅ | 从当前用户 agentDir 加载 |
+| Extensions | ✅ | 从当前用户 agentDir 加载 |
+| Prompt Templates | ✅ | 从当前用户 agentDir 加载 |
+| AGENTS.md/上下文文件 | ✅ | 使用当前用户 agentDir 与 workspace |
+| settings.json | ✅ | 每用户独立 SettingsManager |
+| models.json/models-store | ✅ | 全局模型基础上叠加用户配置，运行缓存按用户隔离 |
+| auth.json/OAuth | ✅ | 用户凭据优先、全局凭据兜底；用户操作不能删除全局凭据 |
+| 工作区与附件 | ✅ | 入站附件、导入导出和文件发送均限制到当前用户空间并二次校验 |
+| read/edit/write 工具 | ⏳ | pi 默认文件工具尚未替换为强制用户家目录边界版本 |
+| bash 工具 | ⏳ | cwd 不构成安全边界；尚无沙箱、降权执行或容器隔离 |
+
+> 因文件工具和 shell 尚未形成强制边界，当前适合内部可信用户；严格的互不信任多租户隔离尚未完成。
+
+### 1.4 会话与并发
+
+| 能力 | 状态 | 当前边界 |
+|------|------|----------|
+| 活动会话缓存 | ✅ | 每用户复用一个 runtime，空闲 30 分钟释放 |
+| 同用户串行 | ✅ | 普通操作按用户排队，不同用户并行 |
+| 队列上限 | ✅ | 默认每用户最多 8 个执行中/等待操作，可配置 1–100；超限返回 `operation.busy` |
+| 立即中止 | ✅ | `/abort` 绕过队列和上限，中止生成/压缩并取消旧等待请求 |
+| Conversation Scope | ⏳ | runtime 目前只按 user ID，不支持 `user + chat/thread`；启用群聊前必须实现 |
 
 ---
 
 ## 二、用户命令
 
+### 2.1 已接入的 pi 会话与模型命令
+
+| 命令 | 状态 | 当前语义 |
+|------|------|----------|
+| `/help` | ✅ | 静态命令始终可见；runtime 可创建时追加 Prompt/Skill/Extension 命令 |
+| `/new` | ✅ | 使用 pi runtime 创建并切换新会话 |
+| `/abort` | ✅ | DI 补充的远程立即中止入口 |
+| `/compact [指令]` | ✅ | 使用 pi 手动压缩，支持自定义指令 |
+| `/resume [序号\|sessionId]` | ✅ | 仅列出并恢复当前用户历史会话 |
+| `/session` | ✅ | 展示 pi 会话、消息、工具、token、费用和缓存统计 |
+| `/name [名称]` | ✅ | 查看或设置当前会话名称 |
+| `/fork [序号\|entryId]` | ✅ | 从历史用户消息处分叉新会话 |
+| `/clone` | ✅ | 克隆当前活动分支 |
+| `/tree [...]` | ✅ | 浏览并导航会话树，支持摘要和自定义摘要指令 |
+| `/export [路径]` | ✅ | 导出 HTML/JSONL 到当前用户工作区，不自动外发 |
+| `/import <路径.jsonl> --confirm` | ✅ | 仅导入当前用户工作区文件，替换前要求确认 |
+| `/reload` | ✅ | 重载当前用户 Extensions、Skills、Prompts 和上下文资源 |
+| `/model [...] [--default]` | ✅ | 默认只切换当前 session；`--default` 使用 pi 持久化语义 |
+| `/thinking [...] [--default]` | ✅ | 只显示当前模型支持的等级；默认 session-only |
+| `/scoped-models` | ✅ | 管理当前 runtime 与持久化 `enabledModels` |
+| `/settings` | ✅ | 只开放服务真实消费的 autoCompact、autoRetry、blockImages、enableSkillCommands |
+
+### 2.2 Provider、认证与资源命令
+
 | 命令/能力 | 状态 | 当前边界 |
 |-----------|------|----------|
-| `/help` | ✅ | 显示静态命令和当前可加载的动态 pi 命令；没有可用模型时仍能显示静态帮助 |
-| `/new` | ✅ | 创建并切换到新的持久化会话 |
-| `/abort` | ✅ | 中止生成或压缩，并取消尚未开始的旧排队请求 |
-| `/compact [指令]` | ✅ | 使用 pi 压缩当前上下文，支持自定义压缩指令 |
-| `/resume [序号\|sessionId]` | ✅ | 列出并恢复当前用户历史会话 |
-| `/session` | ✅ | 显示会话、消息、工具、token、费用和缓存统计 |
-| `/name [名称]` | ✅ | 查看或设置当前会话名称 |
-| `/fork [序号\|entryId]` | ✅ | 从历史用户消息之前创建独立会话 |
-| `/clone` | ✅ | 从当前活动分支克隆独立会话 |
-| `/tree [...]` | ✅ | 浏览和导航会话树，支持不摘要、摘要和自定义摘要指令 |
-| `/export [相对路径]` | ✅ | 导出 HTML 或 JSONL 到用户工作区，不自动外发 |
-| `/import <相对路径.jsonl> --confirm` | ✅ | 仅导入用户工作区文件，替换会话前要求显式确认 |
-| `/reload` | ✅ | 重载当前用户的 pi 资源和上下文文件 |
-| `/model [...] [--default]` | ✅ | 查看或切换模型；默认只影响当前会话，显式保存默认值 |
-| `/thinking [...] [--default]` | ✅ | 仅显示当前模型支持的等级；默认只影响当前会话 |
-| `/settings` | ✅ | 仅开放当前服务真实消费的安全设置白名单 |
-| `/scoped-models` | ✅ | 管理当前和持久化模型作用域 |
-| `/provider` | ✅ | 统一查看 pi 注册供应商、用户配置和认证状态 |
-| `/provider auth <provider>` | ✅ | OAuth、device code、API Key、选择、普通文本和 manual code 均通过请求级认证控制面续接，不进入普通消息或 session |
-| `/provider logout <provider>` | ✅ | 删除当前用户存储凭据，不影响全局、环境变量或 `models.json` 认证 |
-| `/provider add` | ✅ | 新增兼容供应商，保存后在支持渠道继续认证 |
-| `/provider edit` | 🟡 | 支持自定义供应商和内置供应商 Base URL 覆盖；尚未完整开放 pi `headers`、`compat`、`modelOverrides` 等配置 |
-| `/provider remove` | ✅ | 显式确认后删除自定义供应商或用户配置 |
-| `/provider reset` | ✅ | 仅重置 pi 内置供应商的用户级 Base URL 覆盖，恢复内置目录且不删除用户认证 |
-| Prompt Template 命令 | ✅ | 与 DI 内置命令不冲突时由 pi 展开和执行 |
-| `/skill:name` | ✅ | 受 pi `enableSkillCommands` 设置控制 |
-| Extension slash command | 🟡 | 可由 pi 执行；尚未增加多用户权限分级、allowlist 和副作用审计 |
-| `/admin ...` | ✅ | 共享 AdminService，支持模型/用户/管理员/runtime 管理；全局配置写操作仍单列为待实现 |
+| `/provider` | ✅ | 统一展示供应商、模型配置和认证状态 |
+| `/provider auth` | ✅ | 复用 pi ModelRuntime 登录；支持 OAuth、device code、API Key、select、text、manual code |
+| `/provider logout` | ✅ | 只删除当前用户存储凭据 |
+| `/provider add` | ✅ | 支持协议选择、模型发现/回退、安全确认和原子写入 |
+| `/provider edit` | 🟡 | 支持 Base URL、协议和模型 ID；尚未开放安全版 headers、compat、modelOverrides |
+| `/provider remove` | ✅ | 显式确认后删除用户配置 |
+| `/provider reset` | ✅ | 重置 pi 内置供应商的用户级覆盖，不删除认证 |
+| Prompt Template 命令 | ✅ | 动态发现并交由 pi 展开执行；DI 内置命令优先 |
+| `/skill:name` | ✅ | 动态发现并由 pi 执行，受 enableSkillCommands 控制 |
+| Extension slash command | ✅ | 管理员预装或当前用户目录中的受信任 Extension 可动态执行 |
+| 用户 package 管理 | ◇ | 当前可加载已存在资源，但未提供 install/remove/update/list；是否允许普通用户管理 npm/git package 待产品决策 |
 
-以下 pi 终端/TUI 专属命令不直接迁移到聊天渠道：`/hotkeys`、`/quit`、`/copy`、`/trust`、`!command`、`!!command`。
+### 2.3 pi 默认命令取舍
+
+| pi 命令/能力 | 状态 | 处理原则 |
+|--------------|------|----------|
+| `/login`、`/logout` | ✅ 已替代 | 用户入口统一为 `/provider auth/logout`，底层仍使用 pi ModelRuntime |
+| `/share` | ◇ | 会把会话发送到 GitHub Gist；如接入必须有外发确认，当前未实现 |
+| `/llama` | ◇ | 特殊 llama.cpp router 下载/加载管理，是否纳入服务范围待决策 |
+| `/changelog` | ◇ | 仅展示 pi 版本历史，价值较低，当前未实现 |
+| `/copy` | 🚫 | 系统剪贴板/TUI 能力，不迁移到远程渠道 |
+| `/hotkeys` | 🚫 | TUI 快捷键帮助，不适用于服务渠道 |
+| `/quit` | 🚫 | TUI 进程控制，不允许远程用户关闭服务 |
+| `/trust` | 🚫 | pi 项目 TUI trust 流程，不伪造为聊天命令 |
+| `!command`、`!!command` | 🚫 | shell 直通，服务端禁用 |
+
+未知 slash command 会在进入 Agent/model context 前被拒绝。
 
 ---
 
 ## 三、渠道能力
 
-渠道行为遵循 [PlatformAdapter v1](./protocols/channel-adapter.md)，结构化动作见[交互协议](./protocols/interaction.md)，秘密认证输入见 [Secret Input 协议](./protocols/secret-input.md)。
-
-### CLI
+### 3.1 CLI
 
 | 能力 | 状态 | 当前边界 |
 |------|------|----------|
-| 进程内 `CliAdapter` | ✅ | 直接 import core，不依赖 daemon，不常驻监听 stdin |
-| `di ask <message>` | ✅ | 通过标准 `IncomingMessage` / `OutgoingMessage` 执行对话和命令 |
-| `di user` | ✅ | 查看本地用户、家目录和工作区 |
-| `di admin ...` | ✅ | 可信终端入口，直接调用同一 `AdminService` |
-| Unix 风格单次执行 | ✅ | 每次进程执行一条对话或 slash command，输出最终结果后退出；交互式连续对话留待独立模式 |
-| stdin 管道输入 | ✅ | 参数可与管道内容合并；纯管道也可作为消息，限制 10 MiB |
-| `--json` 输出 | ✅ | 输出单行序列化 `OutgoingMessage`，便于脚本解析 |
-| `--model` / `--thinking` 参数 | ✅ | 仅影响本次进程的活动 session，不修改默认值 |
+| 进程内 CliAdapter | ✅ | 直接 import Core，不依赖 daemon，不常驻监听 stdin |
+| Unix 单次任务 | ✅ | 执行一条对话或 slash command，输出最终结果后退出 |
+| stdin | ✅ | 参数和管道内容可组合，限制 10 MiB |
+| `--json` | ✅ | stdout 输出单行 OutgoingMessage JSON |
 | `--no-session` | ✅ | 使用 pi `SessionManager.inMemory()`，不读取或创建 session JSONL |
-| TTY 认证输入 | ✅ | API Key 无回显；select/text/manual code 在同一次 `di ask` 进程内续接；非 TTY 明确拒绝交互输入 |
-| picker/confirmation 延续 | 不适用 | 当前 CLI 定位为单次命令；需要多步选择或 proposal 确认时使用显式 slash command 或飞书 |
-| 流式终端输出 | 不适用 | 当前单次命令只输出最终结果；流式 UI 属于后续交互式 CLI |
-| 图片和文件参数 | ✅ | 显式 `--file <path>` 可重复指定，转换为标准有界附件并由 Core 再次校验、落入当前用户 inbox |
-| 出站附件处理 | ⏳ | 当前不自动写出 `OutgoingAttachment` |
+| `--model`/`--thinking` | ✅ | 仅影响当前进程，不修改默认值 |
+| `--file` | ✅ | 可重复提供本地附件，由 Core 再次校验并写入用户 inbox |
+| TTY 认证续接 | ✅ | API Key 无回显；select/text/manual code 在同一进程续接；非 TTY 拒绝交互输入 |
+| 出站附件写出 | ⏳ | OutgoingAttachment 尚不自动保存到调用者指定路径 |
+| 交互式连续 CLI | ◇ | 当前明确定位为一次性命令；REPL/终端流式 UI 留待独立模式 |
 
-### 飞书
+### 3.2 飞书
 
 | 能力 | 状态 | 当前边界 |
 |------|------|----------|
-| WebSocket 长连接 | ✅ | 使用官方 `LarkChannel`，支持重连和渠道级事件去重 |
-| 显式启停 | ✅ | `service.json`、环境变量和 daemon flags 均可覆盖；凭据存在不会隐式启用 |
-| 单聊文本 | ✅ | 处理 `p2p` 消息 |
-| 回复原消息 | ✅ | 使用 `replyTo` |
-| Card 2.0 | ✅ | 支持简洁正文、运行信息、picker 和 confirmation |
-| 流式回复 | ✅ | 完整正文快照更新，1 秒节流，最终结果覆盖中间状态 |
-| 认证输入控制面 | ✅ | 单聊 Card 2.0 支持 password、select、text 和 manual code，直接续接 pi 认证，不进入普通消息或 Agent session |
-| 图片输入 | ✅ | 支持 PNG、JPEG、WebP，保存到用户 inbox 并作为 pi 图片输入 |
-| 普通文件输入 | ✅ | 保存到用户 inbox，模型可从工作区读取 |
-| 文件和图片发送 | ✅ | 仅在 Agent 提案并经用户确认后发送 |
-| 附件限制 | ✅ | 最多 5 个、单个 20 MiB、总计 30 MiB；Adapter 与 core 双重校验 |
-| 群聊、@机器人和话题线程 | 🟡 | Adapter 策略与线程回复已实现；registry 当前只允许 disabled，等待 `user + conversation scope` 会话隔离后开放，避免单聊上下文进入群聊 |
-| 音频、视频和贴纸 | ⏳ | 当前明确提示不支持 |
-| 长回复分页或分卡 | ✅ | 流式中间态有界；最终按段落分成多张 Card 2.0，正文不丢失，状态与确认控件仅在末卡 |
-| 大文件流式传输 | ⏳ | 当前使用有界 base64 协议 |
+| WebSocket 长连接 | ✅ | 官方 LarkChannel，支持重连和事件去重 |
+| 显式启停 | ✅ | service.json → 环境变量 → daemon flags；凭据存在不代表启用 |
+| 单聊文本 | ✅ | 使用 replyTo 回复原消息 |
+| Card 2.0 | ✅ | 简洁正文、picker、confirmation 和单行运行信息 |
+| 流式回复 | ✅ | 完整正文快照，1 秒节流，最终结果覆盖中间状态 |
+| 长回复分卡 | ✅ | 最终按段落分卡且不丢正文；状态和确认控件只在末卡 |
+| 认证输入 | ✅ | 单聊 password/select/text/manual code，不进入普通消息或 session |
+| 图片输入 | ✅ | PNG/JPEG/WebP，保存 inbox 并作为 pi 图片输入 |
+| 普通文件输入 | ✅ | 保存到当前用户 inbox，Agent 可按路径读取 |
+| 文件/图片发送 | ✅ | 仅在 Agent 提案并由用户确认后发送 |
+| 附件限制 | ✅ | 最多 5 个、单个 20 MiB、总计 30 MiB；Adapter/Core 双重校验 |
+| 群聊与线程 | 🟡 | Adapter 策略和 replyInThread 已实现；因缺 Conversation Scope，registry 当前安全阻断启用 |
+| 音频、视频、贴纸 | ◇ | 不在当前基线范围，Adapter 会明确提示不支持 |
+| 大文件流式传输 | ◇ | v1 使用有界 base64；是否增加分片协议待后续渠道需求决定 |
 
-### 其他渠道
+### 3.3 渠道扩展
 
-| 渠道 | 状态 | 当前边界 |
+| 能力 | 状态 | 当前边界 |
 |------|------|----------|
-| Slack | ⏳ | 尚无 Adapter |
-| Discord | ⏳ | 尚无 Adapter |
-| Web/API | ⏳ | JSON-RPC/API Server 尚未实现 |
-| 桌面客户端 | ⏳ | 尚未实现 |
-| 通用渠道配置文件 | ✅ | `{DATA_DIR}/config/service.json` 严格 schema；默认值 → 文件 → 环境 → flags；daemon 通过渠道注册表统一构造 Adapter |
+| 通用渠道注册表 | ✅ | daemon 按严格 service.json 配置构造和管理 Adapter 生命周期 |
+| Slack/Discord | ◇ | PlatformAdapter 已预留，尚无具体 Adapter |
+| Web/API | ◇ | 尚无 API Server；未来控制台和桌面端可复用 Core |
 
 ---
 
 ## 四、管理员能力
 
-| 能力 | 状态 | 当前边界 |
-|------|------|----------|
-| `admin model list` | ✅ | 查看全局模型配置 |
-| `admin user list` | ✅ | 查看内部用户列表 |
-| `admin user merge <from> <to>` | 🟡 | 转移身份绑定，不合并两个用户家目录的数据 |
-| 渠道 `/admin ...` | ✅ | 先检查 `isAdmin`，再调用同一 `AdminService` |
-| 设置或取消管理员 | ✅ | `admin grant|revoke <userId>` |
-| 禁用或启用用户 | ✅ | `user disable|enable <userId>`；禁用时终止并失效 runtime，Core 在执行前门禁 |
-| 删除用户 | ⏳ | 尚未实现；不会隐式删除用户家目录 |
-| 查看 runtime 和请求队列 | ✅ | `runtime list` 返回活动操作、排队与缓存状态，不暴露 prompt/凭据 |
-| 中止或失效指定用户 runtime | ✅ | `runtime abort|invalidate <userId>` 走稳定 RuntimeAdministration Port |
-| 管理全局配置和凭据 | ⏳ | 当前通过文件或部署环境维护 |
-| 管理控制台 | ⏳ | 尚未实现 |
+| 命令/能力 | 状态 | 当前边界 |
+|-----------|------|----------|
+| `/admin ...` 命令族 | 🟡 | 鉴权与统一 AdminService 已完成；部分子命令尚未实现 |
+| `model list` | ✅ | 查看全局模型池 |
+| `user list` | ✅ | 查看内部用户、管理员和禁用状态 |
+| `user merge <from> <to>` | 🟡 | 只转移身份绑定，不合并家目录数据 |
+| `user enable/disable` | ✅ | 禁用时 abort 并 invalidate runtime |
+| `admin grant/revoke` | ✅ | 设置或撤销管理员 |
+| `runtime list` | ✅ | 查看活动操作、排队数和缓存状态，不暴露 prompt/凭据 |
+| `runtime abort/invalidate` | ✅ | 按内部 user ID 管理 runtime |
+| 全局模型增删 | ⏳ | 当前仅支持管理员直接维护全局 models.json |
+| 全局 Provider 管理 | ⏳ | 尚无 AdminService 写命令 |
+| 全局凭据管理 | ⏳ | 当前仅通过受信部署环境或全局 auth.json 维护 |
+| 删除/归档用户 | ⏳ | 尚未实现，也不会自动删除家目录 |
 
 ---
 
-## 五、安全与生产能力
+## 五、文件与副作用安全
 
 | 能力 | 状态 | 当前边界 |
 |------|------|----------|
-| 用户路径计算与基础校验 | ✅ | 家目录、工作区、附件、导入导出和文件发送已有边界检查 |
-| 文件发送确认 | ✅ | proposal 用户绑定、短时有效、单次使用，并重新校验路径、大小和摘要 |
-| Provider 配置原子写与回滚 | ✅ | pi 校验失败时恢复原配置 |
-| Provider 自动发现网络边界 | ✅ | 仅公网 HTTPS、拒绝私网/本地地址和重定向 |
-| Secret Input 隔离 | ✅ | API Key 不进入普通消息、命令字符串、Agent prompt 或 session |
-| read/edit/write 工具强制隔离 | ⏳ | pi 默认工具尚未替换或策略包装 |
-| bash 沙箱 | ⏳ | 尚无容器、降权、命令策略和网络限制 |
-| Extension 权限和审计 | ⏳ | 尚未按用户限制扩展命令和副作用 |
-| 请求限流、队列上限和配额 | 🟡 | 已有可配置每用户队列上限（1–100）和 operation.busy；尚无时间窗口限流、token/费用配额 |
-| 结构化日志、Trace 和审计 | ⏳ | 当前主要使用 console 日志 |
-| 稳定 Backend 错误 | 🟡 | pi 用户队列边界已统一包装 BackendError，模型/认证/session/忙碌/取消有稳定 code；仍需逐用例细化少量 backend.unknown |
-| 健康检查和指标 | ⏳ | 尚未实现 |
-| 多进程/多实例一致性 | ⏳ | JSON 身份存储和内存 proposal 不支持分布式事务 |
-| 自动化测试体系 | 🟡 | 已覆盖 Backend 基础符合性、架构边界、认证控制面、CLI、Card schema、服务配置、渠道策略和管理员用例；仍缺真实模型端到端全集 |
-| CI/CD | ⏳ | 尚未配置 |
+| 入站附件校验 | ✅ | 数量、单个大小、总大小、base64、MIME 和图片魔数双重校验 |
+| 文件发送确认 | ✅ | proposal 绑定用户、短时有效、单次使用，并重新校验路径、大小和摘要 |
+| 自动文件外发 | 🚫 | Agent 生成文件后不会自动发送，必须由用户明确请求并确认 |
+| Provider 保存确认 | ✅ | 用户绑定草稿、超时、取消、pi 权威校验和原子回滚 |
+| Provider 发现网络边界 | ✅ | 仅公网 HTTPS，拒绝私网、本地、保留地址和重定向 |
+| 认证秘密隔离 | ✅ | API Key 不进入普通消息、slash command、interaction value、Agent prompt 或 session |
+| Extension 信任边界 | 🟡 | 当前假设管理员预装或用户目录中的 Extension 受信；尚无不可信 Extension 沙箱 |
 
-> 当前适合内部可信用户验证。read/edit/write/bash 和 Extension 安全边界完成前，不应开放给互不信任的多租户用户。
+---
+
+## 六、验证与后续扩展
+
+### 当前验证
+
+| 能力 | 状态 | 当前边界 |
+|------|------|----------|
+| 自动化测试 | 🟡 | 已覆盖架构依赖、Backend 基础符合性、Provider、认证输入、管理员、CLI、Card、配置和飞书策略；缺真实模型端到端全集 |
+| 稳定 Backend 错误 | 🟡 | model/auth/session/busy/aborted 等已有稳定 code；少量 pi 异常仍归入 backend.unknown |
+| 干净构建 | ✅ | `pnpm clean` 后可重新 typecheck/build/test，无旧目录产物 |
+
+### 非当前基线，但公开或规模化部署时需要
+
+以下不是当前 CLI + 飞书单聊的核心功能缺口：
+
+- 时间窗口请求限流、token/费用配额；
+- 磁盘配额、session/inbox 自动清理；
+- 结构化日志、Trace、指标和健康检查；
+- SQLite/数据库、多进程和多实例一致性；
+- 持久化 Provider/file proposal；
+- 独立管理控制台、桌面客户端和其他渠道；
+- CI/CD。
+
+这些能力应在进入公开服务、规模化运行或多实例部署阶段时再纳入对应里程碑。
