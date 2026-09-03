@@ -3,6 +3,10 @@ export type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhi
 export interface AgentBackendCapabilities {
   sessions: {
     persistent: boolean;
+    newSession: boolean;
+    naming: boolean;
+    statistics: boolean;
+    resume: boolean;
     tree: boolean;
     fork: boolean;
     import: boolean;

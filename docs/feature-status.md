@@ -55,7 +55,7 @@
 | `/settings` | ✅ | 仅开放当前服务真实消费的安全设置白名单 |
 | `/scoped-models` | ✅ | 管理当前和持久化模型作用域 |
 | `/provider` | ✅ | 统一查看 pi 注册供应商、用户配置和认证状态 |
-| `/provider auth <provider>` | 🟡 | OAuth、device code 和安全 API Key 输入可用；多选、普通文本和 manual code prompt 尚未接通 |
+| `/provider auth <provider>` | ✅ | OAuth、device code、API Key、选择、普通文本和 manual code 均通过请求级认证控制面续接，不进入普通消息或 session |
 | `/provider logout <provider>` | ✅ | 删除当前用户存储凭据，不影响全局、环境变量或 `models.json` 认证 |
 | `/provider add` | ✅ | 新增兼容供应商，保存后在支持渠道继续认证 |
 | `/provider edit` | 🟡 | 支持自定义供应商和内置供应商 Base URL 覆盖；尚未完整开放 pi `headers`、`compat`、`modelOverrides` 等配置 |
@@ -82,15 +82,16 @@
 | `di user` | ✅ | 查看本地用户、家目录和工作区 |
 | `di admin ...` | ✅ | 可信终端入口，直接调用同一 `AdminService` |
 | TTY Secret Input | ✅ | 交互终端中不回显输入；非 TTY 环境拒绝读取秘密 |
-| 富交互 picker/confirmation | ⏳ | 当前只输出文本降级，不在同一进程继续收集选择或确认 |
-| 跨进程 proposal | ⏳ | Provider、文件等内存 proposal 在 CLI 进程退出后失效 |
-| 流式终端输出 | ⏳ | 当前只输出最终结果 |
-| 图片和文件输入 | ⏳ | `di ask` 尚未提供附件参数 |
+| Unix 风格单次执行 | ✅ | 每次进程执行一条对话或 slash command，输出最终结果后退出；交互式连续对话留待独立模式 |
+| stdin 管道输入 | ✅ | 参数可与管道内容合并；纯管道也可作为消息，限制 10 MiB |
+| `--json` 输出 | ✅ | 输出单行序列化 `OutgoingMessage`，便于脚本解析 |
+| `--model` / `--thinking` 参数 | ✅ | 仅影响本次进程的活动 session，不修改默认值 |
+| `--no-session` | ✅ | 使用 pi `SessionManager.inMemory()`，不读取或创建 session JSONL |
+| TTY Secret Input | ✅ | API Key 可在交互终端中无回显输入；非 TTY 拒绝读取秘密 |
+| picker/confirmation 延续 | 不适用 | 当前 CLI 定位为单次命令；需要多步选择或 proposal 确认时使用显式 slash command 或飞书 |
+| 流式终端输出 | 不适用 | 当前单次命令只输出最终结果；流式 UI 属于后续交互式 CLI |
+| 图片和文件参数 | ⏳ | 尚未提供 `@file` 或附件参数 |
 | 出站附件处理 | ⏳ | 当前不自动写出 `OutgoingAttachment` |
-| stdin 管道输入 | ⏳ | 尚未实现 |
-| `--json` 输出 | ⏳ | 尚未实现机器可读模式 |
-| `--model` / `--thinking` 参数 | ⏳ | 尚未提供 CLI 启动参数 |
-| 真正无会话模式 | ⏳ | 当前仍使用持久化 SessionManager |
 
 ### 飞书
 
@@ -102,7 +103,7 @@
 | 回复原消息 | ✅ | 使用 `replyTo` |
 | Card 2.0 | ✅ | 支持简洁正文、运行信息、picker 和 confirmation |
 | 流式回复 | ✅ | 完整正文快照更新，1 秒节流，最终结果覆盖中间状态 |
-| Secret Input | ✅ | 单聊密码表单直接接续 pi 认证，不进入普通消息或 Agent session |
+| 认证输入控制面 | ✅ | 单聊 Card 2.0 支持 password、select、text 和 manual code，直接续接 pi 认证，不进入普通消息或 Agent session |
 | 图片输入 | ✅ | 支持 PNG、JPEG、WebP，保存到用户 inbox 并作为 pi 图片输入 |
 | 普通文件输入 | ✅ | 保存到用户 inbox，模型可从工作区读取 |
 | 文件和图片发送 | ✅ | 仅在 Agent 提案并经用户确认后发送 |

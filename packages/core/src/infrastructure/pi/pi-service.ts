@@ -10,6 +10,8 @@ import { PiProviderManagement } from "./provider/pi-provider-service.js";
 
 export interface PiServiceOptions {
   dataDir?: string;
+  /** persistent 为默认持久会话；memory 使用 pi SessionManager.inMemory()。 */
+  sessionMode?: "persistent" | "memory";
   /** 测试或渐进迁移时可替换 Agent 实现；Provider/配置仍使用 pi infrastructure。 */
   backend?: AgentBackend;
 }
@@ -25,7 +27,9 @@ export class PiService extends CoreService {
     const fileDelivery = new FileDeliveryService(userSpace);
     const identity = new IdentityService(resolve(dataDir, "users.json"));
     const provider = new PiProviderManagement(userSpace, config);
-    const backend = options.backend ?? new PiAgentBackend(userSpace, config, fileDelivery);
+    const backend = options.backend ?? new PiAgentBackend(userSpace, config, fileDelivery, {
+      sessionMode: options.sessionMode,
+    });
     const coreOptions: CoreServiceOptions = {
       userSpace,
       identity,

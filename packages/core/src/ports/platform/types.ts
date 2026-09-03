@@ -120,6 +120,8 @@ export interface OutgoingMessage {
 export interface PlatformCapabilities {
   /** 能否通过独立控制面安全收集秘密输入；秘密不得进入 IncomingMessage */
   secretInput: boolean;
+  /** 支持哪些请求级非秘密输入。 */
+  requestInput: Array<RequestInputRequest["type"]>;
   /** 能否关联回复原消息 */
   reply: boolean;
   /** 能否原地更新已发送消息 */
@@ -140,6 +142,25 @@ export interface PlatformCapabilities {
 export interface OutgoingProgress {
   text: string;
   status?: MessageStatus;
+}
+
+export interface RequestInputOption {
+  label: string;
+  value: string;
+  description?: string;
+}
+
+/** 认证等请求级非秘密输入；不会转换为 IncomingMessage 或 slash command。 */
+export interface RequestInputRequest {
+  type: "select" | "text" | "manual_code";
+  purpose: "authentication";
+  providerId: string;
+  title: string;
+  message: string;
+  placeholder?: string;
+  options?: RequestInputOption[];
+  maxLength?: number;
+  timeoutMs?: number;
 }
 
 export interface SecretInputRequest {
@@ -164,6 +185,8 @@ export interface PlatformRequestContext {
    * IncomingMessage、Agent prompt、session、普通日志或持久化队列。
    */
   requestSecret?: (request: SecretInputRequest) => Promise<string>;
+  /** 请求级非秘密认证输入；结果只返回给当前认证调用，不进入消息历史。 */
+  requestInput?: (request: RequestInputRequest) => Promise<string>;
 }
 
 export type PlatformMessageHandler = (

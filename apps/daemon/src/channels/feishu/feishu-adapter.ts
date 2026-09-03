@@ -18,9 +18,15 @@ import type {
   PlatformAdapter,
   PlatformCapabilities,
   PlatformMessageHandler,
+  RequestInputRequest,
   SecretInputRequest,
 } from "@di/core";
-import { buildFeishuCard, buildPendingCard, buildSecretInputCard } from "./card-renderer.js";
+import {
+  buildFeishuCard,
+  buildPendingCard,
+  buildRequestInputCard,
+  buildSecretInputCard,
+} from "./card-renderer.js";
 
 export interface FeishuAdapterOptions {
   appId: string;
@@ -58,9 +64,10 @@ interface ProgressUpdater {
   flush(): Promise<void>;
 }
 
-interface PendingSecretInput {
+interface PendingAuthInput {
   operatorOpenId: string;
   messageId: string;
+  kind: "secret" | "input";
   resolve(value: string): void;
   reject(error: Error): void;
   timer: ReturnType<typeof setTimeout>;
@@ -70,6 +77,7 @@ export class FeishuAdapter implements PlatformAdapter {
   readonly platform = "feishu";
   readonly capabilities: PlatformCapabilities = {
     secretInput: true,
+    requestInput: ["select", "text", "manual_code"],
     reply: true,
     update: true,
     richMessage: true,
@@ -79,7 +87,7 @@ export class FeishuAdapter implements PlatformAdapter {
     images: { receive: true, send: true },
   };
   private readonly channel: ReturnType<typeof lark.createLarkChannel>;
-  private readonly pendingSecrets = new Map<string, PendingSecretInput>();
+  private readonly pendingAuthInputs = new Map<string, PendingAuthInput>();
 
   constructor(private readonly options: FeishuAdapterOptions) {
     this.channel = lark.createLarkChannel({
@@ -208,6 +216,7 @@ export class FeishuAdapter implements PlatformAdapter {
       result = await handler(incoming, {
         onProgress: progressUpdater ? (progress) => progressUpdater.push(progress) : undefined,
         requestSecret: (request) => this.requestSecret(message, request),
+        requestInput: (request) => this.requestInput(message, request),
       });
     } catch (error) {
       result = {
@@ -302,6 +311,7 @@ export class FeishuAdapter implements PlatformAdapter {
       }, {
         onProgress: progressUpdater ? (progress) => progressUpdater.push(progress) : undefined,
         requestSecret: (request) => this.requestSecretFromCardAction(event, request),
+        requestInput: (request) => this.requestInputFromCardAction(event, request),
       });
     } catch (error) {
       result = {
@@ -327,46 +337,54 @@ export class FeishuAdapter implements PlatformAdapter {
 
   private requestSecret(message: NormalizedMessage, request: SecretInputRequest): Promise<string> {
     if (message.chatType !== "p2p") return Promise.reject(new Error("秘密输入只允许在机器人单聊中进行。"));
-    return this.openSecretInput(message.chatId, message.senderId, request, message.messageId);
+    return this.openAuthInput(message.chatId, message.senderId, "secret", request.timeoutMs, message.messageId, buildSecretInputCard(request));
   }
 
   private requestSecretFromCardAction(event: CardActionEvent, request: SecretInputRequest): Promise<string> {
-    return this.openSecretInput(event.chatId, event.operator.openId, request, event.messageId);
+    return this.openAuthInput(event.chatId, event.operator.openId, "secret", request.timeoutMs, event.messageId, buildSecretInputCard(request));
   }
 
-  private async openSecretInput(
+  private requestInput(message: NormalizedMessage, request: RequestInputRequest): Promise<string> {
+    if (message.chatType !== "p2p") return Promise.reject(new Error("认证输入只允许在机器人单聊中进行。"));
+    return this.openAuthInput(message.chatId, message.senderId, "input", request.timeoutMs, message.messageId, buildRequestInputCard(request));
+  }
+
+  private requestInputFromCardAction(event: CardActionEvent, request: RequestInputRequest): Promise<string> {
+    return this.openAuthInput(event.chatId, event.operator.openId, "input", request.timeoutMs, event.messageId, buildRequestInputCard(request));
+  }
+
+  private async openAuthInput(
     chatId: string,
     operatorOpenId: string,
-    request: SecretInputRequest,
+    kind: "secret" | "input",
+    requestedTimeoutMs: number | undefined,
     replyTo: string,
+    card: object,
   ): Promise<string> {
-    const current = this.pendingSecrets.get(operatorOpenId);
+    const current = this.pendingAuthInputs.get(operatorOpenId);
     if (current) {
-      this.pendingSecrets.delete(operatorOpenId);
+      this.pendingAuthInputs.delete(operatorOpenId);
       clearTimeout(current.timer);
-      current.reject(new Error("认证流程已被新的秘密输入请求替换。"));
+      current.reject(new Error("认证流程已被新的输入请求替换。"));
     }
 
-    const sent = await this.channel.send(
-      chatId,
-      { card: buildSecretInputCard(request) },
-      { replyTo },
-    );
-    const timeoutMs = Math.min(Math.max(request.timeoutMs ?? 10 * 60 * 1000, 30_000), 10 * 60 * 1000);
+    const sent = await this.channel.send(chatId, { card }, { replyTo });
+    const timeoutMs = Math.min(Math.max(requestedTimeoutMs ?? 10 * 60 * 1000, 30_000), 10 * 60 * 1000);
     return new Promise<string>((resolve, reject) => {
       const timer = setTimeout(() => {
-        const pending = this.pendingSecrets.get(operatorOpenId);
+        const pending = this.pendingAuthInputs.get(operatorOpenId);
         if (!pending || pending.messageId !== sent.messageId) return;
-        this.pendingSecrets.delete(operatorOpenId);
-        reject(new Error("秘密输入已超时，请重新执行 /provider auth。"));
+        this.pendingAuthInputs.delete(operatorOpenId);
+        reject(new Error("认证输入已超时，请重新执行 /provider auth。"));
         void this.channel.updateCard(sent.messageId, buildFeishuCard({
           title: "认证已超时",
           text: "请重新执行 /provider auth <provider> 发起认证。",
         })).catch(() => undefined);
       }, timeoutMs);
-      this.pendingSecrets.set(operatorOpenId, {
+      this.pendingAuthInputs.set(operatorOpenId, {
         operatorOpenId,
         messageId: sent.messageId,
+        kind,
         resolve,
         reject,
         timer,
@@ -375,16 +393,16 @@ export class FeishuAdapter implements PlatformAdapter {
   }
 
   private handleSecretCardAction(event: CardActionEvent): boolean {
-    const pending = this.pendingSecrets.get(event.operator.openId);
+    const pending = this.pendingAuthInputs.get(event.operator.openId);
     if (!pending || pending.messageId !== event.messageId) return false;
 
-    const raw = event.raw as { action?: { form_value?: unknown; value?: unknown } } | undefined;
+    const raw = event.raw as { action?: { form_value?: unknown; value?: unknown; option?: unknown } } | undefined;
     const actionValue = raw?.action?.value;
     const action = actionValue && typeof actionValue === "object"
       ? (actionValue as Record<string, unknown>).action
       : undefined;
-    if (action === "auth.secret.cancel") {
-      this.pendingSecrets.delete(event.operator.openId);
+    if (action === "auth.secret.cancel" || action === "auth.input.cancel") {
+      this.pendingAuthInputs.delete(event.operator.openId);
       clearTimeout(pending.timer);
       pending.reject(new Error("已取消认证。"));
       void this.channel.updateCard(event.messageId, buildFeishuCard({
@@ -403,15 +421,19 @@ export class FeishuAdapter implements PlatformAdapter {
         const parsed = JSON.parse(formValue) as unknown;
         if (parsed && typeof parsed === "object") form = parsed as Record<string, unknown>;
       } catch {
-        // 非法表单不回显原始内容，交给普通 action 路径拒绝。
+        // 非法表单不回显原始内容。
       }
     }
-    const secret = typeof form?.secret === "string" ? form.secret : undefined;
-    if (!secret) return false;
+    const value = pending.kind === "secret"
+      ? (typeof form?.secret === "string" ? form.secret : undefined)
+      : event.action.option ??
+        (typeof raw?.action?.option === "string" ? raw.action.option : undefined) ??
+        (typeof form?.auth_input === "string" ? form.auth_input : undefined);
+    if (!value) return false;
 
-    this.pendingSecrets.delete(event.operator.openId);
+    this.pendingAuthInputs.delete(event.operator.openId);
     clearTimeout(pending.timer);
-    pending.resolve(secret);
+    pending.resolve(value);
     void this.channel.updateCard(event.messageId, buildFeishuCard({
       title: "认证信息已提交",
       text: "正在通过 pi 完成登录，结果将更新到原登录消息。",
@@ -551,11 +573,11 @@ export class FeishuAdapter implements PlatformAdapter {
   }
 
   async shutdown(): Promise<void> {
-    for (const pending of this.pendingSecrets.values()) {
+    for (const pending of this.pendingAuthInputs.values()) {
       clearTimeout(pending.timer);
       pending.reject(new Error("服务正在关闭，认证已取消。"));
     }
-    this.pendingSecrets.clear();
+    this.pendingAuthInputs.clear();
     await this.channel.disconnect();
   }
 }

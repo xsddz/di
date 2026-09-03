@@ -45,6 +45,10 @@ Agent Backend 不负责：
 interface AgentBackendCapabilities {
   sessions: {
     persistent: boolean;
+    newSession: boolean;
+    naming: boolean;
+    statistics: boolean;
+    resume: boolean;
     tree: boolean;
     fork: boolean;
     import: boolean;

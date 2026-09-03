@@ -176,16 +176,14 @@ export function extractAssistantText(messages: unknown[]): string {
     .trim();
 }
 
+export interface PiAgentBackendOptions {
+  sessionMode?: "persistent" | "memory";
+}
+
 export class PiAgentBackend implements AgentBackend {
   readonly id = "pi";
-  readonly capabilities = {
-    sessions: { persistent: true, tree: true, fork: true, import: true, export: ["html", "jsonl"] },
-    conversation: { streaming: true, abort: true, compaction: true, images: true },
-    models: { selection: true, persistentDefault: true, thinking: true, scopedModels: true },
-    authentication: ["oauth", "device_code", "api_key", "ambient"],
-    settings: true,
-    resources: { promptTemplates: true, skills: true, extensionCommands: true, reload: true },
-  } as const;
+  readonly capabilities;
+  private readonly sessionMode: "persistent" | "memory";
   private cache = new Map<string, CacheEntry>();
   private userRuntimes = new Map<string, PiUserAgentRuntime>();
   private userQueues = new Map<string, Promise<void>>();
@@ -197,7 +195,29 @@ export class PiAgentBackend implements AgentBackend {
     private readonly userSpace: UserSpace,
     private readonly configService: PiConfigService,
     private readonly fileDelivery: FileDeliveryService,
-  ) {}
+    options: PiAgentBackendOptions = {},
+  ) {
+    this.sessionMode = options.sessionMode ?? "persistent";
+    const persistent = this.sessionMode === "persistent";
+    this.capabilities = {
+      sessions: {
+        persistent,
+        newSession: true,
+        naming: true,
+        statistics: true,
+        resume: persistent,
+        tree: true,
+        fork: persistent,
+        import: persistent,
+        export: ["html", "jsonl"] as const,
+      },
+      conversation: { streaming: true, abort: true, compaction: true, images: true },
+      models: { selection: true, persistentDefault: true, thinking: true, scopedModels: true },
+      authentication: ["oauth", "device_code", "api_key", "ambient"] as const,
+      settings: true,
+      resources: { promptTemplates: true, skills: true, extensionCommands: true, reload: true },
+    };
+  }
 
   async openUserRuntime(input: OpenUserRuntimeInput): Promise<UserAgentRuntime> {
     const { userId, workspaceDir, agentDir } = input;
@@ -330,7 +350,9 @@ export class PiAgentBackend implements AgentBackend {
     const runtime = await createAgentSessionRuntime(this.runtimeFactory(userId), {
       cwd,
       agentDir,
-      sessionManager: SessionManager.create(cwd, this.userSpace.sessionsDir(userId)),
+      sessionManager: this.sessionMode === "memory"
+        ? SessionManager.inMemory(cwd)
+        : SessionManager.create(cwd, this.userSpace.sessionsDir(userId)),
     });
     return { runtime, lastAccess: Date.now() };
   }

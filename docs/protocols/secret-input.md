@@ -1,6 +1,6 @@
 # Secret Input 协议
 
-本文定义认证等场景下的秘密输入控制面。Secret Input 不属于普通消息或结构化 Interaction；它只存在于单次请求的临时上下文中。
+本文定义认证场景的请求级输入控制面。秘密输入与非秘密的选择、普通文本、manual code 使用不同函数；二者都不属于普通消息或结构化 Interaction，只存在于单次请求的临时上下文中。
 
 ## 一、目标
 
@@ -34,19 +34,32 @@ interface SecretInputRequest {
   timeoutMs?: number;
 }
 
+interface RequestInputRequest {
+  type: "select" | "text" | "manual_code";
+  purpose: "authentication";
+  providerId: string;
+  title: string;
+  message: string;
+  placeholder?: string;
+  options?: Array<{ label: string; value: string; description?: string }>;
+  maxLength?: number;
+  timeoutMs?: number;
+}
+
 interface PlatformRequestContext {
   requestSecret?: (request: SecretInputRequest) => Promise<string>;
+  requestInput?: (request: RequestInputRequest) => Promise<string>;
 }
 ```
 
-`SecretInputRequest` 全部字段必须是非敏感元数据。返回字符串只能直接交给当前认证 prompt。
+两个 request 对象的字段都必须是非敏感元数据。返回字符串只能直接交给当前认证 prompt；`requestInput` 的返回值虽然通常不是 API Key，也不得转换成 `IncomingMessage`、slash command 或持久化 interaction。
 
 ## 三、安全要求
 
 1. 渠道必须明确声明 `capabilities.secretInput`。
 2. 聊天渠道只允许在机器人单聊中收集秘密。
-3. 每个待输入流程必须绑定渠道用户和秘密输入消息；其他用户或其他卡片不能提交。
-4. 同一用户新的秘密输入替换旧流程，旧 Promise 立即失败。
+3. 每个待输入流程必须绑定渠道用户、输入类型和输入消息；其他用户或其他卡片不能提交。
+4. 同一用户新的认证输入替换旧流程，旧 Promise 立即失败。
 5. 流程最多十分钟，超时、取消、服务关闭后必须失效。
 6. Adapter 不得记录 raw callback、form value 或返回字符串。
 7. 用户输入不得放在 button value、URL、卡片初始 JSON 或 interaction token 中。
@@ -71,19 +84,25 @@ LarkChannel 1.73.0 的标准 `CardActionEvent` 未包含 `form_value`，因此 A
 提交路径：
 
 ```text
-form_value.secret
-→ FeishuAdapter pending secret resolver
+password form_value.secret
 → PlatformRequestContext.requestSecret()
+
+select option / text form / manual code form
+→ PlatformRequestContext.requestInput()
+
 → pi AuthInteraction.prompt()
-→ ModelRuntime.login(provider, "api_key")
+→ ModelRuntime.login()
 ```
+
+飞书 Adapter 使用统一 pending auth-input 状态机，绑定 open_id 和卡片 message_id，并执行替换、超时、取消、单次消费和 shutdown 清理。
 
 ## 五、认证语义
 
 - API Key provider 优先使用 pi `ModelRuntime.login(..., "api_key")`，DI 不自行写 `auth.json`。
 - OAuth 流程中的 `secret` prompt 也可复用同一控制面。
-- `select` 只有单一选项时可自动选择；多选项安全交互尚未纳入本协议。
-- `text` 和 `manual_code` 不自动视为 secret，当前聊天渠道继续拒绝，等待专门协议。
+- `select` 只有单一选项时可自动选择；多选项通过 `requestInput(type="select")`。
+- `text` 和 `manual_code` 不自动视为 secret，通过普通文本认证表单续接，但仍不进入聊天历史。
+- 不支持 `requestInput` 的渠道必须明确拒绝多步认证；不得等待下一条普通聊天消息补值。
 - 不具备 Secret Input 能力的渠道必须提示使用可信 CLI 或一次性 HTTPS 页面，不能要求用户发送普通消息。
 
 ## 六、失败语义

@@ -36,7 +36,11 @@ pnpm typecheck
 
 # CLI（本地用户，直接走核心层）
 pnpm dev:cli user                      # 查看本地用户与家目录
-pnpm dev:cli ask "你好"                 # 一次性对话
+pnpm dev:cli ask "你好"                 # 一次性对话，默认保存 session
+printf '总结这段内容' | pnpm dev:cli ask  # stdin 管道输入
+pnpm dev:cli ask --no-session "一次性任务" # 内存 session，不读取或保存历史
+pnpm dev:cli ask --json /help          # 单行 JSON 输出
+pnpm dev:cli ask --model openai/gpt-5 --thinking high "分析问题"
 pnpm dev:cli admin model list          # 管理命令
 
 # daemon（显式启用飞书渠道；环境变量仅对本次命令生效）
@@ -52,7 +56,7 @@ FEISHU_ENABLED="true" FEISHU_APP_ID="你的App ID" FEISHU_APP_SECRET="你的App 
 
 ## 渠道配置
 
-CLI 是默认可用的进程内渠道，`di ask` 直接 import core 并遵循 `PlatformAdapter`，不需要启动 daemon。远程渠道由 daemon 显式启用；飞书使用 `FEISHU_ENABLED=true`，禁用时不会初始化 SDK 或建立连接，启用但缺少凭据时启动失败。
+CLI 是默认可用的进程内渠道，`di ask` 直接 import core 并遵循 `PlatformAdapter`，不需要启动 daemon。当前定位为 Unix 风格单次命令：执行一条对话或 slash command、输出最终结果并退出；交互式连续对话后续作为独立模式实现。远程渠道由 daemon 显式启用；飞书使用 `FEISHU_ENABLED=true`，禁用时不会初始化 SDK 或建立连接，启用但缺少凭据时启动失败。
 
 飞书开发者后台需要完成：
 
@@ -61,7 +65,7 @@ CLI 是默认可用的进程内渠道，`di ask` 直接 import core 并遵循 `P
 3. 开通消息权限（发送、回复、更新消息卡片）以及 `im:resource`（下载消息图片和文件）；
 4. 在「应用 → 事件与回调 → 回调配置」中启用 `card.action.trigger`。
 
-第 4 项用于处理 `/model` 卡片下拉选择。未启用时普通对话、回复卡片仍可使用，但模型选择操作不会触发服务端回调。
+第 4 项用于处理 `/model` 等卡片交互、确认操作和认证输入表单。未启用时普通消息事件仍可到达，但选择、确认和认证续接不会触发服务端回调。
 
 飞书回复默认使用极简 Card 2.0：
 
@@ -112,7 +116,7 @@ CLI 是默认可用的进程内渠道，`di ask` 直接 import core 并遵循 `P
 }
 ```
 
-`/provider` 是供应商、对应模型和认证的统一入口：内置供应商可直接认证，也可创建用户级 Base URL 覆盖并保留 pi 内置模型目录；新增兼容供应商时填写名称、Base URL 和可选模型 ID，确认保存后在支持的渠道继续认证。底层仍分别复用 pi `models.json` 与 `ModelRuntime.login/logout()`。API Key 不通过普通聊天收集，飞书单聊使用 Card 2.0 密码表单的 Secret Input 控制面。用户凭据写入 `{DATA_DIR}/homes/{userId}/.pi/agent/auth.json`，读取时用户优先、全局兜底；`/provider logout` 只删除用户凭据。`/model` 只负责选择模型，默认仅影响当前会话，追加 `--default` 时保存 pi 默认模型。
+`/provider` 是供应商、对应模型和认证的统一入口：内置供应商可直接认证，也可创建用户级 Base URL 覆盖并保留 pi 内置模型目录；新增兼容供应商时填写名称、Base URL 和可选模型 ID，确认保存后在支持的渠道继续认证。底层仍分别复用 pi `models.json` 与 `ModelRuntime.login/logout()`。API Key 不通过普通聊天收集，飞书单聊使用 Card 2.0 密码表单；OAuth 流程需要的选择、普通文本和 manual code 也使用请求级认证表单。所有输入直接返回当前 pi 登录调用，不转换成聊天消息或 slash command。用户凭据写入 `{DATA_DIR}/homes/{userId}/.pi/agent/auth.json`，读取时用户优先、全局兜底；`/provider logout` 只删除用户凭据。`/model` 只负责选择模型，默认仅影响当前会话，追加 `--default` 时保存 pi 默认模型。
 
 ## 状态
 

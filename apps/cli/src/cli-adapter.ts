@@ -12,16 +12,18 @@ export interface CliAdapterOptions {
   message: string;
   platformUserId?: string;
   displayName?: string;
+  output?: "text" | "json";
 }
 
 /**
- * 内置进程内 CLI 渠道：单次 initialize 提交一条标准消息并输出结果。
- * 保留历史 platform="local"，避免既有本地用户被拆成新身份。
+ * Unix 风格进程内 CLI 渠道：一次运行提交一条标准消息，输出最终结果并退出。
+ * 不实现 REPL、picker/confirmation 延续或终端流式 UI。
  */
 export class CliAdapter implements PlatformAdapter {
   readonly platform = "local";
   readonly capabilities: PlatformCapabilities = {
     secretInput: true,
+    requestInput: [],
     reply: false,
     update: false,
     richMessage: false,
@@ -33,7 +35,7 @@ export class CliAdapter implements PlatformAdapter {
 
   constructor(private readonly options: CliAdapterOptions) {}
 
-  async initialize(handler: PlatformMessageHandler): Promise<void> {
+  async run(handler: PlatformMessageHandler): Promise<OutgoingMessage> {
     const incoming: IncomingMessage = {
       type: "text",
       platform: this.platform,
@@ -41,18 +43,25 @@ export class CliAdapter implements PlatformAdapter {
       displayName: this.options.displayName ?? "Local User",
       text: this.options.message,
     };
-    const result = await handler(incoming, {
+    return handler(incoming, {
       requestSecret: (request) => this.readSecret(request),
     });
-    this.render(result);
+  }
+
+  async initialize(handler: PlatformMessageHandler): Promise<void> {
+    this.render(await this.run(handler));
   }
 
   async shutdown(): Promise<void> {}
 
-  private render(message: OutgoingMessage): void {
+  render(message: OutgoingMessage): void {
+    if (this.options.output === "json") {
+      stdout.write(`${JSON.stringify(message)}\n`);
+      return;
+    }
     stdout.write(`${message.fallbackText ?? message.text}\n`);
     if ((message.attachments?.length ?? 0) > 0) {
-      stdout.write("当前 CLI 渠道不自动写出附件；请在工作区中使用对应文件。\n");
+      stdout.write("当前 CLI 不写出附件；请直接使用用户工作区中的对应文件。\n");
     }
   }
 

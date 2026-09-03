@@ -27,6 +27,8 @@ export type {
   PlatformMessageHandler,
   PlatformRequestContext,
   SecretInputRequest,
+  RequestInputOption,
+  RequestInputRequest,
   OutgoingProgress,
   OutgoingAttachment,
   IncomingMessage,
@@ -76,6 +78,7 @@ export type {
   SessionUsageBreakdownInfo,
   StoredCredentialInfo,
 } from "./ports/agent/types.js";
+export { requestAuthenticationInput } from "./application/auth-input.js";
 export { CommandService, type CommandContext, type CommandResult } from "./application/command-service.js";
 export { AdminService } from "./application/admin-service.js";
 export { CoreService, type CoreServiceOptions } from "./application/service.js";

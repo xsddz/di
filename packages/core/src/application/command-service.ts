@@ -5,7 +5,8 @@
  */
 import type { OutgoingMessage, PlatformRequestContext } from "../ports/platform/types.js";
 import type { AgentBackend, UserAgentRuntime } from "../ports/agent/agent-backend.js";
-import type { BackendAuthEvent, BackendAuthPrompt, ModelInfo } from "../ports/agent/types.js";
+import type { BackendAuthEvent, ModelInfo } from "../ports/agent/types.js";
+import { requestAuthenticationInput } from "./auth-input.js";
 import type { UserRecord } from "../domain/identity/identity-service.js";
 import type {
   ProviderDraft,
@@ -394,10 +395,13 @@ export class CommandService {
     const caps = this.chat.capabilities;
     switch (name) {
       case "new":
+        return caps.sessions.newSession;
       case "name":
+        return caps.sessions.naming;
       case "resume":
+        return caps.sessions.resume;
       case "session":
-        return caps.sessions.persistent;
+        return caps.sessions.statistics;
       case "fork":
       case "clone":
         return caps.sessions.fork;
@@ -820,28 +824,8 @@ export class CommandService {
       if (event.type === "info") return [event.message, ...(event.links ?? []).map((link) => `${link.label ?? "链接"}：${link.url}`)].join("\n");
       return event.message;
     };
-    const prompt = async (request: BackendAuthPrompt): Promise<string> => {
-      if (request.type === "select" && request.options.length === 1) return request.options[0]!.id;
-      if (request.type === "secret") {
-        if (!ctx.requestContext?.requestSecret) {
-          throw new Error("当前渠道没有独立的秘密输入能力；请使用可信 CLI。");
-        }
-        return ctx.requestContext.requestSecret({
-          purpose: method.type === "api_key" ? "api_key" : "auth_secret",
-          providerId: method.providerId,
-          title: `${method.providerName} ${method.type === "api_key" ? "API Key" : "认证信息"}`,
-          message: request.message,
-          placeholder: request.placeholder,
-          maxLength: 1000,
-          timeoutMs: 10 * 60 * 1000,
-        });
-      }
-      throw new Error(
-        request.type === "select"
-          ? "该登录流程需要多项选择，当前渠道尚未接通此安全交互。"
-          : "该登录流程需要额外文本或手动授权码，当前渠道尚未接通此安全交互。",
-      );
-    };
+    const prompt = (request: Parameters<typeof requestAuthenticationInput>[0]): Promise<string> =>
+      requestAuthenticationInput(request, method, ctx.requestContext);
     let loggedIn;
     try {
       loggedIn = await ctx.chat.login(method.providerId, method.type, prompt, async (event) => {

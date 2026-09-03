@@ -89,7 +89,7 @@ interface ConfirmationInteraction {
 | `provider.logout.confirm` | provider ID | 删除用户凭据 | 调用 backend logout |
 | `provider.logout.cancel` | provider ID | 无 | 取消退出登录 |
 
-认证 action 不承载 API Key、secret 或 manual code。秘密输入通过独立的 [Secret Input 协议](./secret-input.md) 和请求级控制面完成。
+认证 action 不承载 API Key、secret、普通认证文本或 manual code。API Key 使用 `requestSecret()`；选择、普通文本和 manual code 使用 `requestInput()`。二者都属于[认证输入控制面](./secret-input.md)，不生成 `IncomingInteraction`。
 
 ### 3.5 供应商与模型配置
 

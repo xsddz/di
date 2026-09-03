@@ -238,6 +238,7 @@ interface PlatformAdapter {
 interface PlatformRequestContext {
   onProgress?: (progress: OutgoingProgress) => Promise<void>;
   requestSecret?: (request: SecretInputRequest) => Promise<string>;
+  requestInput?: (request: RequestInputRequest) => Promise<string>;
 }
 
 interface OutgoingProgress {
@@ -250,7 +251,7 @@ interface OutgoingProgress {
 规则：
 
 - Adapter 支持更新时才提供 `onProgress`；
-- Adapter 只有满足 Secret Input 协议时才提供 `requestSecret`；CLI 应使用不回显终端输入，远程渠道使用受控秘密表单；
+- Adapter 只有满足认证输入协议时才提供 `requestSecret` / `requestInput`；秘密使用不回显终端或密码表单，选择、文本和 manual code 使用受控请求级表单；
 - core 可产生高频快照，渠道必须自行节流、合并和串行更新；
 - 进度更新失败不得中止核心模型请求；
 - 最终 `OutgoingMessage` 是权威结果，必须覆盖中间快照；
@@ -262,6 +263,7 @@ interface OutgoingProgress {
 ```ts
 interface PlatformCapabilities {
   secretInput: boolean;
+  requestInput: Array<"select" | "text" | "manual_code">;
   reply: boolean;
   update: boolean;
   richMessage: boolean;
@@ -277,6 +279,7 @@ interface PlatformCapabilities {
 ```ts
 {
   secretInput: true,
+  requestInput: ["select", "text", "manual_code"],
   reply: true,
   update: true,
   richMessage: true,
@@ -287,7 +290,7 @@ interface PlatformCapabilities {
 }
 ```
 
-`secretInput` 只有在渠道实现了独立临时控制面、用户绑定、超时、取消、重放防护和日志隔离时才能声明为 `true`；密码样式输入框本身不足以满足要求。`streaming` 只有在渠道实现了增量快照更新和节流时才能声明为 `true`。单纯“占位卡片 + 最终整卡更新”仍应声明为 `false`。
+`secretInput` 和 `requestInput` 只有在渠道实现了独立临时控制面、用户绑定、超时、取消、重放防护和日志隔离时才能声明；控件本身不足以满足要求。认证 prompt 的返回值不得成为普通 `IncomingInteraction`。`streaming` 只有在渠道实现了增量快照更新和节流时才能声明为 `true`。单纯“占位卡片 + 最终整卡更新”仍应声明为 `false`。
 
 ### 4.4 `initialize()`
 

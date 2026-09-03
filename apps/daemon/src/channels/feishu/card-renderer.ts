@@ -1,4 +1,4 @@
-import type { OutgoingMessage, SecretInputRequest } from "@di/core";
+import type { OutgoingMessage, RequestInputRequest, SecretInputRequest } from "@di/core";
 
 const MAX_MARKDOWN_CHARS = 28_000;
 
@@ -206,6 +206,81 @@ export function buildSecretInputCard(request: SecretInputRequest): object {
           type: "default",
           width: "fill",
           behaviors: [{ type: "callback", value: { action: "auth.secret.cancel" } }],
+        },
+      ],
+    },
+  };
+}
+
+/** OAuth 等认证流程的请求级选择、文本或 manual code 输入。 */
+export function buildRequestInputCard(request: RequestInputRequest): object {
+  const inputElement = request.type === "select"
+    ? {
+        tag: "select_static",
+        element_id: "di_auth_select",
+        name: "auth_input",
+        width: "fill",
+        placeholder: { tag: "plain_text", content: (request.placeholder || "请选择").slice(0, 100) },
+        options: (request.options ?? []).slice(0, 100).map((option) => ({
+          text: { tag: "plain_text", content: option.label.slice(0, 100) },
+          value: option.value,
+        })),
+        behaviors: [{ type: "callback", value: { action: "auth.input.submit" } }],
+      }
+    : {
+        tag: "form",
+        name: "di_auth_input_form",
+        direction: "vertical",
+        vertical_spacing: "8px",
+        elements: [
+          {
+            tag: "input",
+            name: "auth_input",
+            input_type: "text",
+            required: true,
+            width: "fill",
+            max_length: Math.min(Math.max(request.maxLength ?? 2000, 1), 2000),
+            placeholder: {
+              tag: "plain_text",
+              content: (request.placeholder || (request.type === "manual_code" ? "请输入授权码" : "请输入内容")).slice(0, 100),
+            },
+          },
+          {
+            tag: "button",
+            name: "di_auth_input_submit",
+            text: { tag: "plain_text", content: "提交" },
+            type: "primary_filled",
+            width: "fill",
+            form_action_type: "submit",
+          },
+        ],
+      };
+
+  return {
+    schema: "2.0",
+    config: {
+      update_multi: false,
+      width_mode: "default",
+      summary: { content: "认证输入" },
+    },
+    body: {
+      direction: "vertical",
+      padding: "12px 12px 12px 12px",
+      vertical_spacing: "8px",
+      elements: [
+        {
+          tag: "markdown",
+          content: `**${escapeInline(request.title)}**\n\n${escapeInline(request.message)}\n\n> 此输入只用于当前认证流程，不会作为聊天消息发送。`,
+          text_size: "normal",
+        },
+        inputElement,
+        {
+          tag: "button",
+          element_id: "di_auth_input_cancel",
+          text: { tag: "plain_text", content: "取消" },
+          type: "default",
+          width: "fill",
+          behaviors: [{ type: "callback", value: { action: "auth.input.cancel" } }],
         },
       ],
     },

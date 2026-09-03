@@ -22,7 +22,17 @@ import type {
 class FakeAgentBackend extends BaseAgentBackend {
   readonly id = "fake";
   readonly capabilities: AgentBackendCapabilities = {
-    sessions: { persistent: false, tree: false, fork: false, import: false, export: [] },
+    sessions: {
+      persistent: false,
+      newSession: false,
+      naming: false,
+      statistics: false,
+      resume: false,
+      tree: false,
+      fork: false,
+      import: false,
+      export: [],
+    },
     conversation: { streaming: false, abort: false, compaction: false, images: false },
     models: { selection: false, persistentDefault: false, thinking: false, scopedModels: false },
     authentication: [],
