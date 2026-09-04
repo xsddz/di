@@ -5,7 +5,9 @@
  * - /{dataDir}/homes/{userId}/.pi/agent/   pi 配置、会话、认证
  * - /{dataDir}/homes/{userId}/workspace/   对话中文件操作的默认 cwd
  */
+import { createHash } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
+import type { ConversationScope } from "../../ports/platform/types.js";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 
 const AGENT_SUBDIRS = ["sessions", "skills", "extensions", "prompts", "themes"];
@@ -31,8 +33,10 @@ export class UserSpace {
     return resolve(this.workspace(userId), "inbox");
   }
 
-  sessionsDir(userId: string): string {
-    return resolve(this.agentDir(userId), "sessions");
+  sessionsDir(userId: string, scope?: ConversationScope): string {
+    if (!scope) return resolve(this.agentDir(userId), "sessions");
+    const digest = createHash("sha256").update(`${scope.kind}\0${scope.id}`).digest("hex").slice(0, 24);
+    return resolve(this.agentDir(userId), "sessions", "scopes", `${scope.kind}-${digest}`);
   }
 
   userModelsPath(userId: string): string {

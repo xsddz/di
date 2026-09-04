@@ -5,6 +5,7 @@
  * 渠道（飞书 Adapter、CLI）只与本类交互，不触碰底层组件。
  */
 import type {
+  ConversationScope,
   IncomingAttachment,
   IncomingMessage,
   OutgoingMessage,
@@ -109,12 +110,12 @@ export class CoreService {
     await this.userSpace.ensureHome(user.userId);
 
     if (message.type === "interaction") {
-      return this.handleInteraction(user, message.action, message.value, context);
+      return this.handleInteraction(user, message.action, message.value, context, message.conversationScope);
     }
     if (message.type === "attachment") {
-      return this.handleAttachments(user, message.attachments, message.text, context);
+      return this.handleAttachments(user, message.attachments, message.text, context, message.conversationScope);
     }
-    return this.handleUserMessage(user, message.text, context);
+    return this.handleUserMessage(user, message.text, context, message.conversationScope);
   }
 
   /** 附件只落入当前用户 workspace/inbox，并将图片作为模型原生图片输入 */
@@ -123,6 +124,7 @@ export class CoreService {
     attachments: IncomingAttachment[],
     text?: string,
     context?: PlatformRequestContext,
+    conversationScope?: ConversationScope,
   ): Promise<OutgoingMessage> {
     if (attachments.length === 0) return { title: "附件处理失败", text: "消息中没有可用附件。" };
     if (attachments.length > MAX_ATTACHMENTS) {
@@ -185,7 +187,7 @@ export class CoreService {
         mimeType: item.attachment.mimeType,
       }));
 
-    return this.handleChat(user, prompt, context, images);
+    return this.handleChat(user, prompt, context, images, false, conversationScope);
   }
 
   private safeAttachmentName(name: string, type: "image" | "file"): string {
@@ -207,24 +209,27 @@ export class CoreService {
     action: string,
     value: string,
     context?: PlatformRequestContext,
+    conversationScope?: ConversationScope,
   ): Promise<OutgoingMessage> {
+    const execute = (command: string, commandContext?: PlatformRequestContext) =>
+      this.command.execute(user, command, commandContext, conversationScope);
     switch (action) {
       case "model.select":
-        return this.command.execute(user, `/model ${value}`);
+        return execute(`/model ${value}`);
       case "model.select.default":
-        return this.command.execute(user, `/model ${value} --default`);
+        return execute(`/model ${value} --default`);
       case "session.select":
-        return this.command.execute(user, `/resume ${value}`);
+        return execute(`/resume ${value}`);
       case "session.fork":
-        return this.command.execute(user, `/fork ${value}`);
+        return execute(`/fork ${value}`);
       case "session.tree":
-        return this.command.execute(user, `/tree ${value}`);
+        return execute(`/tree ${value}`);
       case "session.tree.confirm": {
         const separator = value.lastIndexOf("|");
         if (separator <= 0) return { title: "不支持的操作", text: "会话树选择参数无效。" };
         const entryId = value.slice(0, separator);
         const mode = value.slice(separator + 1);
-        return this.command.execute(user, `/tree ${entryId} ${mode}`);
+        return execute(`/tree ${entryId} ${mode}`);
       }
       case "file.delivery.confirm": {
         try {
@@ -249,36 +254,36 @@ export class CoreService {
             : "文件发送请求不存在或已过期。",
         };
       case "thinking.select":
-        return this.command.execute(user, `/thinking ${value}`);
+        return execute(`/thinking ${value}`);
       case "thinking.select.default":
-        return this.command.execute(user, `/thinking ${value} --default`);
+        return execute(`/thinking ${value} --default`);
       case "settings.toggle": {
         const separator = value.lastIndexOf("|");
         if (separator <= 0) return { title: "不支持的操作", text: "设置参数无效。" };
-        return this.command.execute(user, `/settings ${value.slice(0, separator)} ${value.slice(separator + 1)}`);
+        return execute(`/settings ${value.slice(0, separator)} ${value.slice(separator + 1)}`);
       }
       case "models.scope.toggle":
-        if (value.startsWith("__page__:")) return this.command.execute(user, `/scoped-models page ${value.slice(9)}`);
-        if (value === "__save__") return this.command.execute(user, "/scoped-models save");
-        if (value === "__reset_save__") return this.command.execute(user, "/scoped-models reset --save");
-        return this.command.execute(user, `/scoped-models toggle ${value}`);
+        if (value.startsWith("__page__:")) return execute(`/scoped-models page ${value.slice(9)}`);
+        if (value === "__save__") return execute("/scoped-models save");
+        if (value === "__reset_save__") return execute("/scoped-models reset --save");
+        return execute(`/scoped-models toggle ${value}`);
       case "provider.auth.select":
-        return this.command.execute(user, `/provider auth ${value}`, context);
+        return execute(`/provider auth ${value}`, context);
       case "provider.logout.select":
-        return this.command.execute(user, `/provider logout ${value}`);
+        return execute(`/provider logout ${value}`);
       case "provider.logout.confirm":
-        return this.command.execute(user, `/provider logout ${value} --confirm`);
+        return execute(`/provider logout ${value} --confirm`);
       case "provider.logout.cancel":
         return { title: "供应商认证", text: "已取消。" };
       case "provider.protocol": {
         const separator = value.lastIndexOf("|");
         if (separator <= 0) return { title: "不支持的操作", text: "供应商协议选择参数无效。" };
-        return this.command.execute(user, `/provider protocol ${value.slice(0, separator)} ${value.slice(separator + 1)}`);
+        return execute(`/provider protocol ${value.slice(0, separator)} ${value.slice(separator + 1)}`);
       }
       case "provider.save":
-        return this.command.execute(user, `/provider save ${value}`, context);
+        return execute(`/provider save ${value}`, context);
       case "provider.cancel":
-        return this.command.execute(user, `/provider cancel ${value}`);
+        return execute(`/provider cancel ${value}`);
       default:
         return {
           title: "不支持的操作",
@@ -292,6 +297,7 @@ export class CoreService {
     user: UserRecord,
     text: string,
     context?: PlatformRequestContext,
+    conversationScope?: ConversationScope,
   ): Promise<OutgoingMessage> {
     const trimmed = text.trim();
     if (!trimmed) {
@@ -317,13 +323,18 @@ export class CoreService {
     if (this.command.isCommand(trimmed)) {
       try {
         if (this.command.hasCommand(trimmed)) {
-          return await this.command.execute(user, trimmed, context);
+          return await this.command.execute(user, trimmed, context, conversationScope);
         }
         const body = trimmed.slice(1);
         const commandName = (body.includes(" ") ? body.slice(0, body.indexOf(" ")) : body).toLowerCase();
-        const runtime = await this.chat.openUserRuntime({ userId: user.userId, workspaceDir: this.userSpace.workspace(user.userId), agentDir: this.userSpace.agentDir(user.userId) });
+        const runtime = await this.chat.openUserRuntime({
+          userId: user.userId,
+          workspaceDir: this.userSpace.workspace(user.userId),
+          agentDir: this.userSpace.agentDir(user.userId),
+          conversationScope,
+        });
         if (await runtime.hasResourceCommand(commandName)) {
-          return this.handleChat(user, trimmed, context, undefined, true);
+          return this.handleChat(user, trimmed, context, undefined, true, conversationScope);
         }
         return {
           title: "未知命令",
@@ -338,7 +349,7 @@ export class CoreService {
       }
     }
 
-    return this.handleChat(user, trimmed, context);
+    return this.handleChat(user, trimmed, context, undefined, false, conversationScope);
   }
 
   private async handleChat(
@@ -347,9 +358,15 @@ export class CoreService {
     context?: PlatformRequestContext,
     images?: Array<{ type: "image"; data: string; mimeType: string }>,
     expandPromptTemplates = false,
+    conversationScope?: ConversationScope,
   ): Promise<OutgoingMessage> {
     try {
-      const runtime = await this.chat.openUserRuntime({ userId: user.userId, workspaceDir: this.userSpace.workspace(user.userId), agentDir: this.userSpace.agentDir(user.userId) });
+      const runtime = await this.chat.openUserRuntime({
+        userId: user.userId,
+        workspaceDir: this.userSpace.workspace(user.userId),
+        agentDir: this.userSpace.agentDir(user.userId),
+        conversationScope,
+      });
       const reply = await runtime.chat(
         prompt,
         context?.onProgress

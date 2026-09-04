@@ -231,8 +231,8 @@ pi-service/
   每用户队列上限；时间窗口限流、token/费用配额待完成
   read/edit/write workspace 隔离已完成；安全 shell 沙箱仍是开放严格多租户前置条件
 
-阶段 3：范围隔离与扩展
-  user + conversation scope 会话协议，完成后开放飞书群聊/话题
+阶段 3：渠道范围与扩展
+  user + conversation scope 会话协议已完成，飞书群聊/话题可按配置启用
   独立控制台与 WebSocket/API Server
   更多渠道（Slack/Discord）和桌面客户端
   持久化 proposal、SQLite/多实例一致性与 Backend 数据迁移

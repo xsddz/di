@@ -16,9 +16,6 @@ export interface ChannelSecrets {
 export function createChannelRegistry(config: ServiceConfig, secrets: ChannelSecrets): RegisteredChannel[] {
   const channels: RegisteredChannel[] = [];
   if (config.channels.feishu.enabled) {
-    if (config.channels.feishu.groupMode !== "disabled") {
-      throw new Error("飞书群聊尚未启用：当前 Agent runtime 只按用户隔离，缺少 user + conversation scope 会话边界。请将 groupMode 设为 disabled。");
-    }
     if (!secrets.feishuAppId || !secrets.feishuAppSecret) {
       throw new Error("飞书渠道已启用，但缺少 FEISHU_APP_ID 或 FEISHU_APP_SECRET。");
     }

@@ -55,5 +55,5 @@ test("daemon flags and channel registry require explicit enablement and separate
   assert.throws(() => createChannelRegistry(disabled, {}), /缺少 FEISHU_APP_ID/);
   assert.equal(createChannelRegistry(disabled, { feishuAppId: "id", feishuAppSecret: "secret" })[0]?.name, "feishu");
   disabled.channels.feishu.groupMode = "mention";
-  assert.throws(() => createChannelRegistry(disabled, { feishuAppId: "id", feishuAppSecret: "secret" }), /conversation scope/);
+  assert.equal(createChannelRegistry(disabled, { feishuAppId: "id", feishuAppSecret: "secret" })[0]?.name, "feishu");
 });

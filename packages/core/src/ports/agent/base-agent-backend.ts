@@ -1,4 +1,5 @@
 import type { AgentBackend, OpenUserRuntimeInput, UserAgentRuntime } from "./agent-backend.js";
+import type { ConversationScope } from "../platform/types.js";
 import { backendError } from "./backend-error.js";
 import type {
   AbortResult, AgentBackendCapabilities, BackendAuthEvent, BackendAuthPrompt, BackendImageInput, ChatReply,
@@ -13,7 +14,7 @@ export abstract class BaseAgentBackend implements AgentBackend {
   abstract readonly capabilities: AgentBackendCapabilities;
 
   async openUserRuntime(input: OpenUserRuntimeInput): Promise<UserAgentRuntime> {
-    return new BaseUserAgentRuntime(input.userId, this.id, this.capabilities);
+    return new BaseUserAgentRuntime(input.userId, this.id, this.capabilities, input.conversationScope);
   }
 
   shutdown(): Promise<void> { return Promise.resolve(); }
@@ -26,6 +27,7 @@ export class BaseUserAgentRuntime implements UserAgentRuntime {
     readonly userId: string,
     readonly backendId: string,
     readonly capabilities: AgentBackendCapabilities,
+    readonly conversationScope?: ConversationScope,
   ) {}
 
   protected unsupported(operation: string): never {

@@ -1,3 +1,4 @@
+import type { ConversationScope } from "../platform/types.js";
 import type {
   AbortResult, AgentBackendCapabilities, BackendAuthEvent, BackendAuthPrompt, BackendImageInput, ChatReply,
   CompactResultInfo, ExportResultInfo, ForkPointInfo, ForkResultInfo, LoginMethodInfo, ModelInfo, ModelScopeInfo,
@@ -60,6 +61,7 @@ export interface SessionPort {
 /** 已绑定单个内部用户的 Agent runtime；组合稳定子 Port，方法不再接收 userId。 */
 export interface UserAgentRuntime extends ConversationPort, ModelPort, AuthenticationPort, SettingsPort, ResourceCommandPort, SessionPort {
   readonly userId: string;
+  readonly conversationScope?: ConversationScope;
   readonly backendId: string;
   readonly capabilities: AgentBackendCapabilities;
 
@@ -73,6 +75,8 @@ export interface OpenUserRuntimeInput {
   userId: string;
   workspaceDir: string;
   agentDir: string;
+  /** 省略时保持旧版每用户默认会话范围。 */
+  conversationScope?: ConversationScope;
 }
 
 /** Core 依赖的稳定 Agent 引擎端口；不暴露 pi SDK 类型。 */

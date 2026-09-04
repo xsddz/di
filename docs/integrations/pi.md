@@ -38,7 +38,7 @@ createAgentSessionRuntime()
 
 - `cwd` 为用户 `workspace/`；
 - `agentDir` 为用户 `.pi/agent/`；
-- session 目录按用户隔离；
+- session 目录按 `user + conversation scope` 隔离；默认 scope 保持旧 sessions 路径兼容，direct/group/thread 使用 scope 哈希子目录；
 - 自定义 provider 模型显式传给 session，避免 `unknown/unknown`；
 - 同名 read/edit/write 安全工具和 `deliver_file` 通过 `customTools` 注入；
 - `bash`/`powershell` 通过 `excludeTools` 移除；
@@ -53,7 +53,8 @@ createAgentSessionRuntime()
 | prompt | `AgentSession.prompt()` | 默认扩展资源命令；普通聊天显式关闭，已验证命令时开启 |
 | 流式进度 | `AgentSession.subscribe()` | `message_update/text_delta` 转为完整正文快照 |
 | abort | `session.abort()`、`abortCompaction()` | `/abort` 绕过普通用户队列 |
-| 新会话 | `AgentSessionRuntime.newSession()` | 替换活动 session |
+| Conversation Scope | 多组 `AgentSessionRuntime` + `SessionManager.create()` | 同一用户的 direct/group/thread 分别缓存、排队和持久化；ModelRuntime/Settings/Resource/workspace 仍按用户共享 |
+| 新会话 | `AgentSessionRuntime.newSession()` | 替换当前 scope 的活动 session |
 | 恢复 | `AgentSessionRuntime.switchSession()` | runtime 负责失效旧 session |
 | reload | `AgentSession.reload()` | 重载扩展、Skill、Prompt、主题和上下文 |
 | dispose | `AgentSessionRuntime.dispose()` | idle cache、logout、配置变更时释放 |

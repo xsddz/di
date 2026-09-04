@@ -83,7 +83,7 @@
 | 同用户串行 | ✅ | 普通操作按用户排队，不同用户并行 |
 | 队列上限 | ✅ | 默认每用户最多 8 个执行中/等待操作，可配置 1–100；超限返回 `operation.busy` |
 | 立即中止 | ✅ | `/abort` 绕过队列和上限，中止生成/压缩并取消旧等待请求 |
-| Conversation Scope | ⏳ | runtime 目前只按 user ID，不支持 `user + chat/thread`；启用群聊前必须实现 |
+| Conversation Scope | ✅ | runtime、session 目录、队列和 abort 按 `user + direct/group/thread scope` 隔离；scope 目录使用哈希，不泄漏渠道 chat ID |
 
 ---
 
@@ -177,7 +177,7 @@
 | 普通文件输入 | ✅ | 保存到当前用户 inbox，Agent 可按路径读取 |
 | 文件/图片发送 | ✅ | 仅在 Agent 提案并由用户确认后发送 |
 | 附件限制 | ✅ | 最多 5 个、单个 20 MiB、总计 30 MiB；Adapter/Core 双重校验 |
-| 群聊与线程 | 🟡 | Adapter 策略和 replyInThread 已实现；因缺 Conversation Scope，registry 当前安全阻断启用 |
+| 群聊与线程 | ✅ | groupMode 支持 disabled/mention/open；direct、group、thread 使用独立 session scope，卡片回调保持原 scope，群回复可进入话题 |
 | 音频、视频、贴纸 | ◇ | 不在当前基线范围，Adapter 会明确提示不支持 |
 | 大文件流式传输 | ◇ | v1 使用有界 base64；是否增加分片协议待后续渠道需求决定 |
 

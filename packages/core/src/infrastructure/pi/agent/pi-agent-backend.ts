@@ -4,6 +4,7 @@
  * 每用户一组 pi AgentSessionRuntime，可正确执行 new/resume 等会话替换。
  * 普通操作按用户串行；abort 可绕过队列立即中止当前生成，并使尚未开始的旧请求失效。
  */
+import { createHash } from "node:crypto";
 import {
   createAgentSessionFromServices,
   createAgentSessionRuntime,
@@ -26,6 +27,7 @@ import type { Api, ImageContent, Model } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import type { AgentBackend, OpenUserRuntimeInput, UserAgentRuntime } from "../../../ports/agent/agent-backend.js";
 import type { ActiveRuntimeInfo, RuntimeAdministration, RuntimeAbortInfo } from "../../../ports/administration/runtime-administration.js";
+import type { ConversationScope } from "../../../ports/platform/types.js";
 import { BackendError, backendError } from "../../../ports/agent/backend-error.js";
 import { PiUserAgentRuntime } from "./pi-user-agent-runtime.js";
 import { createSandboxedFileTools } from "./pi-sandboxed-tools.js";
@@ -118,6 +120,11 @@ interface CacheEntry {
   lastAccess: number;
 }
 
+interface RuntimeBinding {
+  userId: string;
+  scope?: ConversationScope;
+}
+
 class QueueCancelledError extends BackendError {
   constructor() {
     super("operation.aborted", "请求已由 /abort 取消。");
@@ -202,6 +209,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration {
   private readonly sessionMode: "persistent" | "memory";
   private readonly maxPendingOperationsPerUser: number;
   private cache = new Map<string, CacheEntry>();
+  private runtimeBindings = new Map<string, RuntimeBinding>();
   private userRuntimes = new Map<string, PiUserAgentRuntime>();
   private userQueues = new Map<string, Promise<void>>();
   private queueGenerations = new Map<string, number>();
@@ -238,22 +246,42 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration {
     };
   }
 
+  private runtimeKey(userId: string, scope?: ConversationScope): string {
+    if (!scope) return userId;
+    const digest = createHash("sha256").update(`${scope.kind}\0${scope.id}`).digest("hex").slice(0, 24);
+    return `${userId}:${scope.kind}:${digest}`;
+  }
+
+  private binding(runtimeKey: string): RuntimeBinding {
+    return this.runtimeBindings.get(runtimeKey) ?? { userId: runtimeKey };
+  }
+
+  private actualUserId(runtimeKey: string): string {
+    return this.binding(runtimeKey).userId;
+  }
+
   async openUserRuntime(input: OpenUserRuntimeInput): Promise<UserAgentRuntime> {
-    const { userId, workspaceDir, agentDir } = input;
+    const { userId, workspaceDir, agentDir, conversationScope } = input;
+    if (conversationScope && (!conversationScope.id.trim() || conversationScope.id.length > 512)) {
+      throw backendError("runtime.invalidated", "Conversation scope ID 必须是 1 到 512 个字符。");
+    }
     await this.userSpace.ensureHome(userId);
     if (workspaceDir !== this.userSpace.workspace(userId) || agentDir !== this.userSpace.agentDir(userId)) {
       throw backendError("runtime.invalidated", "用户 runtime 目录与当前 DI 用户空间不一致。");
     }
-    const current = this.userRuntimes.get(userId);
+    const key = this.runtimeKey(userId, conversationScope);
+    const current = this.userRuntimes.get(key);
     if (current) return current;
-    const runtime = new PiUserAgentRuntime(this, userId);
-    this.userRuntimes.set(userId, runtime);
+    this.runtimeBindings.set(key, { userId, scope: conversationScope });
+    const runtime = new PiUserAgentRuntime(this, userId, key, conversationScope);
+    this.userRuntimes.set(key, runtime);
     return runtime;
   }
 
-  async releaseUserRuntime(userId: string, runtime: PiUserAgentRuntime): Promise<void> {
-    if (this.userRuntimes.get(userId) === runtime) this.userRuntimes.delete(userId);
-    await this.invalidate(userId);
+  async releaseUserRuntime(runtimeKey: string, runtime: PiUserAgentRuntime): Promise<void> {
+    if (this.userRuntimes.get(runtimeKey) === runtime) this.userRuntimes.delete(runtimeKey);
+    await this.invalidate(runtimeKey);
+    this.runtimeBindings.delete(runtimeKey);
   }
 
   private session(entry: CacheEntry): SessionLike {
@@ -266,8 +294,11 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration {
       const now = Date.now();
       for (const [key, entry] of this.cache) {
         if (now - entry.lastAccess > IDLE_MS && !this.session(entry).isStreaming) {
-          void entry.runtime.dispose();
           this.cache.delete(key);
+          this.userRuntimes.get(key)?.invalidateFromBackend();
+          this.userRuntimes.delete(key);
+          this.runtimeBindings.delete(key);
+          void entry.runtime.dispose();
         }
       }
     }, 60 * 1000);
@@ -310,7 +341,8 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration {
     return fallback;
   }
 
-  private runtimeFactory(userId: string): CreateAgentSessionRuntimeFactory {
+  private runtimeFactory(runtimeKey: string): CreateAgentSessionRuntimeFactory {
+    const { userId } = this.binding(runtimeKey);
     return async ({ cwd, sessionManager, sessionStartEvent }) => {
       const agentDir = this.userSpace.agentDir(userId);
       const settingsManager = SettingsManager.create(cwd, agentDir);
@@ -364,38 +396,43 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration {
     };
   }
 
-  private async createEntry(userId: string): Promise<CacheEntry> {
+  private async createEntry(runtimeKey: string): Promise<CacheEntry> {
+    const { userId, scope } = this.binding(runtimeKey);
     const cwd = this.userSpace.workspace(userId);
     const agentDir = this.userSpace.agentDir(userId);
-    const runtime = await createAgentSessionRuntime(this.runtimeFactory(userId), {
+    const runtime = await createAgentSessionRuntime(this.runtimeFactory(runtimeKey), {
       cwd,
       agentDir,
       sessionManager: this.sessionMode === "memory"
         ? SessionManager.inMemory(cwd)
-        : SessionManager.create(cwd, this.userSpace.sessionsDir(userId)),
+        : SessionManager.create(cwd, this.userSpace.sessionsDir(userId, scope)),
     });
     return { runtime, lastAccess: Date.now() };
   }
 
-  private async getEntry(userId: string): Promise<CacheEntry> {
+  private async getEntry(runtimeKey: string): Promise<CacheEntry> {
     this.startSweeper();
-    const cached = this.cache.get(userId);
+    const cached = this.cache.get(runtimeKey);
     if (cached) {
       cached.lastAccess = Date.now();
       return cached;
     }
-    await this.userSpace.ensureHome(userId);
-    const entry = await this.createEntry(userId);
-    this.cache.set(userId, entry);
+    await this.userSpace.ensureHome(this.binding(runtimeKey).userId);
+    const entry = await this.createEntry(runtimeKey);
+    this.cache.set(runtimeKey, entry);
     return entry;
   }
 
   private enqueueForUser<T>(userId: string, task: () => Promise<T>): Promise<T> {
-    const pending = this.pendingOperationCounts.get(userId) ?? 0;
+    const actualUserId = this.actualUserId(userId);
+    const pending = [...this.pendingOperationCounts].reduce(
+      (total, [key, count]) => total + (this.actualUserId(key) === actualUserId ? count : 0),
+      0,
+    );
     if (pending >= this.maxPendingOperationsPerUser) {
       return Promise.reject(backendError("operation.busy", `当前用户等待中的操作过多（上限 ${this.maxPendingOperationsPerUser}）。`));
     }
-    this.pendingOperationCounts.set(userId, pending + 1);
+    this.pendingOperationCounts.set(userId, (this.pendingOperationCounts.get(userId) ?? 0) + 1);
     const previous = this.userQueues.get(userId) ?? Promise.resolve();
     const generation = this.queueGenerations.get(userId) ?? 0;
     const result = previous.catch(() => undefined).then(async () => {
@@ -771,8 +808,8 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration {
   /** 列出 pi ModelRuntime 实际注册的登录方式。 */
   async listLoginMethods(userId: string): Promise<LoginMethodInfo[]> {
     return this.enqueueForUser(userId, async () => {
-      await this.userSpace.ensureHome(userId);
-      const runtime = await this.configService.createModelRuntime(userId);
+      await this.userSpace.ensureHome(this.actualUserId(userId));
+      const runtime = await this.configService.createModelRuntime(this.actualUserId(userId));
       const methods: LoginMethodInfo[] = [];
       for (const provider of runtime.getProviders()) {
         const status = runtime.getProviderAuthStatus(provider.id).configured;
@@ -808,8 +845,8 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration {
     notify: (event: BackendAuthEvent) => Promise<void>,
   ): Promise<LoginMethodInfo> {
     return this.enqueueForUser(userId, async () => {
-      await this.userSpace.ensureHome(userId);
-      const runtime = await this.configService.createModelRuntime(userId);
+      await this.userSpace.ensureHome(this.actualUserId(userId));
+      const runtime = await this.configService.createModelRuntime(this.actualUserId(userId));
       const provider = runtime.getProvider(providerId);
       if (!provider) throw backendError("model.not_found", `供应商不存在：${providerId}`);
       const supported = type === "oauth" ? provider.auth.oauth : provider.auth.apiKey?.login;
@@ -824,11 +861,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration {
         },
       });
       await runtime.refresh({ providers: [providerId], signal: AbortSignal.timeout(15_000) });
-      const cached = this.cache.get(userId);
-      if (cached) {
-        this.cache.delete(userId);
-        await cached.runtime.dispose();
-      }
+      await this.invalidateUserCaches(this.actualUserId(userId));
       return {
         providerId,
         providerName: provider.name,
@@ -842,8 +875,8 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration {
   /** 列出 pi login 保存的用户凭据；环境变量和 models.json 内配置不会出现在这里。 */
   async listStoredCredentials(userId: string): Promise<StoredCredentialInfo[]> {
     return this.enqueueForUser(userId, async () => {
-      await this.userSpace.ensureHome(userId);
-      const runtime = await this.configService.createModelRuntime(userId);
+      await this.userSpace.ensureHome(this.actualUserId(userId));
+      const runtime = await this.configService.createModelRuntime(this.actualUserId(userId));
       const credentials = await runtime.listCredentials({ signal: AbortSignal.timeout(15_000) });
       return credentials.map((item) => ({
         providerId: item.providerId,
@@ -856,8 +889,8 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration {
   /** 直接复用 pi ModelRuntime.logout() 删除用户存储凭据。 */
   async logout(userId: string, providerId: string): Promise<StoredCredentialInfo> {
     return this.enqueueForUser(userId, async () => {
-      await this.userSpace.ensureHome(userId);
-      const runtime = await this.configService.createModelRuntime(userId);
+      await this.userSpace.ensureHome(this.actualUserId(userId));
+      const runtime = await this.configService.createModelRuntime(this.actualUserId(userId));
       const credentials = await runtime.listCredentials({ signal: AbortSignal.timeout(15_000) });
       const credential = credentials.find((item) => item.providerId === providerId);
       if (!credential) throw backendError("auth.required", `没有已保存的供应商用户凭据：${providerId}`);
@@ -867,11 +900,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration {
         type: credential.type,
       };
       await runtime.logout(providerId, { signal: AbortSignal.timeout(15_000) });
-      const cached = this.cache.get(userId);
-      if (cached) {
-        this.cache.delete(userId);
-        await cached.runtime.dispose();
-      }
+      await this.invalidateUserCaches(this.actualUserId(userId));
       return result;
     });
   }
@@ -989,8 +1018,8 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration {
       const entry = await this.getEntry(userId);
       const currentPath = this.session(entry).sessionFile;
       const sessions: SessionInfo[] = await SessionManager.list(
-        this.userSpace.workspace(userId),
-        this.userSpace.sessionsDir(userId),
+        this.userSpace.workspace(this.actualUserId(userId)),
+        this.userSpace.sessionsDir(this.actualUserId(userId), this.binding(userId).scope),
       );
       return sessions
         .sort((a, b) => b.modified.getTime() - a.modified.getTime())
@@ -1157,7 +1186,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration {
   ): Promise<ExportResultInfo> {
     return this.enqueueForUser(userId, async () => {
       const entry = await this.getEntry(userId);
-      const output = await this.userSpace.resolveWorkspaceOutputPath(userId, outputPath);
+      const output = await this.userSpace.resolveWorkspaceOutputPath(this.actualUserId(userId), outputPath);
       const path = format === "jsonl"
         ? this.session(entry).exportToJsonl(output.path)
         : await this.session(entry).exportToHtml(output.path);
@@ -1169,14 +1198,14 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration {
   /** 从已校验的用户工作区 JSONL 导入并替换当前会话 */
   async importSession(userId: string, inputPath: string): Promise<SessionStatusInfo> {
     return this.enqueueForUser(userId, async () => {
-      const input = await this.userSpace.readWorkspaceFile(userId, inputPath);
+      const input = await this.userSpace.readWorkspaceFile(this.actualUserId(userId), inputPath);
       if (!input.relativePath.toLowerCase().endsWith(".jsonl")) {
         throw new Error("只能导入 .jsonl 会话文件。");
       }
       const entry = await this.getEntry(userId);
       const result = await entry.runtime.importFromJsonl(
         input.path,
-        this.userSpace.workspace(userId),
+        this.userSpace.workspace(this.actualUserId(userId)),
       );
       if (result.cancelled) throw new Error("会话导入已取消。");
       entry.lastAccess = Date.now();
@@ -1200,30 +1229,50 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration {
       ...this.userQueues.keys(),
       ...this.activeOperations.keys(),
     ]);
-    return [...userIds].sort().map((userId) => ({
-      userId,
-      activeOperation: this.activeOperations.get(userId),
-      queued: this.userQueues.has(userId),
-      queuedRequests: this.pendingOperationCounts.get(userId) ?? 0,
-      cached: this.cache.has(userId),
-      lastAccess: this.cache.get(userId)?.lastAccess,
+    return [...userIds].sort().map((runtimeKey) => ({
+      userId: this.actualUserId(runtimeKey),
+      conversationScope: this.binding(runtimeKey).scope
+        ? { kind: this.binding(runtimeKey).scope!.kind, key: runtimeKey.slice(runtimeKey.lastIndexOf(":") + 1) }
+        : undefined,
+      activeOperation: this.activeOperations.get(runtimeKey),
+      queued: this.userQueues.has(runtimeKey),
+      queuedRequests: this.pendingOperationCounts.get(runtimeKey) ?? 0,
+      cached: this.cache.has(runtimeKey),
+      lastAccess: this.cache.get(runtimeKey)?.lastAccess,
     }));
   }
 
   async abortUser(userId: string): Promise<RuntimeAbortInfo> {
-    return { userId, ...(await this.abort(userId)) };
+    const keys = [...this.runtimeBindings].filter(([, binding]) => binding.userId === userId).map(([key]) => key);
+    if (keys.length === 0) keys.push(userId);
+    const results = await Promise.all(keys.map((key) => this.abort(key)));
+    return {
+      userId,
+      aborted: results.some((result) => result.aborted),
+      clearedQueuedRequests: results.some((result) => result.clearedQueuedRequests),
+    };
   }
 
   async invalidateUser(userId: string): Promise<boolean> {
-    const existed = this.cache.has(userId) || this.userRuntimes.has(userId);
-    const runtime = this.userRuntimes.get(userId);
-    runtime?.invalidateFromBackend();
-    this.userRuntimes.delete(userId);
-    await this.invalidate(userId);
-    return existed;
+    const keys = [...this.runtimeBindings].filter(([, binding]) => binding.userId === userId).map(([key]) => key);
+    if (keys.length === 0 && (this.cache.has(userId) || this.userRuntimes.has(userId))) keys.push(userId);
+    for (const key of keys) {
+      this.userRuntimes.get(key)?.invalidateFromBackend();
+      this.userRuntimes.delete(key);
+      await this.invalidate(key);
+      this.runtimeBindings.delete(key);
+    }
+    return keys.length > 0;
   }
 
-  /** 丢弃当前用户缓存；下次请求按最新 models.json/auth.json 重建 runtime。 */
+  /** 丢弃用户所有 scope 的底层缓存，但保留已发放 handle。 */
+  async invalidateUserCaches(userId: string): Promise<void> {
+    const keys = [...this.runtimeBindings].filter(([, binding]) => binding.userId === userId).map(([key]) => key);
+    if (keys.length === 0) keys.push(userId);
+    await Promise.all(keys.map((key) => this.invalidate(key)));
+  }
+
+  /** 丢弃单个 runtime scope 缓存；下次请求按最新配置重建。 */
   async invalidate(userId: string): Promise<void> {
     const entry = this.cache.get(userId);
     if (!entry) return;
@@ -1244,15 +1293,15 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration {
   async resumeSession(userId: string, sessionId: string): Promise<SessionStatusInfo> {
     return this.enqueueForUser(userId, async () => {
       const sessions = await SessionManager.list(
-        this.userSpace.workspace(userId),
-        this.userSpace.sessionsDir(userId),
+        this.userSpace.workspace(this.actualUserId(userId)),
+        this.userSpace.sessionsDir(this.actualUserId(userId), this.binding(userId).scope),
       );
       const selected = sessions.find((session) => session.id === sessionId);
       if (!selected) throw backendError("session.not_found", "会话不存在或不属于当前用户。");
 
       const entry = await this.getEntry(userId);
       const result = await entry.runtime.switchSession(selected.path, {
-        cwdOverride: this.userSpace.workspace(userId),
+        cwdOverride: this.userSpace.workspace(this.actualUserId(userId)),
       });
       if (result.cancelled) throw new Error("会话恢复已取消。");
       entry.lastAccess = Date.now();
@@ -1288,6 +1337,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration {
     this.activeOperations.clear();
     for (const runtime of this.userRuntimes.values()) runtime.invalidateFromBackend();
     this.userRuntimes.clear();
+    this.runtimeBindings.clear();
     await Promise.allSettled([...this.cache.values()].map((entry) => entry.runtime.dispose()));
     this.cache.clear();
   }

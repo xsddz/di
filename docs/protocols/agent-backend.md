@@ -94,7 +94,7 @@ interface AgentBackend {
 }
 ```
 
-`OpenUserRuntimeInput` 至少包含内部 `userId`、用户工作目录和 Agent 配置目录，不包含平台 open_id 等渠道身份。
+`OpenUserRuntimeInput` 至少包含内部 `userId`、用户工作目录、Agent 配置目录和可选 `conversationScope`。Scope 只有 `direct/group/thread` 与 opaque ID，不包含 SDK 对象；Backend 必须校验长度，并使用哈希等安全目录映射，不把原始渠道 ID 直接作为文件名。
 
 ### 3.2 User Runtime
 
@@ -107,6 +107,7 @@ interface UserAgentRuntime extends
   SettingsPort,
   ResourceCommandPort {
   readonly userId: string;
+  readonly conversationScope?: ConversationScope;
   readonly backendId: string;
   readonly capabilities: AgentBackendCapabilities;
 
@@ -117,7 +118,9 @@ interface UserAgentRuntime extends
 
 要求：
 
-- 同一用户 runtime 的替换必须原子化，旧 runtime 不得继续接受请求；
+- 同一 `user + scope` 必须复用稳定 handle，不同 scope 必须使用独立 runtime、session 目录、队列和 abort；
+- 用户级模型、认证、设置、资源和 workspace 可在 scope 间共享，配置变更必须使该用户所有 scope 缓存失效；
+- 同一 scope runtime 的替换必须原子化，旧 runtime 不得继续接受请求；
 - `dispose()` 必须可重复调用；
 - runtime 不得跨用户共享 session、settings 或 credential 可变状态；
 - Core 可以缓存 runtime，但 backend 不得依赖渠道请求对象长期存活。

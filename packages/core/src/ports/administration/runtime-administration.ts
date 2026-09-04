@@ -1,5 +1,6 @@
 export interface ActiveRuntimeInfo {
   userId: string;
+  conversationScope?: { kind: "direct" | "group" | "thread"; key: string };
   activeOperation?: "chat" | "compact";
   queued: boolean;
   queuedRequests: number;

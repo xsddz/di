@@ -5,6 +5,13 @@
  * 回复关联、卡片、回调、流式更新、媒体和降级策略。
  */
 
+export interface ConversationScope {
+  /** 渠道无关范围类型；direct/group/thread 供 Backend 决定 session 隔离。 */
+  kind: "direct" | "group" | "thread";
+  /** 渠道提供的稳定、不含秘密的 opaque ID。 */
+  id: string;
+}
+
 interface IncomingBase {
   /** 渠道标识，如 "feishu" / "slack" / "discord" */
   platform: string;
@@ -12,6 +19,8 @@ interface IncomingBase {
   platformUserId: string;
   /** 用户展示名，用于首次自动开通 */
   displayName?: string;
+  /** 可选会话范围；省略时使用兼容的用户默认范围。 */
+  conversationScope?: ConversationScope;
 }
 
 /** 用户直接发送的文本 */

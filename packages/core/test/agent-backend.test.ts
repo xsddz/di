@@ -23,6 +23,7 @@ import type {
 
 class FakeAgentBackend extends BaseAgentBackend {
   readonly id = "fake";
+  readonly openedScopes: Array<{ kind: "direct" | "group" | "thread"; id: string } | undefined> = [];
   private runtimes = new Map<string, FakeUserRuntime>();
   readonly capabilities: AgentBackendCapabilities = {
     sessions: {
@@ -43,11 +44,13 @@ class FakeAgentBackend extends BaseAgentBackend {
     resources: { promptTemplates: false, skills: false, extensionCommands: false, reload: false },
   };
 
-  async openUserRuntime(input: { userId: string }) {
-    const current = this.runtimes.get(input.userId);
+  async openUserRuntime(input: { userId: string; conversationScope?: { kind: "direct" | "group" | "thread"; id: string } }) {
+    this.openedScopes.push(input.conversationScope);
+    const key = input.conversationScope ? `${input.userId}:${input.conversationScope.kind}:${input.conversationScope.id}` : input.userId;
+    const current = this.runtimes.get(key);
     if (current) return current;
-    const runtime = new FakeUserRuntime(input.userId, this.id, this.capabilities);
-    this.runtimes.set(input.userId, runtime);
+    const runtime = new FakeUserRuntime(input.userId, this.id, this.capabilities, input.conversationScope);
+    this.runtimes.set(key, runtime);
     return runtime;
   }
 
@@ -88,6 +91,7 @@ test("basic backend conformance checks unsupported behavior and idempotent shutd
     "capabilities",
     "user-runtime",
     "same-user-runtime",
+    "conversation-scope",
     "cross-user-runtime",
     "unsupported-error",
     "idempotent-runtime-dispose",
@@ -115,11 +119,12 @@ const noGlobalModels = { async listGlobalModels() { return []; } };
 test("CoreService uses injected ports and capability-driven command guards", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "di-backend-test-"));
   const userSpace = new UserSpace(dataDir);
+  const backend = new FakeAgentBackend();
   const service = new CoreService({
     userSpace,
     identity: new IdentityService(join(dataDir, "users.json")),
     fileDelivery: new FileDeliveryService(userSpace),
-    backend: new FakeAgentBackend(),
+    backend,
     provider: noProviders,
     globalModels: noGlobalModels,
   });
@@ -131,8 +136,12 @@ test("CoreService uses injected ports and capability-driven command guards", asy
     const unsupported = await service.handleChannelMessage(message("2", "/compact"));
     assert.match(unsupported.text, /不支持/);
 
-    const reply = await service.handleChannelMessage(message("3", "hello"));
+    const reply = await service.handleChannelMessage({
+      ...message("3", "hello"),
+      conversationScope: { kind: "thread", id: "thread-a" },
+    });
     assert.equal(reply.text, "fake-ok");
+    assert.deepEqual(backend.openedScopes.at(-1), { kind: "thread", id: "thread-a" });
 
     const user = await service.identity.resolveOrCreate("local", "backend-test");
     await service.identity.setStatus(user.userId, "disabled");
@@ -140,6 +149,37 @@ test("CoreService uses injected ports and capability-driven command guards", asy
     assert.match(disabled.text, /已被管理员禁用/);
   } finally {
     await service.shutdown();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("conversation scopes isolate runtime handles and session directories", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "di-scope-test-"));
+  const userSpace = new UserSpace(dataDir);
+  const backend = new PiAgentBackend(userSpace, new PiConfigService(userSpace), new FileDeliveryService(userSpace));
+  try {
+    const userId = "u_scope";
+    const common = { userId, workspaceDir: userSpace.workspace(userId), agentDir: userSpace.agentDir(userId) };
+    const direct = await backend.openUserRuntime({ ...common, conversationScope: { kind: "direct", id: "chat-secret-id" } });
+    const same = await backend.openUserRuntime({ ...common, conversationScope: { kind: "direct", id: "chat-secret-id" } });
+    const group = await backend.openUserRuntime({ ...common, conversationScope: { kind: "group", id: "chat-secret-id" } });
+    assert.equal(direct, same);
+    assert.notEqual(direct, group);
+    assert.deepEqual(direct.conversationScope, { kind: "direct", id: "chat-secret-id" });
+    const directDir = userSpace.sessionsDir(userId, direct.conversationScope);
+    const groupDir = userSpace.sessionsDir(userId, group.conversationScope);
+    assert.notEqual(directDir, groupDir);
+    assert.doesNotMatch(directDir, /chat-secret-id/);
+    const active = await backend.listActiveRuntimes();
+    assert.equal(active.filter((item) => item.userId === userId).length, 2);
+    await direct.invalidate();
+    assert.equal(await backend.listActiveRuntimes().then((items) => items.filter((item) => item.userId === userId && item.cached).length), 0);
+    assert.equal(await backend.openUserRuntime({ ...common, conversationScope: { kind: "direct", id: "chat-secret-id" } }), direct);
+    assert.equal(await backend.invalidateUser(userId), true);
+    await assert.rejects(async () => direct.listModels(), (error: unknown) => error instanceof Error && "code" in error && error.code === "runtime.invalidated");
+    await assert.rejects(async () => group.listModels(), (error: unknown) => error instanceof Error && "code" in error && error.code === "runtime.invalidated");
+  } finally {
+    await backend.shutdown();
     await rm(dataDir, { recursive: true, force: true });
   }
 });

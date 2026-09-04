@@ -1,4 +1,5 @@
 import type { NormalizedMessage } from "@larksuiteoapi/node-sdk";
+import type { ConversationScope } from "@di/core";
 
 export type FeishuGroupMode = "disabled" | "mention" | "open";
 
@@ -6,6 +7,14 @@ export function shouldHandleFeishuMessage(message: Pick<NormalizedMessage, "chat
   if (message.chatType === "p2p") return true;
   if (mode === "disabled") return false;
   return mode === "open" || message.mentionedBot;
+}
+
+export function feishuConversationScope(
+  message: Pick<NormalizedMessage, "chatType" | "chatId" | "threadId" | "rootId">,
+): ConversationScope {
+  if (message.chatType === "p2p") return { kind: "direct", id: message.chatId };
+  const threadId = message.threadId ?? message.rootId;
+  return threadId ? { kind: "thread", id: threadId } : { kind: "group", id: message.chatId };
 }
 
 export function feishuReplyOptions(

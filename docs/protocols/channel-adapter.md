@@ -66,11 +66,17 @@ packages/core/src/ports/platform/types.ts
 ### 3.1 入站文本
 
 ```ts
+interface ConversationScope {
+  kind: "direct" | "group" | "thread";
+  id: string;
+}
+
 interface IncomingTextMessage {
   type: "text";
   platform: string;
   platformUserId: string;
   displayName?: string;
+  conversationScope?: ConversationScope;
   text: string;
 }
 ```
@@ -454,8 +460,10 @@ apps/daemon/src/channels/slack/
 
 ### 会话范围
 
-- [ ] 群聊、线程或共享空间不得默认复用同一用户的私聊 session；Adapter 必须上报稳定 conversation scope，且 Agent Backend 必须按 `user + scope` 隔离后方可启用
-- [ ] 在协议尚未表达 conversation scope 时，渠道 registry 必须安全阻断群聊，而不是把 chat ID 拼入平台用户 ID
+- [ ] 群聊、线程或共享空间不得复用同一用户的私聊 session；Adapter 必须上报稳定 conversation scope
+- [ ] direct/group/thread 的 scope ID 必须稳定、非敏感且有长度限制；不得把 chat ID 拼入平台用户 ID
+- [ ] 卡片等后续交互必须恢复原消息 scope，不能默认落入私聊或用户默认 session
+- [ ] Backend 按 `user + scope` 隔离 runtime、session 目录、队列和 abort；模型、认证、设置、资源与 workspace 仍按用户共享
 
 ### 生命周期
 

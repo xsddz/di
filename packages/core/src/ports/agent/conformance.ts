@@ -28,13 +28,19 @@ export async function runBasicBackendConformance(backend: AgentBackend): Promise
   }
   const same = await backend.openUserRuntime(input);
   if (same !== runtime) throw new Error("同一用户没有复用稳定 runtime handle");
+  const scoped = await backend.openUserRuntime({ ...input, conversationScope: { kind: "group", id: "scope-a" } });
+  const sameScoped = await backend.openUserRuntime({ ...input, conversationScope: { kind: "group", id: "scope-a" } });
+  const otherScope = await backend.openUserRuntime({ ...input, conversationScope: { kind: "group", id: "scope-b" } });
+  if (scoped !== sameScoped || scoped === runtime || scoped === otherScope) {
+    throw new Error("Conversation scope runtime 复用或隔离不符合协议");
+  }
   const other = await backend.openUserRuntime({
     userId: "conformance-other-user",
     workspaceDir: "/conformance/other-workspace",
     agentDir: "/conformance/other-agent",
   });
   if (other.userId === runtime.userId) throw new Error("不同用户 runtime 未隔离");
-  const checks = ["identity", "capabilities", "user-runtime", "same-user-runtime", "cross-user-runtime"];
+  const checks = ["identity", "capabilities", "user-runtime", "same-user-runtime", "conversation-scope", "cross-user-runtime"];
   const unsupportedCandidate = !caps.conversation.compaction
     ? () => runtime.compact()
     : !caps.models.thinking

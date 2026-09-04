@@ -24,6 +24,7 @@ export type {
 export type {
   PlatformAdapter,
   PlatformCapabilities,
+  ConversationScope,
   PlatformMessageHandler,
   PlatformRequestContext,
   SecretInputRequest,

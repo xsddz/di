@@ -11,6 +11,7 @@
 import * as lark from "@larksuiteoapi/node-sdk";
 import type { CardActionEvent, NormalizedMessage } from "@larksuiteoapi/node-sdk";
 import type {
+  ConversationScope,
   IncomingAttachment,
   IncomingMessage,
   OutgoingMessage,
@@ -28,7 +29,7 @@ import {
   buildSecretInputCard,
   splitOutgoingMessage,
 } from "./card-renderer.js";
-import { feishuReplyOptions, shouldHandleFeishuMessage } from "./feishu-policy.js";
+import { feishuConversationScope, feishuReplyOptions, shouldHandleFeishuMessage } from "./feishu-policy.js";
 
 export interface FeishuAdapterOptions {
   appId: string;
@@ -92,6 +93,7 @@ export class FeishuAdapter implements PlatformAdapter {
   };
   private readonly channel: ReturnType<typeof lark.createLarkChannel>;
   private readonly pendingAuthInputs = new Map<string, PendingAuthInput>();
+  private readonly messageScopes = new Map<string, { scope: ConversationScope; expiresAt: number }>();
 
   constructor(private readonly options: FeishuAdapterOptions) {
     this.channel = lark.createLarkChannel({
@@ -152,8 +154,16 @@ export class FeishuAdapter implements PlatformAdapter {
     return feishuReplyOptions(message, this.options.replyInThread !== false);
   }
 
+  private rememberScope(messageId: string, scope: ConversationScope): void {
+    const now = Date.now();
+    for (const [id, item] of this.messageScopes) if (item.expiresAt <= now) this.messageScopes.delete(id);
+    this.messageScopes.set(messageId, { scope, expiresAt: now + 24 * 60 * 60 * 1000 });
+  }
+
   private async onMessage(message: NormalizedMessage, handler: PlatformMessageHandler): Promise<void> {
     if (!shouldHandleFeishuMessage(message, this.options.groupMode ?? "disabled")) return;
+    const conversationScope = feishuConversationScope(message);
+    this.rememberScope(message.messageId, conversationScope);
     const unsupportedResources = message.resources.filter(
       (resource) => resource.type !== "image" && resource.type !== "file",
     );
@@ -194,6 +204,7 @@ export class FeishuAdapter implements PlatformAdapter {
           this.replyOptions(message),
         );
         cardMessageId = sent.messageId;
+        this.rememberScope(sent.messageId, conversationScope);
       } catch (error) {
         console.error("[feishu] 发送占位卡片失败，将在完成后直接回复:", error);
       }
@@ -211,6 +222,7 @@ export class FeishuAdapter implements PlatformAdapter {
             platform: this.platform,
             platformUserId: message.senderId,
             displayName: message.senderName,
+            conversationScope,
             text: text || undefined,
             attachments: await this.downloadAttachments(mediaResources),
           }
@@ -219,6 +231,7 @@ export class FeishuAdapter implements PlatformAdapter {
             platform: this.platform,
             platformUserId: message.senderId,
             displayName: message.senderName,
+            conversationScope,
             text,
           };
       result = await handler(incoming, {
@@ -255,13 +268,22 @@ export class FeishuAdapter implements PlatformAdapter {
       }
     }
     for (let index = startIndex; index < cards.length; index++) {
-      await this.channel.send(message.chatId, { card: cards[index]! }, this.replyOptions(message));
+      const sent = await this.channel.send(message.chatId, { card: cards[index]! }, this.replyOptions(message));
+      this.rememberScope(sent.messageId, conversationScope);
     }
   }
 
   private async onCardAction(event: CardActionEvent, handler: PlatformMessageHandler): Promise<void> {
     if (this.handleSecretCardAction(event)) return;
 
+    const conversationScope = this.messageScopes.get(event.messageId)?.scope;
+    if (!conversationScope) {
+      await this.channel.updateCard(event.messageId, buildFeishuCard({
+        title: "操作已过期",
+        text: "服务重启或卡片超过有效期，请重新执行对应命令。",
+      })).catch(() => undefined);
+      return;
+    }
     const value =
       event.action.value && typeof event.action.value === "object"
         ? (event.action.value as Record<string, unknown>)
@@ -317,6 +339,7 @@ export class FeishuAdapter implements PlatformAdapter {
         platform: this.platform,
         platformUserId: event.operator.openId,
         displayName: event.operator.name,
+        conversationScope,
         action,
         value: interactionValue,
       }, {
@@ -589,6 +612,7 @@ export class FeishuAdapter implements PlatformAdapter {
       pending.reject(new Error("服务正在关闭，认证已取消。"));
     }
     this.pendingAuthInputs.clear();
+    this.messageScopes.clear();
     await this.channel.disconnect();
   }
 }

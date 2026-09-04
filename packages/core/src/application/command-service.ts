@@ -3,7 +3,7 @@
  *
  * 核心返回结构化结果；飞书将 picker 渲染为原生下拉卡片，CLI 则使用文本。
  */
-import type { OutgoingMessage, PlatformRequestContext } from "../ports/platform/types.js";
+import type { ConversationScope, OutgoingMessage, PlatformRequestContext } from "../ports/platform/types.js";
 import type { AgentBackend, UserAgentRuntime } from "../ports/agent/agent-backend.js";
 import type { BackendAuthEvent, ModelInfo } from "../ports/agent/types.js";
 import { requestAuthenticationInput } from "./auth-input.js";
@@ -1307,7 +1307,12 @@ export class CommandService {
     };
   }
 
-  async execute(user: UserRecord, text: string, requestContext?: PlatformRequestContext): Promise<CommandResult> {
+  async execute(
+    user: UserRecord,
+    text: string,
+    requestContext?: PlatformRequestContext,
+    conversationScope?: ConversationScope,
+  ): Promise<CommandResult> {
     const trimmed = text.trim();
     if (!this.isCommand(trimmed)) throw new Error("not a command");
     const body = trimmed.slice(1);
@@ -1328,7 +1333,12 @@ export class CommandService {
         text: `当前 Agent Backend（${this.chat.id}）不支持 /${name}。`,
       };
     }
-    const runtime = await this.chat.openUserRuntime({ userId: user.userId, workspaceDir: this.userSpace.workspace(user.userId), agentDir: this.userSpace.agentDir(user.userId) });
+    const runtime = await this.chat.openUserRuntime({
+      userId: user.userId,
+      workspaceDir: this.userSpace.workspace(user.userId),
+      agentDir: this.userSpace.agentDir(user.userId),
+      conversationScope,
+    });
     return def.run({ user, args, chat: runtime, userSpace: this.userSpace, requestContext });
   }
 }
