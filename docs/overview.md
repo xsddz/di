@@ -1,6 +1,6 @@
 # Pi 多用户服务：平台总览
 
-本文档汇总当前平台定位、已固化的架构决策和文档导航。早期方案三部曲统一收录在 `design/`；当前事实、稳定协议和实现映射分别由功能矩阵、`protocols/` 与 `integrations/` 维护。适用于 pi 0.84+。
+本文档汇总当前平台定位、已固化的架构决策和文档导航。早期方案三部曲统一收录在 `design/`；当前事实、核心机制、操作指南、稳定协议和实现映射分别由功能矩阵、`concepts/`、`guides/`、`protocols/` 与 `integrations/` 维护。适用于 pi 0.84+。
 
 ---
 
@@ -273,6 +273,7 @@ pi-service/
 | 文档 | 内容 |
 |------|------|
 | [feature-status.md](./feature-status.md) | 功能能力矩阵：已支持、部分支持、待实现和开发优先级 |
+| [concepts/conversation-scope.md](./concepts/conversation-scope.md) | Conversation Scope 的会话区分、隔离/共享边界和命令语义 |
+| [guides/cli-one-shot.md](./guides/cli-one-shot.md) | DI CLI 一次性任务、内存 session 和原生 pi 对应关系 |
 | [protocols/](./protocols/README.md) | 稳定协议索引：渠道适配、结构化交互和 Agent Backend |
 | [integrations/pi.md](./integrations/pi.md) | pi 0.84.4 能力映射、耦合点、升级矩阵和替换评估 |
-| [one-shot-mode.md](./one-shot-mode.md) | pi 一次性任务模式参考（`--no-session -p`） |

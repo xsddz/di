@@ -1,6 +1,6 @@
 # di — 多用户 AI 助手服务
 
-基于 [pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent)（0.84+）构建的多用户 AI 助手服务平台。平台总览见 [docs/overview.md](./docs/overview.md)，当前支持范围见 [docs/feature-status.md](./docs/feature-status.md)，协议目录见 [docs/protocols/](./docs/protocols/README.md)，新渠道接入遵循 [PlatformAdapter v1](./docs/protocols/channel-adapter.md)。
+基于 [pi](https://www.npmjs.com/package/@earendil-works/pi-coding-agent)（0.84+）构建的多用户 AI 助手服务平台。平台总览见 [docs/overview.md](./docs/overview.md)，当前支持范围见 [docs/feature-status.md](./docs/feature-status.md)，私聊/群聊/话题隔离见 [Conversation Scope](./docs/concepts/conversation-scope.md)，CLI 一次性任务见[操作指南](./docs/guides/cli-one-shot.md)，协议目录见 [docs/protocols/](./docs/protocols/README.md)，新渠道接入遵循 [PlatformAdapter v1](./docs/protocols/channel-adapter.md)。
 
 ## 结构
 

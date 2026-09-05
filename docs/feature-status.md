@@ -83,7 +83,7 @@
 | 同用户串行 | ✅ | 普通操作按用户排队，不同用户并行 |
 | 队列上限 | ✅ | 默认每用户最多 8 个执行中/等待操作，可配置 1–100；超限返回 `operation.busy` |
 | 立即中止 | ✅ | `/abort` 绕过队列和上限，中止生成/压缩并取消旧等待请求 |
-| Conversation Scope | ✅ | runtime、session 目录、队列和 abort 按 `user + direct/group/thread scope` 隔离；scope 目录使用哈希，不泄漏渠道 chat ID |
+| Conversation Scope | ✅ | runtime、session 目录、队列和 abort 按 `user + direct/group/thread scope` 隔离；scope 目录使用哈希，不泄漏渠道 chat ID；机制见 [Conversation Scope](./concepts/conversation-scope.md) |
 
 ---
 

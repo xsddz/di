@@ -20,7 +20,7 @@ Feishu / Slack / API  ── PlatformAdapter ──> Service/Commands ── Age
 | [Provider Management 协议](./provider-management.md) | Core ↔ 供应商配置实现 | v1 草案，Port、pi 实现与基础结构测试已实现 | `packages/core/src/ports/provider/` |
 | [Runtime Administration 协议](./runtime-administration.md) | AdminService ↔ Agent 运维实现 | v1 草案，pi 实现与管理员命令已接入 | `packages/core/src/ports/administration/runtime-administration.ts` |
 
-当前 pi 映射、耦合点和升级评估见 [pi 集成映射](../integrations/pi.md)。
+当前 pi 映射、耦合点和升级评估见 [pi 集成映射](../integrations/pi.md)。Conversation Scope 的机制、隔离边界和命令效果见 [Conversation Scope](../concepts/conversation-scope.md)。
 
 ## 规范用语
 

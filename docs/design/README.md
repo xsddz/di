@@ -8,7 +8,8 @@
 2. [功能状态](../feature-status.md)：当前已实现、部分实现和待实现事实；
 3. [协议索引](../protocols/README.md)：当前稳定边界和代码真源；
 4. [pi 集成映射](../integrations/pi.md)：pi 0.84.4 的当前实现关系；
-5. 本目录：历史背景、方案推导和设计参考。
+5. [核心机制](../concepts/conversation-scope.md)与[操作指南](../guides/cli-one-shot.md)：当前实现的解释和使用方式；
+6. 本目录：历史背景、方案推导和设计参考。
 
 ## 文档
 
@@ -18,4 +19,4 @@
 | [02-config.md](./02-config.md) | 全局/用户配置、凭据组合和热重载方案 |
 | [03-platform.md](./03-platform.md) | 渠道接入、飞书适配和命令交互方案 |
 
-当这里的描述与当前协议、功能矩阵或代码冲突时，以 `docs/protocols/`、`docs/feature-status.md` 和代码为准。
+只有已经被替代、仅用于追溯决策的方案才进入本目录；当前有效的机制说明放在 `docs/concepts/`，操作说明放在 `docs/guides/`。当这里的描述与当前协议、功能矩阵或代码冲突时，以 `docs/protocols/`、`docs/feature-status.md` 和代码为准。

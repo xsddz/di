@@ -1,6 +1,6 @@
 # 渠道适配协议（PlatformAdapter v1）
 
-本文档定义核心服务与 CLI、飞书、Slack、Discord、桌面端等渠道之间的稳定边界。CLI 可以是进程内、按调用启动的内置 Adapter；远程渠道通常由 daemon 装载。实现一个渠道时，应以本文和 `packages/core/src/ports/platform/types.ts` 为准。具体 action、value schema、确认和重放规则见[结构化交互协议](./interaction.md)；认证秘密输入见[Secret Input 协议](./secret-input.md)。
+本文档定义核心服务与 CLI、飞书、Slack、Discord、桌面端等渠道之间的稳定边界。CLI 可以是进程内、按调用启动的内置 Adapter；远程渠道通常由 daemon 装载。实现一个渠道时，应以本文和 `packages/core/src/ports/platform/types.ts` 为准。具体 action、value schema、确认和重放规则见[结构化交互协议](./interaction.md)；认证秘密输入见[Secret Input 协议](./secret-input.md)；Conversation Scope 的运行机制和命令语义见[会话范围说明](../concepts/conversation-scope.md)。
 
 ## 一、目标
 
