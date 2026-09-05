@@ -1,10 +1,10 @@
 # OpenAI-compatible Agent Backend 集成
 
-本文记录不依赖 pi SDK 的第二个生产 Agent Backend：`OpenAICompatibleAgentBackend`。稳定行为以 [Agent Backend 协议](../protocols/agent-backend.md)为准。
+本文记录不依赖 pi SDK 的 Agent Backend 参考验证实现：`OpenAICompatibleAgentBackend`。稳定行为以 [Agent Backend 协议](../protocols/agent-backend.md)为准。
 
 ## 一、定位
 
-该 Backend 直接连接 OpenAI Chat Completions 兼容的 HTTP/SSE 服务，用于验证 Core 和协议不依赖 pi。它不是 Echo/Fake 实现，能够连接受信部署提供的真实 OpenAI-compatible endpoint。
+该 Backend 直接连接 OpenAI Chat Completions 兼容的 HTTP/SSE 服务，用于验证 Core 解耦、共享 conformance 和 Session 迁移边界。它不是 Echo/Fake，但当前仅作为架构完整性参考实现，不是 DI 产品开放的可选 Backend。
 
 代码位置：
 
@@ -12,9 +12,9 @@
 packages/core/src/infrastructure/openai-compatible/openai-compatible-agent-backend.ts
 ```
 
-它当前由外部组合根显式注入 `CoreService`；默认产品组合根仍是 `PiService`。Provider Management 和 Secret Store 接线没有与 pi 配置格式混用。
+默认且唯一的产品 Backend 仍是 `PiService → PiAgentBackend`。参考实现不接入 service.json、daemon/CLI flags、用户命令、管理员选择、Provider Management 或正式 Secret Store 配置；现阶段不作为部署入口维护。测试与开发代码可显式注入 `CoreService`，Provider 和凭据格式不会与 pi 配置体系混用。
 
-## 二、能力
+## 二、验证范围
 
 | 能力 | 状态 | 实现 |
 |------|------|------|
@@ -25,7 +25,7 @@ packages/core/src/infrastructure/openai-compatible/openai-compatible-agent-backe
 | new/resume/name/stats | ✅ | 当前核心 Session 生命周期 |
 | 模型列表与切换 | ✅ | 部署时显式模型目录 |
 |图片输入 | ✅ | data URL 形式的 OpenAI-compatible image_url |
-|凭据解析 | ✅ |静态 key 或按 userId 调用部署方 resolver；不写入 Session |
+|凭据解析 | ✅ | 测试/参考组合可传静态 key 或按 userId resolver；不写入 Session，不构成产品认证入口 |
 | tree/fork/clone/compact/import/export | 未声明 | capability=false，Core 隐藏或明确降级 |
 | OAuth、设置、Prompt/Skill/Extension | 未声明 | capability=false；不伪造 pi 能力 |
 
@@ -44,7 +44,7 @@ Session 位于：
 - `runBasicBackendConformance()`：handle、Scope、unsupported、dispose/shutdown；
 - `runCoreBackendConformance()`：真实流式、持久 Session、新建/恢复/命名、模型切换和 Scope 历史隔离。
 
-测试使用本地 HTTP/SSE endpoint，不依赖商业模型凭据。
+测试使用本地 HTTP/SSE endpoint，不依赖商业模型凭据。该实现通过测试只证明协议可由非 pi 实现满足，不代表产品承诺开放、支持或长期兼容任意 OpenAI-compatible 服务。
 
 ## 四、迁移
 

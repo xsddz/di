@@ -2,7 +2,7 @@
 
 本文定义 DI Core 对底层 Agent 引擎的稳定能力需求。pi 是当前第一个实现，但本协议不以 pi 的类名、TUI 控件或配置文件结构作为抽象边界。
 
-> 状态：v1。`AgentBackend`、用户绑定 `UserAgentRuntime`、组合子 Port、capability、稳定错误、两个生产实现、通用核心符合性套件与会话迁移协议均已落地。
+> 状态：v1。`AgentBackend`、用户绑定 `UserAgentRuntime`、组合子 Port、capability、稳定错误、默认 pi 实现、非 pi 参考验证实现、通用核心符合性套件与会话迁移协议均已落地。
 
 ## 一、目标与边界
 
@@ -363,7 +363,7 @@ capability.unsupported
 - `runBasicBackendConformance()`：所有实现的身份、handle、Scope、capability=false、dispose 和 shutdown；
 - `runCoreBackendConformance()`：生产对话实现的流式快照、持久 Session、新建/恢复/命名、模型选择与 Scope 历史隔离。
 
-生产对话 Backend 的最小能力是：流式对话与 abort、持久 Session、new/resume/name/statistics、模型选择和 Conversation Scope。pi 的 tree/fork/compact/resources/OAuth 等增强能力可通过 capability 声明，不要求第二实现伪造。
+参与核心替换验证的对话 Backend 最小能力是：流式对话与 abort、持久 Session、new/resume/name/statistics、模型选择和 Conversation Scope。pi 的 tree/fork/compact/resources/OAuth 等增强能力可通过 capability 声明，不要求第二实现伪造。
 
 完整能力 Backend 还应按其 capability 通过：
 
@@ -395,10 +395,10 @@ Provider 配置继续由 Provider Management 管理；API Key/OAuth 必须在目
 - `AgentBackend`、`UserAgentRuntime`、对话/session/模型/认证/设置/资源命令组合子 Port、capability 和稳定 `BackendError` 已落地；
 - `CoreService` 与 `CommandService` 只依赖 Port；`PiService` 是位于 infrastructure 的默认 pi 组合根；
 - `openUserRuntime()` 返回用户绑定 handle，重复 `dispose()` 安全，释放后操作返回 `runtime.invalidated`；
-- 默认 pi 实现集中在 `packages/core/src/infrastructure/pi/agent/`；第二个 OpenAI-compatible 实现位于 `packages/core/src/infrastructure/openai-compatible/`，不依赖 pi 包；
+- 默认产品实现集中在 `packages/core/src/infrastructure/pi/agent/`；OpenAI-compatible 参考验证实现位于 `packages/core/src/infrastructure/openai-compatible/`，不依赖 pi 包，也不接入产品配置或部署入口；
 - 命令帮助和执行入口会依据 capability 隐藏或拒绝不支持的会话、模型和对话能力；
 - `BaseAgentBackend` / `BaseUserAgentRuntime` 为测试实现和未来 backend 提供统一 unsupported 行为；
-- 两个 Backend 共同通过基础与核心行为符合性测试；架构测试禁止 application/domain/ports 反向依赖具体 infrastructure；
+- pi 与非 pi 参考实现共同通过基础与核心行为符合性测试；架构测试禁止 application/domain/ports 反向依赖具体 infrastructure；
 - `AgentDataMigration`、完整性/preflight/回滚和 pi ↔ OpenAI-compatible 双向线性 Session 迁移已验证；
 - 多数 pi 同名命令通过公开 API 映射。
 

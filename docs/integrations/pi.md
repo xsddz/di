@@ -20,7 +20,7 @@
 | `application/CoreService` | 纯 Port 驱动的身份、命令/聊天路由和结构化 action 分发 |
 | `infrastructure/pi/PiService` | 默认 pi composition root，组装 pi Agent、Provider、Config 与 CoreService |
 
-渠道 Adapter、application、domain 和 ports 均不直接依赖 pi；架构测试会阻止越层导入。替换实现可直接组装 `CoreService`，也可在渐进迁移时通过 `PiServiceOptions.backend` 替换 Agent。当前第二实现与迁移边界见 [OpenAI-compatible Backend](./openai-compatible.md)。
+渠道 Adapter、application、domain 和 ports 均不直接依赖 pi；架构测试会阻止越层导入。替换实现可直接组装 `CoreService`，也可在渐进迁移时通过 `PiServiceOptions.backend` 替换 Agent。当前非 pi 参考验证实现与迁移边界见 [OpenAI-compatible Backend](./openai-compatible.md)；它不作为产品 Backend 开放。
 
 ## 二、Runtime 创建映射
 
@@ -241,4 +241,4 @@ DI `/provider`、`/admin`、远程 `/abort` 是 pi 缺失的服务能力。
 - Prompt/Skill/Extension 的替代机制或 capability=false；
 - 现有 pi 用户数据迁移方案。
 
-当前 Agent 与 Provider Port、用户 runtime 和 composition root 已提取，application/domain 不依赖 pi；OpenAI-compatible 第二 Backend 与 pi 共同通过核心符合性套件，并已验证有界双向 Session 迁移。完整替换仍可能因 pi tree、工具结果、图片/思考块、compaction、Extension 状态和重新认证而产生能力降级；协议提供可枚举、可预检的迁移边界，不承诺零成本或无损替换。
+当前 Agent 与 Provider Port、用户 runtime 和 composition root 已提取，application/domain 不依赖 pi；OpenAI-compatible 参考实现与 pi 共同通过核心符合性套件，并已验证有界双向 Session 迁移。完整替换仍可能因 pi tree、工具结果、图片/思考块、compaction、Extension 状态和重新认证而产生能力降级；协议提供可枚举、可预检的迁移边界，不承诺零成本或无损替换。

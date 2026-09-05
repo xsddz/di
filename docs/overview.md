@@ -193,7 +193,7 @@ pi-service/
 │       ├── domain/        #   Identity、UserSpace、FileDelivery 业务规则
 │       └── infrastructure/
 │           ├── pi/        #   pi Agent、Provider、Config、Credential 与默认组合根
-│           └── openai-compatible/ # 第二 Agent Backend（HTTP/SSE、自有 Session）
+│           └── openai-compatible/ # 非 pi 参考验证 Backend（不作为产品入口）
 ├── apps/
 │   ├── daemon/            # 后台服务进程：渠道装载 + API Server（预留）
 │   │   └── channels/
@@ -280,4 +280,4 @@ pi-service/
 | [guides/cli-one-shot.md](./guides/cli-one-shot.md) | DI CLI 一次性任务、内存 session 和原生 pi 对应关系 |
 | [protocols/](./protocols/README.md) | 稳定协议索引：渠道适配、结构化交互和 Agent Backend |
 | [integrations/pi.md](./integrations/pi.md) | pi 0.84.4 能力映射、耦合点、升级矩阵和替换评估 |
-| [integrations/openai-compatible.md](./integrations/openai-compatible.md) | 第二 Agent Backend 的能力、Session 格式、符合性和迁移边界 |
+| [integrations/openai-compatible.md](./integrations/openai-compatible.md) | 非 pi 参考验证 Backend 的范围、Session 格式、符合性和迁移边界 |

@@ -41,8 +41,8 @@
 | PlatformAdapter v1 | ✅ | CLI 与飞书使用同一入站、出站、能力和请求级控制面协议 |
 | Runtime Administration | ✅ | 活动 runtime 查询、按用户 abort/invalidate 使用独立 Port |
 | pi 默认组合根 | ✅ | `PiService` 组装 pi infrastructure；`CoreService` 可注入其他实现 |
-| Agent Backend 完整符合性 | ✅ | PiAgentBackend 与非 pi 的 OpenAICompatibleAgentBackend 共同通过基础和核心 conformance：handle、Scope、unsupported、dispose/shutdown、流式、abort、持久 Session 和模型选择 |
-| 第二生产 Backend | ✅ | OpenAI-compatible HTTP/SSE Backend 支持对话、abort、模型切换、持久 Session 与 Scope；pi 增强能力通过 capability=false 明确降级 |
+| Agent Backend 完整符合性 | ✅ | PiAgentBackend 与非 pi 的 OpenAICompatible 参考实现共同通过基础和核心 conformance：handle、Scope、unsupported、dispose/shutdown、流式、abort、持久 Session 和模型选择 |
+| 非 pi 参考 Backend | ✅ 验证 | 仅用于证明协议完整性和迁移边界；不接入产品配置、部署入口、用户命令或管理员选择，默认产品 Backend 仍只有 pi |
 | Backend 数据迁移 | ✅ | `di.agent-migration` v1、SHA-256、preflight、批量失败回滚和 pi ↔ OpenAI-compatible 双向迁移已验证；仅迁移线性文本/名称/模型/时间，不迁移秘密与 pi 专属树/工具状态 |
 
 ### 1.2 身份与用户空间
@@ -241,7 +241,7 @@
 
 | 专项 | 状态 | 当前边界 |
 |------|------|----------|
-| Shell 执行沙箱 | ⏳ | 需具备每用户进程/容器、文件系统、资源、网络和环境变量隔离后，才能重新评估 Agent shell |
+| Shell 执行沙箱 | ⏳ | 候选方案为 Linux rootless Podman：每次 Tool Call 创建一次性容器，仅挂载当前用户 workspace，rootfs 只读、默认断网、非 root、资源受限，执行后销毁；当前尚未实现，Agent shell 继续禁用 |
 | Extension/Package 安全 | ⏳ | 尚无不可信代码的来源审核、安装权限和独立执行边界 |
 | 公开服务防护 | ⏳ | 时间窗口限流、token/费用与磁盘配额、滥用检测尚未实现；公开互联网部署前必需 |
 | 数据生命周期 | ⏳ | 尚无 session/inbox/proposal 自动清理、归档、删除、备份和恢复策略 |
@@ -259,7 +259,7 @@
 
 | 能力 | 状态 | 当前边界 |
 |------|------|----------|
-| 自动化测试 | 🟡 | 已覆盖架构、Provider、认证输入、CLI/飞书；两个生产 Backend 共同通过核心 conformance，并验证双向迁移；外部 OAuth/真实商业模型仍需按环境验证 |
+| 自动化测试 | 🟡 | 已覆盖架构、Provider、认证输入、CLI/飞书；pi 与非 pi 参考实现共同通过核心 conformance，并验证双向迁移；外部 OAuth/真实商业模型仍需按环境验证 |
 | 稳定 Backend 错误 | 🟡 | 已处理 pi `stopReason=error` 的 resolve 路径，并将 401/403、模型 404、429/5xx、网络断连、session、busy、aborted 归一化；未知新异常仍安全归入 backend.unknown |
 | 干净构建 | ✅ | `pnpm clean` 后可重新 typecheck/build/test，无旧目录产物 |
 
