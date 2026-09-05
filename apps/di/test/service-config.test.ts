@@ -3,7 +3,7 @@ import test from "node:test";
 import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { loadServiceConfig, parseDaemonArgs } from "../src/config/service-config.js";
+import { loadServiceConfig } from "../src/config/service-config.js";
 import { createChannelRegistry } from "../src/channels/channel-registry.js";
 
 async function dataDirWithConfig(config: unknown): Promise<string> {
@@ -42,13 +42,7 @@ test("service config rejects unknown fields and invalid environment values", asy
   await assert.rejects(loadServiceConfig({ dataDir: await mkdtemp(resolve(tmpdir(), "di-service-limit-")) }, { PI_MAX_PENDING_OPERATIONS_PER_USER: "0" }), /1 到 100/);
 });
 
-test("daemon flags and channel registry require explicit enablement and separate secrets", async () => {
-  assert.deepEqual(parseDaemonArgs(["--max-pending-operations-per-user", "9", "--feishu-enabled", "--feishu-group-mode", "mention", "--no-feishu-reply-in-thread"]), {
-    maxPendingOperationsPerUser: 9,
-    feishuEnabled: true,
-    feishuGroupMode: "mention",
-    feishuReplyInThread: false,
-  });
+test("channel registry requires explicit enablement and separate secrets", async () => {
   const disabled = await loadServiceConfig({ dataDir: await mkdtemp(resolve(tmpdir(), "di-service-disabled-")) }, {});
   assert.equal(createChannelRegistry(disabled, { feishuAppId: "id", feishuAppSecret: "secret" }).length, 0);
   disabled.channels.feishu.enabled = true;

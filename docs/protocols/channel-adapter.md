@@ -34,7 +34,7 @@
 飞书相关代码只能位于：
 
 ```text
-apps/daemon/src/channels/feishu/
+apps/di/src/channels/feishu/
 ```
 
 `packages/core` 禁止依赖 `@larksuiteoapi/node-sdk` 或出现飞书 message_id、card schema 等类型。
@@ -409,7 +409,7 @@ core 只看见：
 以 Slack 为例：
 
 ```text
-apps/daemon/src/channels/slack/
+apps/di/src/channels/slack/
 ├── slack-adapter.ts
 └── block-renderer.ts
 ```

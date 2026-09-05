@@ -146,9 +146,14 @@
 
 ---
 
-## 三、渠道能力
+## 三、应用入口与渠道能力
 
-### 3.1 CLI
+### 3.1 单入口与 CLI
+
+| 能力 | 状态 | 当前边界 |
+|------|------|----------|
+|唯一 `di` 入口 | ✅ | `ask`、`daemon`、`admin`、`user` 为同一 `apps/di` 应用的子命令 |
+| Bun 单文件构建 | ✅ 验证 | `pnpm build:binary` 生成 `dist/di`；已验证 CLI、直接 Shell 和用户 Home 外部 TypeScript Extension 动态加载；跨平台产物需在对应 Runner 构建 |
 
 | 能力 | 状态 | 当前边界 |
 |------|------|----------|
@@ -186,7 +191,7 @@
 
 | 能力 | 状态 | 当前边界 |
 |------|------|----------|
-| 通用渠道注册表 | ✅ | daemon 按严格 service.json 配置构造和管理 Adapter 生命周期 |
+| 通用渠道注册表 | ✅ | `di daemon` 按严格 service.json 配置构造和管理 Adapter 生命周期 |
 | Slack/Discord | ◇ | PlatformAdapter 已预留，尚无具体 Adapter |
 | Web/API | ◇ | 尚无 API Server；未来控制台和桌面端可复用 Core |
 

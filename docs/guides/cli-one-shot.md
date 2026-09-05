@@ -5,19 +5,19 @@ DI CLI 是进程内 `CliAdapter`：直接调用 Core，执行一次请求后退�
 ## 基本用法
 
 ```bash
-pnpm dev:cli ask "你的任务描述"
+pnpm dev ask "你的任务描述"
 ```
 
 也可以从 stdin 读取：
 
 ```bash
-printf '%s\n' "总结当前项目" | pnpm dev:cli ask
+printf '%s\n' "总结当前项目" | pnpm dev ask
 ```
 
 默认使用用户的持久 session。需要完全在内存中执行、不读取或创建 session JSONL 时，显式使用：
 
 ```bash
-pnpm dev:cli ask --no-session "一次性任务"
+pnpm dev ask --no-session "一次性任务"
 ```
 
 ## 常用参数
@@ -33,7 +33,7 @@ pnpm dev:cli ask --no-session "一次性任务"
 示例：
 
 ```bash
-pnpm dev:cli ask --no-session --json \
+pnpm dev ask --no-session --json \
   --model anthropic/claude-sonnet-4-5 \
   --thinking high \
   --file ./README.md \

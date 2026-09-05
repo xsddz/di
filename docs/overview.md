@@ -203,7 +203,7 @@ pi-service/
 ```
 
 - CLI 直接依赖 `core`，通过进程内 `CliAdapter` 使用同一渠道协议，不依赖 `daemon`
-- 远程渠道在 `apps/daemon/channels/` 下实现并由渠道注册表按显式配置启停
+-唯一应用入口位于 `apps/di/`；CLI 与远程渠道在 `src/channels/` 下实现，`di daemon` 由渠道注册表按显式配置启停
 - core 发布为内部包后，桌面客户端可直接复用或走 API
 
 ---

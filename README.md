@@ -2,7 +2,7 @@
 
 基于 [pi coding agent 0.84.4](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) 构建的多用户 AI 助手服务平台。
 
-DI 将身份、用户空间、Conversation Scope、Agent Backend 和渠道协议集中在共享 Core 中。当前产品 Backend 是 pi；CLI 提供进程内一次性入口，daemon 托管飞书 WebSocket 远程渠道。
+DI 将身份、用户空间、Conversation Scope、Agent Backend 和渠道协议集中在共享 Core 中。当前产品 Backend 是 pi；`di` 是唯一执行入口，通过子命令提供一次性 CLI、daemon、管理和用户操作。
 
 ## 特性
 
@@ -21,10 +21,11 @@ DI 将身份、用户空间、Conversation Scope、Agent Backend 和渠道协议
 ## 架构
 
 ```text
-CLI one-shot                         Remote channels
-apps/cli                             apps/daemon
-    │                                    │
-    └────────── PlatformAdapter ─────────┘
+                 di (single executable)
+          ┌──────────────┴──────────────┐
+       ask/CLI                      daemon/channels
+          │                              │
+          └──────── PlatformAdapter ─────┘
                          │
                          ▼
                   @di/core application
@@ -35,20 +36,21 @@ apps/cli                             apps/daemon
                 pi infrastructure (default)
 ```
 
-CLI 和飞书都实现 `PlatformAdapter`，但生命周期不同：
+CLI 和飞书都实现 `PlatformAdapter`，由同一个 `apps/di` 入口按子命令选择生命周期：
 
-- `apps/cli` 是独立可执行应用，在同一进程中组合 Core，执行一次请求后退出；
-- `apps/daemon` 是常驻远程渠道宿主，负责启停、连接和关闭多个远程 Adapter；
-- CLI 不依赖 daemon，因此不放入 `apps/daemon/src/channels/`。
+- `di ask` 在同一进程中组合 Core，执行一次请求后退出；
+- `di daemon` 常驻并负责启停、连接和关闭远程 Adapter；
+- CLI Adapter 与飞书 Adapter 同属 `apps/di/src/channels/`，但互不依赖。
 
 ## 项目结构
 
 ```text
 .
 ├── apps/
-│   ├── cli/                         # 进程内一次性 CLI Adapter 与组合根
-│   └── daemon/                      # 常驻远程渠道宿主
-│       └── src/channels/feishu/     # 飞书 WebSocket Adapter
+│   └── di/                          # 唯一应用与可执行入口
+│       ├── src/main.ts              # di 命令入口
+│       ├── src/commands/            # ask/daemon/admin/user
+│       └── src/channels/            # CLI 与飞书 PlatformAdapter
 ├── packages/
 │   └── core/
 │       ├── src/application/         # 用例编排与命令服务
@@ -95,20 +97,20 @@ pnpm install --frozen-lockfile
 CLI 直接导入 Core，不需要启动 daemon。
 
 ```bash
-pnpm dev:cli user
-pnpm dev:cli ask "你好"
-printf '总结这段内容' | pnpm dev:cli ask
-pnpm dev:cli ask --no-session "一次性任务"
-pnpm dev:cli ask --json /help
-pnpm dev:cli ask --file ./report.pdf "总结附件"
-pnpm dev:cli ask '!pwd'
-pnpm dev:cli admin user list
+pnpm dev user
+pnpm dev ask "你好"
+printf '总结这段内容' | pnpm dev ask
+pnpm dev ask --no-session "一次性任务"
+pnpm dev ask --json /help
+pnpm dev ask --file ./report.pdf "总结附件"
+pnpm dev ask '!pwd'
+pnpm dev admin user list
 ```
 
 更多参数和一次性 Session 语义见 [CLI 操作指南](./docs/guides/cli-one-shot.md)。用户命令可通过：
 
 ```bash
-pnpm dev:cli ask /help
+pnpm dev ask /help
 ```
 
 查看。
@@ -121,7 +123,7 @@ pnpm dev:cli ask /help
 FEISHU_ENABLED=true \
 FEISHU_APP_ID="your-app-id" \
 FEISHU_APP_SECRET="your-app-secret" \
-pnpm dev:daemon
+pnpm dev daemon
 ```
 
 飞书应用需要启用机器人能力、订阅 `im.message.receive_v1`，并为交互卡片启用 `card.action.trigger`。完整渠道行为与配置见：
@@ -178,6 +180,19 @@ pi 工具未配置时保持标准 `read/bash/edit/write`。用户可在自己的
 
 因此当前执行能力适用于受信用户和受信任务。文件外发确认、认证输入控制面、管理员权限、Conversation Scope 和附件限制仍作为产品规则保留。详细风险见 [功能状态矩阵第五章](./docs/feature-status.md#五安全边界与专项)。
 
+## 构建单文件可执行程序
+
+项目使用固定的 Bun 开发依赖编译唯一入口，无需全局安装 Bun：
+
+```bash
+pnpm build:binary
+./dist/di --help
+./dist/di ask /help
+./dist/di daemon
+```
+
+当前单文件已验证 CLI、直接 Shell，以及从用户 Home 动态加载外部 TypeScript Extension。目标平台产物应在对应平台或 CI Runner 上构建。
+
 ## 开发与验证
 
 ```bash
@@ -185,6 +200,7 @@ pnpm clean
 pnpm build
 pnpm typecheck
 pnpm test
+pnpm test:binary
 ```
 
 `pnpm clean` 只清理构建产物，不删除 `data/` 中的运行数据。

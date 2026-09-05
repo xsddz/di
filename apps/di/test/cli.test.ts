@@ -4,7 +4,7 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { CliAdapter } from "../src/cli-adapter.js";
+import { CliAdapter } from "../src/channels/cli/cli-adapter.js";
 
 const cwd = new URL("../../..", import.meta.url).pathname;
 
@@ -14,7 +14,7 @@ async function run(args: string[], dataDir: string, input?: string): Promise<{
   stderr: string;
 }> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, ["apps/cli/dist/main.js", ...args], {
+    const child = spawn(process.execPath, ["apps/di/dist/main.js", ...args], {
       cwd,
       env: { ...process.env, PI_SERVICE_DATA_DIR: dataDir },
       stdio: "pipe",

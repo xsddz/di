@@ -116,5 +116,5 @@ card messageId → ConversationScope
 - Core 透传：`packages/core/src/application/service.ts`
 - Session 目录：`packages/core/src/domain/userspace/user-space.ts`
 - pi runtime/cache/queue：`packages/core/src/infrastructure/pi/agent/pi-agent-backend.ts`
-- 飞书映射：`apps/daemon/src/channels/feishu/feishu-policy.ts`
-- 飞书卡片恢复：`apps/daemon/src/channels/feishu/feishu-adapter.ts`
+- 飞书映射：`apps/di/src/channels/feishu/feishu-policy.ts`
+- 飞书卡片恢复：`apps/di/src/channels/feishu/feishu-adapter.ts`

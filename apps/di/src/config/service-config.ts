@@ -96,28 +96,6 @@ function validateFile(value: unknown): ServiceFileShape {
   return value as ServiceFileShape;
 }
 
-export function parseDaemonArgs(argv: string[]): ServiceConfigInput {
-  const result: ServiceConfigInput = {};
-  for (let index = 0; index < argv.length; index++) {
-    const arg = argv[index]!;
-    const value = () => {
-      const next = argv[++index];
-      if (!next) throw new Error(`${arg} 缺少参数。`);
-      return next;
-    };
-    if (arg === "--data-dir") result.dataDir = value();
-    else if (arg === "--config") result.configPath = value();
-    else if (arg === "--max-pending-operations-per-user") result.maxPendingOperationsPerUser = parsePositiveInteger(value(), arg);
-    else if (arg === "--feishu-enabled") result.feishuEnabled = true;
-    else if (arg === "--feishu-disabled") result.feishuEnabled = false;
-    else if (arg === "--feishu-group-mode") result.feishuGroupMode = parseGroupMode(value(), arg);
-    else if (arg === "--feishu-reply-in-thread") result.feishuReplyInThread = true;
-    else if (arg === "--no-feishu-reply-in-thread") result.feishuReplyInThread = false;
-    else throw new Error(`未知 daemon 参数: ${arg}`);
-  }
-  return result;
-}
-
 export async function loadServiceConfig(
   input: ServiceConfigInput = {},
   env: NodeJS.ProcessEnv = process.env,
