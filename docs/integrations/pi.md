@@ -20,7 +20,7 @@
 | `application/CoreService` | 纯 Port 驱动的身份、命令/聊天路由和结构化 action 分发 |
 | `infrastructure/pi/PiService` | 默认 pi composition root，组装 pi Agent、Provider、Config 与 CoreService |
 
-渠道 Adapter、application、domain 和 ports 均不直接依赖 pi；架构测试会阻止越层导入。替换实现可直接组装 `CoreService`，也可在渐进迁移时通过 `PiServiceOptions.backend` 替换 Agent。pi 数据迁移仍需单独实现。
+渠道 Adapter、application、domain 和 ports 均不直接依赖 pi；架构测试会阻止越层导入。替换实现可直接组装 `CoreService`，也可在渐进迁移时通过 `PiServiceOptions.backend` 替换 Agent。当前第二实现与迁移边界见 [OpenAI-compatible Backend](./openai-compatible.md)。
 
 ## 二、Runtime 创建映射
 
@@ -165,7 +165,7 @@ pi 0.84.4 内部存在 `getUsageCostBreakdown()`、`computeCacheWaste()`，但�
 | session JSONL v3 | 会话、树、usage、导入导出 | 很高；恢复和统计依赖 |
 | `models-store.json` | 用户 catalog cache | 低到中；可重建但版本要隔离 |
 
-替换 backend 时，协议不要求继续使用这些格式；迁移器必须显式负责现有用户数据。
+替换 backend 时，协议不要求继续使用这些格式。当前迁移器把活动分支投影为稳定的线性用户/助手文本、名称、模型引用和时间；不声称无损迁移 pi 树、工具和 Extension 私有状态。
 
 ## 五、pi 命令映射
 
@@ -241,4 +241,4 @@ DI `/provider`、`/admin`、远程 `/abort` 是 pi 缺失的服务能力。
 - Prompt/Skill/Extension 的替代机制或 capability=false；
 - 现有 pi 用户数据迁移方案。
 
-当前 Agent 与 Provider Port、用户 runtime 和 composition root 已提取，application/domain 不依赖 pi；但没有第二个完整 backend，pi 用户数据迁移和生产级完整符合性验证仍未完成，因此存量系统完整替换仍是中大型改造。协议文档的作用是让影响可枚举、可测试，而不是承诺零成本替换。
+当前 Agent 与 Provider Port、用户 runtime 和 composition root 已提取，application/domain 不依赖 pi；OpenAI-compatible 第二 Backend 与 pi 共同通过核心符合性套件，并已验证有界双向 Session 迁移。完整替换仍可能因 pi tree、工具结果、图片/思考块、compaction、Extension 状态和重新认证而产生能力降级；协议提供可枚举、可预检的迁移边界，不承诺零成本或无损替换。

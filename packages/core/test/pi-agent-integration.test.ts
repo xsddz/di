@@ -10,6 +10,10 @@ import {
   PiConfigService,
   FileDeliveryService,
   UserSpace,
+  OpenAICompatibleAgentBackend,
+  runCoreBackendConformance,
+  sealMigrationBundle,
+  verifyMigrationBundle,
 } from "../src/index.js";
 
 interface MockReply {
@@ -81,6 +85,8 @@ async function startMockOpenAI(replies: MockReply[]) {
   return {
     baseUrl: `http://127.0.0.1:${address.port}/v1`,
     requests: () => requests,
+    prepare(values: readonly string[]) { replies.push(...values.map((value) => ({ chunks: [value] }))); },
+    prepareSlow(value: string) { replies.push({ chunks: [value.slice(0, 4), value.slice(4)], delayMs: 1_000 }); },
     async close() {
       server.closeAllConnections();
       server.close();
@@ -163,6 +169,29 @@ function waitFor<T>(read: () => T, accept: (value: T) => boolean, timeoutMs = 2_
     poll();
   });
 }
+
+test("PiAgentBackend passes reusable core behavior conformance", async () => {
+  const fixture = await createFixture([]);
+  try {
+    const result = await runCoreBackendConformance({
+      backend: fixture.backend,
+      input: { ...fixture.common, conversationScope: { kind: "direct", id: "conformance-direct" } },
+      alternateScope: { ...fixture.common, conversationScope: { kind: "group", id: "conformance-group" } },
+      model: { provider: "mock", primary: "mock-model", alternate: "mock-model-2" },
+      prepareReplies: (values) => fixture.server.prepare(values),
+      prepareSlowReply: (value) => fixture.server.prepareSlow(value),
+    });
+    assert.deepEqual(result.checks, [
+      "streaming-chat",
+      "streaming-abort-and-queue-cancel",
+      "persistent-session-lifecycle",
+      "model-selection",
+      "conversation-scope-isolation",
+    ]);
+  } finally {
+    await fixture.close();
+  }
+});
 
 test("real pi runtime streams snapshots and persists a complete scoped session lifecycle", async () => {
   const fixture = await createFixture([
@@ -305,6 +334,116 @@ test("real pi provider failures map to stable backend error codes", async () => 
     } finally {
       await fixture.close();
     }
+  }
+});
+
+test("pi and OpenAI-compatible Backends migrate scoped linear sessions without secrets", async () => {
+  const fixture = await createFixture([{ chunks: ["pi migration reply"] }]);
+  const scope = { kind: "thread" as const, id: "migration-thread" };
+  const input = { ...fixture.common, conversationScope: scope };
+  const target = new OpenAICompatibleAgentBackend({
+    baseUrl: fixture.server.baseUrl,
+    apiKey: "target-secret",
+    models: [{ id: "mock-model", name: "Target Mock" }],
+  });
+  try {
+    const piRuntime = await fixture.backend.openUserRuntime(input);
+    await piRuntime.chat("pi migration prompt");
+    await piRuntime.setSessionName("pi source");
+    const bundle = await fixture.backend.exportSessions(input);
+    assert.equal(bundle.sessions.length, 1);
+    assert.equal(bundle.sessions[0]?.name, "pi source");
+    assert.deepEqual(bundle.sessions[0]?.messages.map((message) => [message.role, message.text]), [
+      ["user", "pi migration prompt"],
+      ["assistant", "pi migration reply"],
+    ]);
+    assert.doesNotMatch(JSON.stringify(bundle), /integration-test-only|target-secret/);
+    assert.equal(verifyMigrationBundle(JSON.parse(JSON.stringify(bundle))), true);
+    assert.equal((await target.preflightImport(input, bundle)).compatible, true);
+    const tampered = { ...bundle, sessions: bundle.sessions.map((session, index) => index === 0 ? { ...session, name: "tampered" } : session) };
+    await assert.rejects(
+      async () => target.importSessions(input, tampered),
+      (error: unknown) => error instanceof Error && "code" in error && error.code === "session.incompatible",
+    );
+    await assert.rejects(
+      async () => target.importSessions({ ...input, conversationScope: { kind: "thread", id: "other" } }, bundle),
+      (error: unknown) => error instanceof Error && "code" in error && error.code === "session.incompatible",
+    );
+    const imported = await target.importSessions(input, bundle);
+    assert.equal(imported.importedSessions, 1);
+    assert.equal(imported.importedMessages, 2);
+    const targetRuntime = await target.openUserRuntime(input);
+    const sessions = await targetRuntime.listSessions();
+    assert.equal(sessions.length, 1);
+    assert.equal(sessions[0]?.name, "pi source");
+
+    const reverse = await target.exportSessions(input);
+    assert.equal(reverse.sourceBackendId, "openai-compatible");
+    const reverseInput = input;
+    const secondDataDir = await mkdtemp(join(tmpdir(), "di-pi-migration-target-"));
+    const secondSpace = new UserSpace(secondDataDir);
+    await secondSpace.ensureHome(fixture.userId);
+    await writeFile(secondSpace.userModelsPath(fixture.userId), await readFile(fixture.userSpace.userModelsPath(fixture.userId), "utf8"));
+    await writeFile(secondSpace.userAuthPath(fixture.userId), JSON.stringify({ mock: { type: "api_key", key: "second-target-secret" } }));
+    const secondPi = new PiAgentBackend(secondSpace, new PiConfigService(secondSpace), new FileDeliveryService(secondSpace));
+    const secondInput = { ...reverseInput, workspaceDir: secondSpace.workspace(fixture.userId), agentDir: secondSpace.agentDir(fixture.userId) };
+    assert.equal((await secondPi.preflightImport(secondInput, reverse)).compatible, true);
+    const piImported = await secondPi.importSessions(secondInput, reverse);
+    assert.equal(piImported.importedSessions, 1);
+    const reverseRuntime = await secondPi.openUserRuntime(secondInput);
+    assert.equal((await reverseRuntime.listSessions()).length, 1);
+    assert.equal((await reverseRuntime.listSessions())[0]?.name, "pi source");
+    assert.doesNotMatch(JSON.stringify(reverse), /target-secret|second-target-secret/);
+    await secondPi.shutdown();
+    await rm(secondDataDir, { recursive: true, force: true });
+  } finally {
+    await target.shutdown();
+    await fixture.close();
+  }
+});
+
+test("pi migration import rolls back every session created by a failed batch", async () => {
+  const fixture = await createFixture([]);
+  const input = { ...fixture.common, conversationScope: { kind: "group" as const, id: "rollback-group" } };
+  try {
+    const valid = {
+      sourceSessionId: "source-a",
+      model: { provider: "mock", id: "mock-model" },
+      created: Date.now(),
+      modified: Date.now(),
+      messages: [{ role: "user" as const, text: "valid", timestamp: Date.now() }],
+      warnings: [],
+    };
+    let roleReads = 0;
+    const lateFailureMessage = {
+      get role(): "user" {
+        roleReads += 1;
+        if (roleReads >= 4) throw new Error("late migration failure");
+        return "user";
+      },
+      text: "must fail after preflight",
+      timestamp: Date.now(),
+    };
+    const invalid = {
+      ...valid,
+      sourceSessionId: "source-b",
+      messages: [lateFailureMessage],
+    };
+    const bundle = sealMigrationBundle({
+      format: "di.agent-migration",
+      version: 1,
+      sourceBackendId: "test",
+      userId: fixture.userId,
+      conversationScope: input.conversationScope,
+      exportedAt: Date.now(),
+      sessions: [valid, invalid],
+      warnings: [],
+    });
+    await assert.rejects(async () => fixture.backend.importSessions(input, bundle));
+    const runtime = await fixture.backend.openUserRuntime(input);
+    assert.equal((await runtime.listSessions()).length, 0);
+  } finally {
+    await fixture.close();
   }
 });
 

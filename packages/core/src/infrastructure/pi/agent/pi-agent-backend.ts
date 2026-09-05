@@ -5,6 +5,7 @@
  * 普通操作按用户串行；abort 可绕过队列立即中止当前生成，并使尚未开始的旧请求失效。
  */
 import { createHash } from "node:crypto";
+import { rm } from "node:fs/promises";
 import {
   createAgentSessionFromServices,
   createAgentSessionRuntime,
@@ -26,11 +27,13 @@ import type {
 import type { Api, ImageContent, Model } from "@earendil-works/pi-ai";
 import { Type } from "typebox";
 import type { AgentBackend, OpenUserRuntimeInput, UserAgentRuntime } from "../../../ports/agent/agent-backend.js";
+import { validateMigrationBundleShape, type AgentDataMigration, type AgentMigrationBundle, type AgentMigrationImportResult, type AgentMigrationPreflight, type MigratedMessage } from "../../../ports/agent/migration.js";
 import type { ActiveRuntimeInfo, RuntimeAdministration, RuntimeAbortInfo } from "../../../ports/administration/runtime-administration.js";
 import type { ConversationScope } from "../../../ports/platform/types.js";
 import { BackendError, backendError } from "../../../ports/agent/backend-error.js";
 import { PiUserAgentRuntime } from "./pi-user-agent-runtime.js";
 import { createSandboxedFileTools } from "./pi-sandboxed-tools.js";
+import { sealMigrationBundle, verifyMigrationBundle } from "../../../domain/migration/migration-integrity.js";
 import type { PiConfigService } from "../config/pi-config-service.js";
 import type { FileDeliveryService, FileDeliveryProposal } from "../../../domain/delivery/file-delivery-service.js";
 import type { UserSpace } from "../../../domain/userspace/user-space.js";
@@ -214,7 +217,7 @@ export interface PiAgentBackendOptions {
   maxPendingOperationsPerUser?: number;
 }
 
-export class PiAgentBackend implements AgentBackend, RuntimeAdministration {
+export class PiAgentBackend implements AgentBackend, RuntimeAdministration, AgentDataMigration {
   readonly id = "pi";
   readonly capabilities;
   private readonly sessionMode: "persistent" | "memory";
@@ -1234,6 +1237,134 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration {
         context: session.getContextUsage(),
       };
     });
+  }
+
+  private migrationMessages(entries: SessionEntry[]): { messages: MigratedMessage[]; warnings: string[]; model?: { provider: string; id: string } } {
+    const messages: MigratedMessage[] = [];
+    const warnings = new Set<string>();
+    let model: { provider: string; id: string } | undefined;
+    for (const entry of entries) {
+      if (entry.type === "model_change") {
+        model = { provider: entry.provider, id: entry.modelId };
+        continue;
+      }
+      if (entry.type === "compaction" || entry.type === "branch_summary") {
+        warnings.add("pi compaction/branch summary 未作为普通消息迁移。");
+        continue;
+      }
+      if (entry.type !== "message") continue;
+      const message = entry.message as { role?: string; content?: unknown; timestamp?: number; provider?: string; model?: string };
+      if (message.role !== "user" && message.role !== "assistant") {
+        warnings.add("工具结果、Extension 消息和其他 pi 专属消息未迁移。");
+        continue;
+      }
+      const text = typeof message.content === "string"
+        ? message.content
+        : Array.isArray(message.content)
+          ? message.content.filter((block): block is { type?: string; text?: string } => typeof block === "object" && block !== null)
+            .filter((block) => block.type === "text").map((block) => block.text ?? "").join("")
+          : "";
+      if (!text) {
+        warnings.add("不含文本的图片、思考或工具内容未迁移。");
+        continue;
+      }
+      if (message.role === "assistant" && message.provider && message.model) model = { provider: message.provider, id: message.model };
+      messages.push({ role: message.role, text, timestamp: message.timestamp ?? Date.parse(entry.timestamp) });
+    }
+    return { messages, warnings: [...warnings], model };
+  }
+
+  async exportSessions(input: OpenUserRuntimeInput): Promise<AgentMigrationBundle> {
+    if (input.workspaceDir !== this.userSpace.workspace(input.userId) || input.agentDir !== this.userSpace.agentDir(input.userId)) {
+      throw backendError("runtime.invalidated", "用户 runtime 目录与当前 DI 用户空间不一致。");
+    }
+    const infos = await SessionManager.list(input.workspaceDir, this.userSpace.sessionsDir(input.userId, input.conversationScope));
+    const sessions = infos.map((info) => {
+      const manager = SessionManager.open(info.path, this.userSpace.sessionsDir(input.userId, input.conversationScope), input.workspaceDir);
+      const migrated = this.migrationMessages(manager.getBranch());
+      return {
+        sourceSessionId: info.id,
+        name: info.name,
+        model: migrated.model,
+        created: info.created.getTime(),
+        modified: info.modified.getTime(),
+        messages: migrated.messages,
+        warnings: migrated.warnings,
+      };
+    });
+    return sealMigrationBundle({
+      format: "di.agent-migration",
+      version: 1,
+      sourceBackendId: this.id,
+      userId: input.userId,
+      conversationScope: input.conversationScope,
+      exportedAt: Date.now(),
+      sessions,
+      warnings: ["迁移包只包含活动分支的用户/助手文本，不包含凭据、Provider 配置、工具详情或 Extension 私有状态。"],
+    });
+  }
+
+  async preflightImport(input: OpenUserRuntimeInput, bundle: AgentMigrationBundle): Promise<AgentMigrationPreflight> {
+    const unsupported: string[] = [];
+    if (bundle.format !== "di.agent-migration" || bundle.version !== 1) unsupported.push("migration-format");
+    if (!verifyMigrationBundle(bundle)) unsupported.push("integrity");
+    unsupported.push(...validateMigrationBundleShape(bundle));
+    if (bundle.userId !== input.userId) unsupported.push("user-mismatch");
+    if (JSON.stringify(bundle.conversationScope) !== JSON.stringify(input.conversationScope)) unsupported.push("scope-mismatch");
+    const modelRuntime = await this.configService.createModelRuntime(input.userId);
+    const models = (await modelRuntime.getAvailable()).map((model) => ({ provider: model.provider, id: model.id }));
+    const warnings = [...bundle.warnings, ...bundle.sessions.flatMap((session) => session.warnings)];
+    for (const session of bundle.sessions) {
+      if (session.model && !models.some((model) => model.provider === session.model!.provider && model.id === session.model!.id)) {
+        warnings.push(`模型 ${session.model.provider}/${session.model.id} 不可用，将使用目标 Backend 默认模型。`);
+      }
+    }
+    return {
+      compatible: unsupported.length === 0,
+      sessions: bundle.sessions.length,
+      messages: bundle.sessions.reduce((sum, session) => sum + session.messages.length, 0),
+      warnings: [...new Set(warnings)],
+      unsupported,
+    };
+  }
+
+  async importSessions(input: OpenUserRuntimeInput, bundle: AgentMigrationBundle): Promise<AgentMigrationImportResult> {
+    const preflight = await this.preflightImport(input, bundle);
+    if (!preflight.compatible) throw backendError("session.incompatible", `迁移包不兼容：${preflight.unsupported.join(", ")}`);
+    const modelRuntime = await this.configService.createModelRuntime(input.userId);
+    const targetIds: string[] = [];
+    const targetPaths: string[] = [];
+    try {
+      for (const source of bundle.sessions) {
+        const manager = SessionManager.create(input.workspaceDir, this.userSpace.sessionsDir(input.userId, input.conversationScope));
+        const path = manager.getSessionFile();
+        if (path) targetPaths.push(path);
+        for (const message of source.messages) {
+        if (message.role === "user") {
+          manager.appendMessage({ role: "user", content: message.text, timestamp: message.timestamp });
+        } else {
+          const selected = source.model ? modelRuntime.getModel(source.model.provider, source.model.id) : undefined;
+          manager.appendMessage({
+            role: "assistant",
+            content: [{ type: "text", text: message.text }],
+            api: selected?.api ?? "openai-completions",
+            provider: selected?.provider ?? source.model?.provider ?? "migrated",
+            model: selected?.id ?? source.model?.id ?? "unknown",
+            usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+            stopReason: "stop",
+            timestamp: message.timestamp,
+          });
+        }
+      }
+        if (source.name) manager.appendSessionInfo(source.name);
+        targetIds.push(manager.getSessionId());
+      }
+    } catch (error) {
+      await Promise.all(targetPaths.map((path) => rm(path, { force: true })));
+      throw error;
+    }
+    await this.invalidateUserCaches(input.userId);
+    return { importedSessions: targetIds.length, importedMessages: preflight.messages, sessionIds: targetIds, warnings: preflight.warnings };
   }
 
   async listActiveRuntimes(): Promise<ActiveRuntimeInfo[]> {

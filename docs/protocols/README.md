@@ -16,11 +16,11 @@ Feishu / Slack / API  ── PlatformAdapter ──> Service/Commands ── Age
 | [渠道适配协议](./channel-adapter.md) | 外部渠道 ↔ Core | v1，已实现 | `packages/core/src/ports/platform/types.ts` |
 | [交互协议](./interaction.md) | 渠道控件 → Core action | v1，已实现 | `PiService.handleInteraction()` 与 `OutgoingMessage.interaction` |
 | [认证输入协议](./secret-input.md) | Core 认证 prompt ↔ 渠道临时控制面 | v1，飞书 password/select/text/manual code 已实现 | `PlatformRequestContext.requestSecret()` / `requestInput()` |
-| [Agent Backend 协议](./agent-backend.md) | Core ↔ Agent 引擎 | v1 草案，顶层、用户 runtime、组合子 Port 与基础符合性测试已实现 | `packages/core/src/ports/agent/` |
+| [Agent Backend 协议](./agent-backend.md) | Core ↔ Agent 引擎 | v1，两个生产实现、基础/核心 conformance 与会话迁移已实现 | `packages/core/src/ports/agent/` |
 | [Provider Management 协议](./provider-management.md) | Core ↔ 供应商配置实现 | v1 草案，Port、pi 实现与基础结构测试已实现 | `packages/core/src/ports/provider/` |
 | [Runtime Administration 协议](./runtime-administration.md) | AdminService ↔ Agent 运维实现 | v1 草案，pi 实现与管理员命令已接入 | `packages/core/src/ports/administration/runtime-administration.ts` |
 
-当前 pi 映射、耦合点和升级评估见 [pi 集成映射](../integrations/pi.md)。Conversation Scope 的机制、隔离边界和命令效果见 [Conversation Scope](../concepts/conversation-scope.md)。
+当前 pi 映射、耦合点和升级评估见 [pi 集成映射](../integrations/pi.md)，第二实现见 [OpenAI-compatible Backend](../integrations/openai-compatible.md)。Conversation Scope 的机制、隔离边界和命令效果见 [Conversation Scope](../concepts/conversation-scope.md)。
 
 ## 规范用语
 

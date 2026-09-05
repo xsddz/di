@@ -41,8 +41,9 @@
 | PlatformAdapter v1 | ✅ | CLI 与飞书使用同一入站、出站、能力和请求级控制面协议 |
 | Runtime Administration | ✅ | 活动 runtime 查询、按用户 abort/invalidate 使用独立 Port |
 | pi 默认组合根 | ✅ | `PiService` 组装 pi infrastructure；`CoreService` 可注入其他实现 |
-| Agent Backend 完整符合性 | 🟡 | 基础 conformance 已覆盖 capability、handle、Scope、dispose/shutdown；真实 pi + 本地 OpenAI-compatible SSE 集成已覆盖流式、abort/排队取消、模型/Scope 持久化和 session 生命周期；仍缺第二个生产 Backend 与其完整符合性验证 |
-| Backend 数据迁移 | ⏳ | 尚无 pi session/provider/credential 到未来 Backend 的迁移协议和实现 |
+| Agent Backend 完整符合性 | ✅ | PiAgentBackend 与非 pi 的 OpenAICompatibleAgentBackend 共同通过基础和核心 conformance：handle、Scope、unsupported、dispose/shutdown、流式、abort、持久 Session 和模型选择 |
+| 第二生产 Backend | ✅ | OpenAI-compatible HTTP/SSE Backend 支持对话、abort、模型切换、持久 Session 与 Scope；pi 增强能力通过 capability=false 明确降级 |
+| Backend 数据迁移 | ✅ | `di.agent-migration` v1、SHA-256、preflight、批量失败回滚和 pi ↔ OpenAI-compatible 双向迁移已验证；仅迁移线性文本/名称/模型/时间，不迁移秘密与 pi 专属树/工具状态 |
 
 ### 1.2 身份与用户空间
 
@@ -258,7 +259,7 @@
 
 | 能力 | 状态 | 当前边界 |
 |------|------|----------|
-| 自动化测试 | 🟡 | 已覆盖架构、基础 conformance、Provider、认证输入、CLI/飞书，并通过本地 OpenAI-compatible HTTP/SSE 走通真实 pi runtime 的流式、abort、Session、模型持久化、Scope 和凭据隔离；外部 OAuth/真实商业模型仍需按环境验证 |
+| 自动化测试 | 🟡 | 已覆盖架构、Provider、认证输入、CLI/飞书；两个生产 Backend 共同通过核心 conformance，并验证双向迁移；外部 OAuth/真实商业模型仍需按环境验证 |
 | 稳定 Backend 错误 | 🟡 | 已处理 pi `stopReason=error` 的 resolve 路径，并将 401/403、模型 404、429/5xx、网络断连、session、busy、aborted 归一化；未知新异常仍安全归入 backend.unknown |
 | 干净构建 | ✅ | `pnpm clean` 后可重新 typecheck/build/test，无旧目录产物 |
 

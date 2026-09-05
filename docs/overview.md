@@ -192,7 +192,8 @@ pi-service/
 │       ├── application/   #   CoreService、CommandService、AdminService
 │       ├── domain/        #   Identity、UserSpace、FileDelivery 业务规则
 │       └── infrastructure/
-│           └── pi/        #   pi Agent、Provider、Config、Credential 与组合根
+│           ├── pi/        #   pi Agent、Provider、Config、Credential 与默认组合根
+│           └── openai-compatible/ # 第二 Agent Backend（HTTP/SSE、自有 Session）
 ├── apps/
 │   ├── daemon/            # 后台服务进程：渠道装载 + API Server（预留）
 │   │   └── channels/
@@ -235,7 +236,8 @@ pi-service/
   user + conversation scope 会话协议已完成，飞书群聊/话题可按配置启用
   独立控制台与 WebSocket/API Server
   更多渠道（Slack/Discord）和桌面客户端
-  持久化 proposal、SQLite/多实例一致性与 Backend 数据迁移
+  持久化 proposal、SQLite/多实例一致性
+  Backend 核心替换验证与有界 Session 数据迁移已完成
 ```
 
 ---
@@ -278,3 +280,4 @@ pi-service/
 | [guides/cli-one-shot.md](./guides/cli-one-shot.md) | DI CLI 一次性任务、内存 session 和原生 pi 对应关系 |
 | [protocols/](./protocols/README.md) | 稳定协议索引：渠道适配、结构化交互和 Agent Backend |
 | [integrations/pi.md](./integrations/pi.md) | pi 0.84.4 能力映射、耦合点、升级矩阵和替换评估 |
+| [integrations/openai-compatible.md](./integrations/openai-compatible.md) | 第二 Agent Backend 的能力、Session 格式、符合性和迁移边界 |

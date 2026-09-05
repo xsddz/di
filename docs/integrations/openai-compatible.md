@@ -1,0 +1,73 @@
+# OpenAI-compatible Agent Backend 集成
+
+本文记录不依赖 pi SDK 的第二个生产 Agent Backend：`OpenAICompatibleAgentBackend`。稳定行为以 [Agent Backend 协议](../protocols/agent-backend.md)为准。
+
+## 一、定位
+
+该 Backend 直接连接 OpenAI Chat Completions 兼容的 HTTP/SSE 服务，用于验证 Core 和协议不依赖 pi。它不是 Echo/Fake 实现，能够连接受信部署提供的真实 OpenAI-compatible endpoint。
+
+代码位置：
+
+```text
+packages/core/src/infrastructure/openai-compatible/openai-compatible-agent-backend.ts
+```
+
+它当前由外部组合根显式注入 `CoreService`；默认产品组合根仍是 `PiService`。Provider Management 和 Secret Store 接线没有与 pi 配置格式混用。
+
+## 二、能力
+
+| 能力 | 状态 | 实现 |
+|------|------|------|
+| HTTP/SSE 对话 | ✅ | `/chat/completions`，完整正文快照 |
+| abort 与排队取消 | ✅ | 每 Scope AbortController 与 generation |
+| Conversation Scope | ✅ | `user + direct/group/thread hash` |
+| 持久 Session | ✅ | Backend 自有 JSON 格式，不使用 pi JSONL |
+| new/resume/name/stats | ✅ | 当前核心 Session 生命周期 |
+| 模型列表与切换 | ✅ | 部署时显式模型目录 |
+|图片输入 | ✅ | data URL 形式的 OpenAI-compatible image_url |
+|凭据解析 | ✅ |静态 key 或按 userId 调用部署方 resolver；不写入 Session |
+| tree/fork/clone/compact/import/export | 未声明 | capability=false，Core 隐藏或明确降级 |
+| OAuth、设置、Prompt/Skill/Extension | 未声明 | capability=false；不伪造 pi 能力 |
+
+Session 位于：
+
+```text
+{agentDir}/backends/openai-compatible/sessions/{scope-kind-hash-or-default}/
+```
+
+原始 Scope ID 不写入目录。
+
+## 三、符合性
+
+`PiAgentBackend` 与 `OpenAICompatibleAgentBackend` 共同运行：
+
+- `runBasicBackendConformance()`：handle、Scope、unsupported、dispose/shutdown；
+- `runCoreBackendConformance()`：真实流式、持久 Session、新建/恢复/命名、模型切换和 Scope 历史隔离。
+
+测试使用本地 HTTP/SSE endpoint，不依赖商业模型凭据。
+
+## 四、迁移
+
+两个 Backend 均实现 `AgentDataMigration`：
+
+-导出稳定 `di.agent-migration` v1；
+-用于发现传输或存储损坏的 SHA-256 完整性校验（不是身份签名）；
+- preflight 校验格式、用户、Scope、消息和模型兼容性；
+-批量导入失败时清理本批已创建 Session；
+-支持 pi ↔ OpenAI-compatible 双向迁移。
+
+迁移范围仅包括：
+
+-当前活动分支中的用户/助手文本；
+- Session 名称；
+-模型引用；
+-消息和 Session 时间。
+
+不迁移：
+
+- API Key、OAuth Token 和 Provider 配置；
+-工具结果与工具内部状态；
+-图片、思考块和 Extension 私有状态；
+- pi 分支树、compaction 和 branch summary 的专属结构。
+
+目标 Backend 缂少源模型时，preflight 返回 warning 并使用目标默认模型。调用方必须明确提供同一 `userId + ConversationScope`，不能修改迁移包后重绑到其他用户或 Scope。

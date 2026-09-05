@@ -2,7 +2,7 @@
 
 本文定义 DI Core 对底层 Agent 引擎的稳定能力需求。pi 是当前第一个实现，但本协议不以 pi 的类名、TUI 控件或配置文件结构作为抽象边界。
 
-> 状态：v1 草案。`AgentBackend`、用户绑定 `UserAgentRuntime`、组合子 Port、capability、稳定错误和默认 pi 实现均已落地；完整行为符合性套件仍在补充。
+> 状态：v1。`AgentBackend`、用户绑定 `UserAgentRuntime`、组合子 Port、capability、稳定错误、两个生产实现、通用核心符合性套件与会话迁移协议均已落地。
 
 ## 一、目标与边界
 
@@ -14,7 +14,7 @@ CommandService / ServiceFacade / AdminService
                     │
           ┌─────────┴─────────┐
           ▼                   ▼
-    PiAgentBackend       FutureBackend
+    PiAgentBackend       OpenAICompatibleBackend
 ```
 
 Agent Backend 负责：
@@ -358,7 +358,14 @@ capability.unsupported
 
 ## 十三、符合性测试
 
-一个 backend 至少通过：
+通用套件分两层：
+
+- `runBasicBackendConformance()`：所有实现的身份、handle、Scope、capability=false、dispose 和 shutdown；
+- `runCoreBackendConformance()`：生产对话实现的流式快照、持久 Session、新建/恢复/命名、模型选择与 Scope 历史隔离。
+
+生产对话 Backend 的最小能力是：流式对话与 abort、持久 Session、new/resume/name/statistics、模型选择和 Conversation Scope。pi 的 tree/fork/compact/resources/OAuth 等增强能力可通过 capability 声明，不要求第二实现伪造。
+
+完整能力 Backend 还应按其 capability 通过：
 
 1. runtime 创建、替换、释放和跨用户隔离；
 2. prompt、完整快照进度、最终覆盖和 abort；
@@ -372,7 +379,15 @@ capability.unsupported
 10. session statistics；
 11. 文件路径、凭据和错误脱敏。
 
-## 十四、当前成熟度
+## 十四、Backend 数据迁移
+
+`AgentDataMigration` 使用 `di.agent-migration` v1 稳定包，在调用方明确提供的 `userId + ConversationScope` 内导出、预检和导入 Session。迁移包具有用于发现意外损坏的 SHA-256 完整性校验（不是身份签名），不包含服务器路径、Provider 配置或凭据。
+
+当前可迁移字段：线性用户/助手文本、Session 名称、模型引用和时间。pi 分支树、工具详情、图片/思考块、compaction、Extension 私有状态不自动迁移，必须在 warning 中明确报告。目标模型不可用时预检告警并使用目标默认模型。批量导入失败必须清理本批已创建 Session，不留下部分结果。
+
+Provider 配置继续由 Provider Management 管理；API Key/OAuth 必须在目标 Backend 重新配置。Backend 数据迁移不是用户 merge，不允许隐式改变用户或 Conversation Scope。
+
+## 十五、当前成熟度
 
 当前代码已经做到：
 
@@ -380,17 +395,18 @@ capability.unsupported
 - `AgentBackend`、`UserAgentRuntime`、对话/session/模型/认证/设置/资源命令组合子 Port、capability 和稳定 `BackendError` 已落地；
 - `CoreService` 与 `CommandService` 只依赖 Port；`PiService` 是位于 infrastructure 的默认 pi 组合根；
 - `openUserRuntime()` 返回用户绑定 handle，重复 `dispose()` 安全，释放后操作返回 `runtime.invalidated`；
-- 默认 pi 实现集中在 `packages/core/src/infrastructure/pi/agent/`；
+- 默认 pi 实现集中在 `packages/core/src/infrastructure/pi/agent/`；第二个 OpenAI-compatible 实现位于 `packages/core/src/infrastructure/openai-compatible/`，不依赖 pi 包；
 - 命令帮助和执行入口会依据 capability 隐藏或拒绝不支持的会话、模型和对话能力；
 - `BaseAgentBackend` / `BaseUserAgentRuntime` 为测试实现和未来 backend 提供统一 unsupported 行为；
-- 基础符合性测试已覆盖 capability、用户 runtime、unsupported、释放失效和 Backend 注入；架构测试禁止 application/domain/ports 反向依赖 pi；
+- 两个 Backend 共同通过基础与核心行为符合性测试；架构测试禁止 application/domain/ports 反向依赖具体 infrastructure；
+- `AgentDataMigration`、完整性/preflight/回滚和 pi ↔ OpenAI-compatible 双向线性 Session 迁移已验证；
 - 多数 pi 同名命令通过公开 API 映射。
 
-尚未做到：
+仍有明确边界：
 
-- `PiAgentBackend` infrastructure 内部仍直接持有 pi runtime、session、settings 和 model 类型，这是实现适配层的预期职责；
-- pi 文件格式仍是 pi implementation 的持久化格式，替换 backend 时仍需要迁移器；
-- 尚无第二个完整 backend；当前 conformance suite 尚未覆盖真实 session、流式、认证和多用户隔离全集；
-- 部分 pi 原始异常尚未全部映射为稳定错误码。
+- `PiAgentBackend` infrastructure 内部直接持有 pi runtime、session、settings 和 model 类型，这是实现适配层职责；
+- pi 高级分支树、工具、图片、思考、compaction 和 Extension 私有状态不能无损迁入基础 Backend；
+- Provider 配置与凭据不属于 Agent Session 迁移，目标 Backend 必须独立配置；
+-部分未来 Provider 原始异常仍可能安全归入 `backend.unknown`。
 
-因此当前应描述为“协议驱动核心已经成立，生产级替换验证和数据迁移能力仍未完成”。
+因此当前可描述为“Agent Backend 核心可替换性已经由第二实现、共享符合性套件和有界数据迁移闭环验证；增强能力按 capability 降级”。

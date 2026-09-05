@@ -11,8 +11,28 @@ export type {
 } from "./ports/agent/agent-backend.js";
 export { BaseAgentBackend, BaseUserAgentRuntime } from "./ports/agent/base-agent-backend.js";
 export { BackendError, backendError, type BackendErrorCode } from "./ports/agent/backend-error.js";
-export { runBasicBackendConformance, type BackendConformanceResult } from "./ports/agent/conformance.js";
+export { migrationDigest, sealMigrationBundle, verifyMigrationBundle } from "./domain/migration/migration-integrity.js";
+export type {
+  AgentDataMigration,
+  AgentMigrationBundle,
+  AgentMigrationImportResult,
+  AgentMigrationPreflight,
+  MigratedMessage,
+  MigratedSession,
+} from "./ports/agent/migration.js";
+export { validateMigrationBundleShape } from "./ports/agent/migration.js";
+export {
+  runBasicBackendConformance,
+  runCoreBackendConformance,
+  type BackendConformanceResult,
+  type CoreBackendConformanceFixture,
+} from "./ports/agent/conformance.js";
 export { PiAgentBackend } from "./infrastructure/pi/agent/pi-agent-backend.js";
+export {
+  OpenAICompatibleAgentBackend,
+  type OpenAICompatibleAgentBackendOptions,
+  type OpenAICompatibleModel,
+} from "./infrastructure/openai-compatible/openai-compatible-agent-backend.js";
 export type {
   AgentBackendCapabilities,
   BackendAuthEvent,
