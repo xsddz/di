@@ -49,9 +49,10 @@
 
 | 能力 | 状态 | 当前边界 |
 |------|------|----------|
-| 渠道身份映射 | ✅ | `platform + platformUserId` 映射内部 user ID，首次访问自动开通 |
-| 内部用户 ID | ✅ | 文件路径只使用 `u_xxxxxx`，不使用渠道 open_id |
-| 用户家目录 | ✅ | 每用户独立 `.pi/agent/`、`workspace/` 和 `workspace/inbox/` |
+| 渠道身份映射 | ✅ | `platform + channelInstanceId + platformUserId` 映射内部 user ID；同一成员跨应用默认隔离 |
+| 飞书首次初始化 | ✅ | 首次使用发送 `/init <账号名称>`；名称在当前应用实例内唯一 |
+| 内部用户 ID | ✅ | 文件路径只使用 `u_xxxxxx`，不使用应用名、账号名或渠道 open_id |
+| 用户家目录 | ✅ | 初始化后每用户独立 `.pi/agent/`、`workspace/` 和 `workspace/inbox/` |
 | 用户状态 | ✅ | 支持 active/disabled；禁用后 Core 在创建家目录或 runtime 前拒绝请求 |
 | 手动身份合并 | ✅ | 管理员可转移身份绑定到目标 user ID |
 | 自动跨渠道身份合并 | 🟡 | 已保留 union ID 数据位，但尚未据此自动合并 |
@@ -173,7 +174,7 @@
 
 | 能力 | 状态 | 当前边界 |
 |------|------|----------|
-| WebSocket 长连接 | ✅ | 官方 LarkChannel，支持重连和事件去重 |
+| 多应用 WebSocket | ✅ | 一个 daemon 可按命名实例创建多条官方 LarkChannel 长连接；实例策略和凭据环境变量名分别配置 |
 | 显式启停 | ✅ | service.json → 环境变量 → daemon flags；凭据存在不代表启用 |
 | 单聊文本 | ✅ | 使用 replyTo 回复原消息 |
 | Card 2.0 | ✅ | 简洁正文、picker、confirmation 和单行运行信息 |

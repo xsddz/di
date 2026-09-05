@@ -32,6 +32,7 @@ import {
 import { feishuConversationScope, feishuReplyOptions, shouldHandleFeishuMessage } from "./feishu-policy.js";
 
 export interface FeishuAdapterOptions {
+  instanceId: string;
   appId: string;
   appSecret: string;
   groupMode?: "disabled" | "mention" | "open";
@@ -162,7 +163,7 @@ export class FeishuAdapter implements PlatformAdapter {
 
   private async onMessage(message: NormalizedMessage, handler: PlatformMessageHandler): Promise<void> {
     if (!shouldHandleFeishuMessage(message, this.options.groupMode ?? "disabled")) return;
-    const conversationScope = feishuConversationScope(message);
+    const conversationScope = feishuConversationScope(message, this.options.instanceId);
     this.rememberScope(message.messageId, conversationScope);
     const unsupportedResources = message.resources.filter(
       (resource) => resource.type !== "image" && resource.type !== "file",
@@ -220,6 +221,7 @@ export class FeishuAdapter implements PlatformAdapter {
         ? {
             type: "attachment",
             platform: this.platform,
+            channelInstanceId: this.options.instanceId,
             platformUserId: message.senderId,
             displayName: message.senderName,
             conversationScope,
@@ -229,6 +231,7 @@ export class FeishuAdapter implements PlatformAdapter {
         : {
             type: "text",
             platform: this.platform,
+            channelInstanceId: this.options.instanceId,
             platformUserId: message.senderId,
             displayName: message.senderName,
             conversationScope,
@@ -337,6 +340,7 @@ export class FeishuAdapter implements PlatformAdapter {
       result = await handler({
         type: "interaction",
         platform: this.platform,
+        channelInstanceId: this.options.instanceId,
         platformUserId: event.operator.openId,
         displayName: event.operator.name,
         conversationScope,

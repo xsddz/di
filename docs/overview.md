@@ -89,24 +89,26 @@
 -- 内部用户（家目录、会话、配置都跟着 user_id 走）
 users:  user_id（内部短ID，如 u_a1b2c3）· display_name · status · created_at
 
--- 身份绑定（渠道身份 → 内部用户）
-identities:  platform（如 'feishu'）· platform_user_id（open_id）· user_id
-             UNIQUE(platform, platform_user_id)
+-- 身份绑定（渠道应用实例内身份 → 内部用户）
+identities:  platform · channel_instance_id · platform_user_id · account_name · user_id
+             UNIQUE(platform, channel_instance_id, platform_user_id)
+             UNIQUE(platform, channel_instance_id, account_name)
 ```
 
 **消息到达流程**：
 
 ```
-渠道事件 → 取平台用户ID → 查 identities
-  ├─ 命中 → 得 user_id → 使用 /data/homes/{user_id}/
-  └─ 未命中 → 自动开通：建 users + identities 记录，
-              创建家目录骨架，首条消息正常处理（用户无感知）
+渠道事件 → 取应用实例和平台用户 ID → 查 identities
+  ├─ 已初始化 → 得 user_id → 使用 /data/homes/{user_id}/
+  └─ 首次使用 → 建立待初始化身份 → 用户发送 /init <账号名称>
+                →应用内名称唯一校验 →创建完整家目录
 ```
 
 **规则**：
 - 文件路径只使用内部 `user_id`（如 `u_a1b2c3`），平台 ID 只存在于 identities 存储
-- 飞书绑定键用 `open_id`（应用内稳定），同时记录 `union_id` 备用
-- 跨渠道同一用户：先各自独立成 user，后续由管理员 `/admin user merge` 合并身份——家目录等全部跟随 user_id，无需迁移文件
+- 飞书绑定键使用 `应用实例 + open_id`；同一成员在不同飞书应用中默认是不同内部用户
+- `account_name` 是应用内用户可见名称，不直接作为磁盘路径；物理目录始终使用不可变 `user_id`
+- 跨渠道或跨应用同一自然人：先各自独立成 user，后续只能由管理员显式合并身份——家目录等全部跟随目标 user_id，不自动合并文件
 - MVP 阶段身份存储用 JSON 文件（`/data/users.json`），结构按上述模型设计，后续可换 SQLite
 - 用户状态支持 `active` / `disabled`；禁用用户在创建家目录或 Agent runtime 前即被 Core 拒绝
 

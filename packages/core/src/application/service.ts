@@ -114,13 +114,44 @@ export class CoreService {
     message: IncomingMessage,
     context?: PlatformRequestContext,
   ): Promise<OutgoingMessage> {
-    const user = await this.identity.resolveOrCreate(
+    const instanceId = message.channelInstanceId ?? "default";
+    const resolved = await this.identity.resolveIdentityOrCreate(
       message.platform,
+      instanceId,
       message.platformUserId,
       message.displayName,
     );
+    const user = resolved.user;
     if (user.status === "disabled") {
       return { title: "账号已禁用", text: "当前账号已被管理员禁用。如有疑问，请联系服务管理员。" };
+    }
+    if (message.platform === "feishu" && !resolved.identity.accountName) {
+      const text = message.type === "text" ? message.text.trim() : "";
+      const match = text.match(/^\/init\s+(.+)$/u);
+      if (!match) {
+        return {
+          title: "初始化账号",
+          text: "首次使用，请发送 `/init 账号名称` 完成初始化。账号名称在当前飞书应用内唯一，例如：`/init alice`。",
+        };
+      }
+      try {
+        const initialized = await this.identity.initializeAccount(
+          message.platform,
+          instanceId,
+          message.platformUserId,
+          match[1]!,
+        );
+        await this.userSpace.ensureHome(initialized.user.userId);
+        return {
+          title: "初始化完成",
+          text: `账号 ${initialized.identity.accountName} 已创建，可以开始使用。`,
+        };
+      } catch (error) {
+        return {
+          title: "初始化失败",
+          text: error instanceof Error ? error.message : String(error),
+        };
+      }
     }
     await this.userSpace.ensureHome(user.userId);
 

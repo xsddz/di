@@ -7,25 +7,24 @@ export interface RegisteredChannel {
   adapter: PlatformAdapter;
 }
 
-export interface ChannelSecrets {
-  feishuAppId?: string;
-  feishuAppSecret?: string;
-}
-
-/** 根据非秘密服务配置与独立秘密来源构造渠道；凭证存在不会隐式启用渠道。 */
-export function createChannelRegistry(config: ServiceConfig, secrets: ChannelSecrets): RegisteredChannel[] {
+/** 根据非秘密服务配置和环境变量构造多个渠道实例；凭证存在不会隐式启用。 */
+export function createChannelRegistry(config: ServiceConfig, env: NodeJS.ProcessEnv = process.env): RegisteredChannel[] {
   const channels: RegisteredChannel[] = [];
-  if (config.channels.feishu.enabled) {
-    if (!secrets.feishuAppId || !secrets.feishuAppSecret) {
-      throw new Error("飞书渠道已启用，但缺少 FEISHU_APP_ID 或 FEISHU_APP_SECRET。");
+  for (const [instanceId, instance] of Object.entries(config.channels.feishu.instances)) {
+    if (!instance.enabled) continue;
+    const appId = env[instance.appIdEnv];
+    const appSecret = env[instance.appSecretEnv];
+    if (!appId || !appSecret) {
+      throw new Error(`飞书实例 ${instanceId} 已启用，但缺少 ${instance.appIdEnv} 或 ${instance.appSecretEnv}。`);
     }
     channels.push({
-      name: "feishu",
+      name: `feishu:${instanceId}`,
       adapter: new FeishuAdapter({
-        appId: secrets.feishuAppId,
-        appSecret: secrets.feishuAppSecret,
-        groupMode: config.channels.feishu.groupMode,
-        replyInThread: config.channels.feishu.replyInThread,
+        instanceId,
+        appId,
+        appSecret,
+        groupMode: instance.groupMode,
+        replyInThread: instance.replyInThread,
       }),
     });
   }

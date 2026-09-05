@@ -43,8 +43,8 @@ apps/di/src/channels/feishu/
 
 | 类别 | core 职责 |
 |------|-----------|
-| 身份 | `platform + platformUserId → internal userId` |
-| 用户空间 | 家目录和配置隔离 |
+| 身份 | `platform + channelInstanceId + platformUserId → internal userId`；首次账号初始化与应用内名称唯一性 |
+| 用户空间 | 初始化后创建不可变 userId 对应的家目录和配置隔离 |
 | 会话 | pi AgentSession 创建、缓存、持久化、消息串行 |
 | 命令 | 命令解析、鉴权、执行、结果结构化 |
 | 模型 | 可用模型、认证校验、动态切换、持久化默认模型 |

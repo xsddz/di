@@ -15,9 +15,11 @@ export interface ConversationScope {
 interface IncomingBase {
   /** 渠道标识，如 "feishu" / "slack" / "discord" */
   platform: string;
-  /** 渠道内用户标识（如飞书 open_id） */
+  /** 同一渠道类型下的命名接入实例；省略时兼容为 default。 */
+  channelInstanceId?: string;
+  /** 渠道应用实例内的用户标识（如飞书 open_id） */
   platformUserId: string;
-  /** 用户展示名，用于首次自动开通 */
+  /** 用户展示名，用于首次建立身份记录 */
   displayName?: string;
   /** 可选会话范围；省略时使用兼容的用户默认范围。 */
   conversationScope?: ConversationScope;

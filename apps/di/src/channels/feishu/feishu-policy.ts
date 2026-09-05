@@ -11,10 +11,12 @@ export function shouldHandleFeishuMessage(message: Pick<NormalizedMessage, "chat
 
 export function feishuConversationScope(
   message: Pick<NormalizedMessage, "chatType" | "chatId" | "threadId" | "rootId">,
+  instanceId = "default",
 ): ConversationScope {
-  if (message.chatType === "p2p") return { kind: "direct", id: message.chatId };
+  const scoped = (id: string) => `${instanceId}\0${id}`;
+  if (message.chatType === "p2p") return { kind: "direct", id: scoped(message.chatId) };
   const threadId = message.threadId ?? message.rootId;
-  return threadId ? { kind: "thread", id: threadId } : { kind: "group", id: message.chatId };
+  return threadId ? { kind: "thread", id: scoped(threadId) } : { kind: "group", id: scoped(message.chatId) };
 }
 
 export function feishuReplyOptions(

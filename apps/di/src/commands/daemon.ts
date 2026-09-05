@@ -24,10 +24,7 @@ async function runDaemon(input: ServiceConfigInput): Promise<void> {
     dataDir: config.dataDir,
     maxPendingOperationsPerUser: config.agent.maxPendingOperationsPerUser,
   });
-  const channels = createChannelRegistry(config, {
-    feishuAppId: process.env.FEISHU_APP_ID,
-    feishuAppSecret: process.env.FEISHU_APP_SECRET,
-  });
+  const channels = createChannelRegistry(config, process.env);
 
   if (channels.length === 0) {
     await service.shutdown();

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { access, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -174,6 +174,63 @@ test("CoreService uses injected ports and capability-driven command guards", asy
     await service.identity.setStatus(user.userId, "disabled");
     const disabled = await service.handleChannelMessage(message("4", "must-not-run"));
     assert.match(disabled.text, /已被管理员禁用/);
+  } finally {
+    await service.shutdown();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("Feishu application instances initialize isolated application-local accounts", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "di-feishu-accounts-test-"));
+  const userSpace = new UserSpace(dataDir);
+  const backend = new FakeAgentBackend();
+  const identity = new IdentityService(join(dataDir, "users.json"));
+  const service = new CoreService({
+    userSpace,
+    identity,
+    fileDelivery: new FileDeliveryService(userSpace),
+    backend,
+    provider: noProviders,
+    globalModels: noGlobalModels,
+  });
+  const feishu = (instance: string, sender: string, text: string) => ({
+    id: `${instance}-${sender}-${text}`,
+    platform: "feishu",
+    channelInstanceId: instance,
+    platformUserId: sender,
+    displayName: sender,
+    type: "text" as const,
+    text,
+    timestamp: Date.now(),
+  });
+  try {
+    const welcome = await service.handleChannelMessage(feishu("finance", "ou_same", "hello"));
+    assert.match(welcome.text, /\/init 账号名称/);
+    const before = await identity.resolveIdentityOrCreate("feishu", "finance", "ou_same");
+    await assert.rejects(access(userSpace.home(before.user.userId)));
+
+    const initialized = await service.handleChannelMessage(feishu("finance", "ou_same", "/init alice"));
+    assert.match(initialized.text, /alice.*已创建/);
+    await access(userSpace.home(before.user.userId));
+    const reply = await service.handleChannelMessage(feishu("finance", "ou_same", "hello"));
+    assert.equal(reply.text, "fake-ok");
+
+    const otherApp = await service.handleChannelMessage(feishu("research", "ou_same", "/init alice"));
+    assert.match(otherApp.text, /alice.*已创建/);
+    const financeIdentity = await identity.resolveIdentityOrCreate("feishu", "finance", "ou_same");
+    const researchIdentity = await identity.resolveIdentityOrCreate("feishu", "research", "ou_same");
+    assert.notEqual(financeIdentity.user.userId, researchIdentity.user.userId);
+
+    const duplicate = await service.handleChannelMessage(feishu("finance", "ou_other", "/init ALICE"));
+    assert.match(duplicate.text, /已被当前应用中的其他用户使用/);
+    assert.equal((await identity.resolveIdentityOrCreate("feishu", "finance", "ou_other")).identity.accountName, undefined);
+
+    const concurrent = await Promise.all([
+      identity.initializeAccount("feishu", "finance", "ou_race_a", "shared-name").then(() => "ok", (error: Error) => error.message),
+      identity.initializeAccount("feishu", "finance", "ou_race_b", "SHARED-NAME").then(() => "ok", (error: Error) => error.message),
+    ]);
+    assert.equal(concurrent.filter((result) => result === "ok").length, 1);
+    assert.equal(concurrent.filter((result) => /已被当前应用/.test(result)).length, 1);
   } finally {
     await service.shutdown();
     await rm(dataDir, { recursive: true, force: true });
