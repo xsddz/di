@@ -42,6 +42,7 @@ export class CliAdapter implements PlatformAdapter {
   async run(handler: PlatformMessageHandler): Promise<OutgoingMessage> {
     const base = {
       platform: this.platform,
+      channelInstanceId: "cli",
       platformUserId: this.options.platformUserId ?? "local",
       displayName: this.options.displayName ?? "Local User",
     };

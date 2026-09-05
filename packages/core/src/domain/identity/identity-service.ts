@@ -41,10 +41,6 @@ function newUserId(): string {
   return `u_${randomBytes(3).toString("hex")}`;
 }
 
-function normalizeInstanceId(value: string | undefined): string {
-  return value?.trim() || "default";
-}
-
 export class IdentityService {
   private store: StoreShape | null = null;
   private writing = Promise.resolve();
@@ -59,15 +55,7 @@ export class IdentityService {
       const parsed = JSON.parse(raw) as Partial<StoreShape>;
       this.store = {
         users: (parsed.users ?? []).map((user) => ({ ...user, status: user.status ?? "active" })),
-        identities: (parsed.identities ?? []).map((identity) => {
-          const legacy = !identity.channelInstanceId;
-          return {
-            ...identity,
-            channelInstanceId: normalizeInstanceId(identity.channelInstanceId),
-            // 旧版本飞书身份已经正常使用过；迁移为保证唯一的内部名称，避免升级后要求重新初始化。
-            accountName: identity.accountName ?? (legacy && identity.platform === "feishu" ? identity.userId : undefined),
-          };
-        }),
+        identities: parsed.identities ?? [],
       };
     } catch {
       this.store = { users: [], identities: [] };
@@ -106,7 +94,8 @@ export class IdentityService {
     unionId?: string,
   ): Promise<ResolvedIdentity> {
     const store = await this.load();
-    const instanceId = normalizeInstanceId(channelInstanceId);
+    const instanceId = channelInstanceId.trim();
+    if (!instanceId) throw new Error("channelInstanceId 不能为空。");
     let identity = store.identities.find(
       (item) => item.platform === platform && item.channelInstanceId === instanceId && item.platformUserId === platformUserId,
     );
@@ -150,17 +139,6 @@ export class IdentityService {
     return this.exclusive(() => this.resolveIdentityOrCreateUnlocked(platform, channelInstanceId, platformUserId, displayName, unionId));
   }
 
-  /** 兼容本地和现有调用；默认实例不要求显式初始化。 */
-  async resolveOrCreate(
-    platform: string,
-    platformUserId: string,
-    displayName?: string,
-    unionId?: string,
-    channelInstanceId = "default",
-  ): Promise<UserRecord> {
-    return (await this.resolveIdentityOrCreate(platform, channelInstanceId, platformUserId, displayName, unionId)).user;
-  }
-
   async initializeAccount(
     platform: string,
     channelInstanceId: string,
@@ -177,7 +155,7 @@ export class IdentityService {
       const duplicate = store.identities.find((identity) =>
         identity !== resolved.identity &&
         identity.platform === platform &&
-        identity.channelInstanceId === normalizeInstanceId(channelInstanceId) &&
+        identity.channelInstanceId === channelInstanceId.trim() &&
         identity.accountName?.toLowerCase() === normalized.toLowerCase(),
       );
       if (duplicate) throw new Error(`账号名称已被当前应用中的其他用户使用: ${normalized}`);

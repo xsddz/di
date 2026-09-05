@@ -11,7 +11,7 @@ export function shouldHandleFeishuMessage(message: Pick<NormalizedMessage, "chat
 
 export function feishuConversationScope(
   message: Pick<NormalizedMessage, "chatType" | "chatId" | "threadId" | "rootId">,
-  instanceId = "default",
+  instanceId: string,
 ): ConversationScope {
   const scoped = (id: string) => `${instanceId}\0${id}`;
   if (message.chatType === "p2p") return { kind: "direct", id: scoped(message.chatId) };

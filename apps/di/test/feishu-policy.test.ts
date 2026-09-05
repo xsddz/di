@@ -11,7 +11,7 @@ test("Feishu group policy supports disabled, mention and open modes", () => {
 });
 
 test("Feishu derives isolated direct, group and thread conversation scopes", () => {
-  assert.deepEqual(feishuConversationScope({ chatType: "p2p", chatId: "dm" }), { kind: "direct", id: "default\0dm" });
+  assert.deepEqual(feishuConversationScope({ chatType: "p2p", chatId: "dm" }, "primary"), { kind: "direct", id: "primary\0dm" });
   assert.deepEqual(feishuConversationScope({ chatType: "group", chatId: "group" }, "finance"), { kind: "group", id: "finance\0group" });
   assert.deepEqual(feishuConversationScope({ chatType: "group", chatId: "group", rootId: "root" }, "finance"), { kind: "thread", id: "finance\0root" });
   assert.deepEqual(feishuConversationScope({ chatType: "group", chatId: "group", rootId: "root", threadId: "thread" }, "research"), { kind: "thread", id: "research\0thread" });

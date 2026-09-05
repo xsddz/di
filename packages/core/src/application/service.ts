@@ -114,7 +114,7 @@ export class CoreService {
     message: IncomingMessage,
     context?: PlatformRequestContext,
   ): Promise<OutgoingMessage> {
-    const instanceId = message.channelInstanceId ?? "default";
+    const instanceId = message.channelInstanceId;
     const resolved = await this.identity.resolveIdentityOrCreate(
       message.platform,
       instanceId,
@@ -546,7 +546,7 @@ export class CoreService {
 
   /** CLI 便捷方法：获取（或自动开通）本地用户 */
   async getLocalUser(): Promise<UserRecord> {
-    return this.identity.resolveOrCreate("local", "local", "Local User");
+    return (await this.identity.resolveIdentityOrCreate("local", "cli", "local", "Local User")).user;
   }
 
   async shutdown(): Promise<void> {

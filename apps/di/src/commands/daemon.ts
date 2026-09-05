@@ -7,9 +7,6 @@ interface DaemonOptions {
   dataDir?: string;
   config?: string;
   maxPendingOperationsPerUser?: number;
-  feishuEnabled?: boolean;
-  feishuGroupMode?: "disabled" | "mention" | "open";
-  feishuReplyInThread?: boolean;
 }
 
 function integer(value: string): number {
@@ -55,23 +52,11 @@ export function registerDaemonCommand(program: Command): void {
     .option("--data-dir <path>", "数据目录")
     .option("--config <path>", "service.json 路径")
     .option("--max-pending-operations-per-user <number>", "每用户执行中和等待操作上限", integer)
-    .option("--feishu-enabled", "启用飞书渠道")
-    .option("--feishu-disabled", "禁用飞书渠道")
-    .option("--feishu-group-mode <mode>", "群聊模式 disabled|mention|open")
-    .option("--feishu-reply-in-thread", "群聊回复进入话题")
-    .option("--no-feishu-reply-in-thread", "群聊回复不主动进入话题")
-    .action(async (options: DaemonOptions & { feishuDisabled?: boolean }) => {
-      const mode = options.feishuGroupMode;
-      if (mode !== undefined && mode !== "disabled" && mode !== "mention" && mode !== "open") {
-        throw new Error("--feishu-group-mode 必须是 disabled、mention 或 open。");
-      }
+    .action(async (options: DaemonOptions) => {
       await runDaemon({
         dataDir: options.dataDir,
         configPath: options.config,
         maxPendingOperationsPerUser: options.maxPendingOperationsPerUser,
-        feishuEnabled: options.feishuDisabled ? false : options.feishuEnabled,
-        feishuGroupMode: mode,
-        feishuReplyInThread: options.feishuReplyInThread,
       });
     });
 }

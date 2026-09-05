@@ -125,7 +125,7 @@ FEISHU_FINANCE_APP_SECRET="your-app-secret" \
 pnpm dev daemon
 ```
 
-完整多实例格式见 [`docs/service-config.example.json`](./docs/service-config.example.json)。旧的 `FEISHU_ENABLED`、`FEISHU_APP_ID`、`FEISHU_APP_SECRET` 仍兼容为 `default` 实例。飞书成员首次使用某个应用实例时发送 `/init <账号名称>` 完成初始化；同一成员在不同应用实例中默认拥有不同的内部用户和完整 Home。物理目录仍使用不可变 `userId`，账号名称不直接作为磁盘路径。
+完整多实例格式见 [`docs/service-config.example.json`](./docs/service-config.example.json)。每个实例必须在配置中显式声明，实例启停和策略不使用单应用环境变量或 daemon flags。飞书成员首次使用某个应用实例时发送 `/init <账号名称>` 完成初始化；同一成员在不同应用实例中默认拥有不同的内部用户和完整 Home。物理目录仍使用不可变 `userId`，账号名称不直接作为磁盘路径。
 
 飞书应用需要启用机器人能力、订阅 `im.message.receive_v1`，并为交互卡片启用 `card.action.trigger`。完整渠道行为与配置见：
 

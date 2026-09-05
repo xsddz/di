@@ -94,6 +94,7 @@ function message(id: string, text: string) {
   return {
     id,
     platform: "local",
+    channelInstanceId: "test",
     platformUserId: "backend-test",
     type: "text" as const,
     text,
@@ -170,7 +171,7 @@ test("CoreService uses injected ports and capability-driven command guards", asy
     assert.equal(reply.text, "fake-ok");
     assert.deepEqual(backend.openedScopes.at(-1), { kind: "thread", id: "thread-a" });
 
-    const user = await service.identity.resolveOrCreate("local", "backend-test");
+    const user = (await service.identity.resolveIdentityOrCreate("local", "test", "backend-test")).user;
     await service.identity.setStatus(user.userId, "disabled");
     const disabled = await service.handleChannelMessage(message("4", "must-not-run"));
     assert.match(disabled.text, /已被管理员禁用/);

@@ -13,36 +13,20 @@ async function dataDirWithConfig(config: unknown): Promise<string> {
   return dataDir;
 }
 
-test("legacy single Feishu config keeps defaults, env and flags precedence", async () => {
-  const dataDir = await dataDirWithConfig({
-    agent: { maxPendingOperationsPerUser: 4 },
-    channels: { feishu: { enabled: true, groupMode: "mention", replyInThread: false } },
-  });
+test("service config precedence applies to shared daemon settings", async () => {
+  const dataDir = await dataDirWithConfig({ agent: { maxPendingOperationsPerUser: 4 } });
   const config = await loadServiceConfig(
-    { dataDir, feishuEnabled: false, feishuGroupMode: "open", maxPendingOperationsPerUser: 7 },
-    { FEISHU_ENABLED: "true", FEISHU_GROUP_MODE: "disabled", FEISHU_REPLY_IN_THREAD: "true", PI_MAX_PENDING_OPERATIONS_PER_USER: "6" },
+    { dataDir, maxPendingOperationsPerUser: 7 },
+    { PI_MAX_PENDING_OPERATIONS_PER_USER: "6" },
   );
   assert.equal(config.agent.maxPendingOperationsPerUser, 7);
-  assert.deepEqual(config.channels.feishu.instances.default, {
-    enabled: false,
-    groupMode: "open",
-    replyInThread: true,
-    appIdEnv: "FEISHU_APP_ID",
-    appSecretEnv: "FEISHU_APP_SECRET",
-  });
 });
 
-test("missing service file uses a safely disabled default Feishu instance", async () => {
+test("missing service file has no remote channel instances", async () => {
   const dataDir = await mkdtemp(resolve(tmpdir(), "di-service-defaults-"));
   const config = await loadServiceConfig({ dataDir }, {});
   assert.equal(config.agent.maxPendingOperationsPerUser, 8);
-  assert.deepEqual(config.channels.feishu.instances.default, {
-    enabled: false,
-    groupMode: "disabled",
-    replyInThread: true,
-    appIdEnv: "FEISHU_APP_ID",
-    appSecretEnv: "FEISHU_APP_SECRET",
-  });
+  assert.deepEqual(config.channels.feishu.instances, {});
 });
 
 test("multiple Feishu instances use named policies and secret environment references", async () => {
@@ -70,18 +54,25 @@ test("multiple Feishu instances use named policies and secret environment refere
   assert.deepEqual(registry.map((item) => item.name), ["feishu:finance", "feishu:research"]);
 });
 
-test("service config rejects unknown fields and invalid values", async () => {
+test("service config rejects legacy Feishu shape, unknown fields and invalid values", async () => {
+  await assert.rejects(
+    loadServiceConfig({ dataDir: await dataDirWithConfig({ channels: { feishu: { enabled: true } } }) }, {}),
+    /未知字段: enabled/,
+  );
   const dataDir = await dataDirWithConfig({ channels: { feishu: { instances: { finance: { enabled: true, token: "must-not-live-here" } } } } });
   await assert.rejects(loadServiceConfig({ dataDir }, {}), /未知字段: token/);
   await assert.rejects(loadServiceConfig({ dataDir: await dataDirWithConfig({ channels: { feishu: { instances: { "Bad Name": {} } } } }) }, {}), /实例名称无效/);
-  await assert.rejects(loadServiceConfig({ dataDir: await mkdtemp(resolve(tmpdir(), "di-service-env-")) }, { FEISHU_ENABLED: "yes" }), /true 或 false/);
   await assert.rejects(loadServiceConfig({ dataDir: await mkdtemp(resolve(tmpdir(), "di-service-limit-")) }, { PI_MAX_PENDING_OPERATIONS_PER_USER: "0" }), /1 到 100/);
 });
 
-test("channel registry requires explicit enablement and each instance's secrets", async () => {
-  const disabled = await loadServiceConfig({ dataDir: await mkdtemp(resolve(tmpdir(), "di-service-disabled-")) }, {});
-  assert.equal(createChannelRegistry(disabled, { FEISHU_APP_ID: "id", FEISHU_APP_SECRET: "secret" }).length, 0);
-  disabled.channels.feishu.instances.default!.enabled = true;
-  assert.throws(() => createChannelRegistry(disabled, {}), /实例 default.*FEISHU_APP_ID/);
-  assert.equal(createChannelRegistry(disabled, { FEISHU_APP_ID: "id", FEISHU_APP_SECRET: "secret" })[0]?.name, "feishu:default");
+test("channel registry requires explicit instance enablement and instance secrets", async () => {
+  const config = await loadServiceConfig({ dataDir: await dataDirWithConfig({
+    channels: { feishu: { instances: { finance: { enabled: false }, research: { enabled: true } } } },
+  }) }, {});
+  assert.throws(() => createChannelRegistry(config, {}), /实例 research.*FEISHU_RESEARCH_APP_ID/);
+  const registry = createChannelRegistry(config, {
+    FEISHU_RESEARCH_APP_ID: "id",
+    FEISHU_RESEARCH_APP_SECRET: "secret",
+  });
+  assert.deepEqual(registry.map((item) => item.name), ["feishu:research"]);
 });

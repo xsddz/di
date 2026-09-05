@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AdminService, IdentityService } from "../src/index.js";
@@ -8,28 +8,10 @@ import type { RuntimeAdministration } from "../src/index.js";
 
 const models = { async listGlobalModels() { return []; } };
 
-test("IdentityService loads legacy bindings into the default channel instance", async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), "di-identity-legacy-test-"));
-  const path = join(dataDir, "users.json");
-  await writeFile(path, JSON.stringify({
-    users: [{ userId: "u_legacy", displayName: "Legacy", isAdmin: false, status: "active", createdAt: 1 }],
-    identities: [{ platform: "feishu", platformUserId: "ou_legacy", userId: "u_legacy" }],
-  }));
-  try {
-    const identity = new IdentityService(path);
-    const resolved = await identity.resolveIdentityOrCreate("feishu", "default", "ou_legacy");
-    assert.equal(resolved.user.userId, "u_legacy");
-    assert.equal(resolved.identity.channelInstanceId, "default");
-    assert.equal(resolved.identity.accountName, "u_legacy");
-  } finally {
-    await rm(dataDir, { recursive: true, force: true });
-  }
-});
-
 test("AdminService manages admin role, user status and runtime operations", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "di-admin-test-"));
   const identity = new IdentityService(join(dataDir, "users.json"));
-  const user = await identity.resolveOrCreate("local", "admin-target", "Target");
+  const user = (await identity.resolveIdentityOrCreate("local", "test", "admin-target", "Target")).user;
   const calls: string[] = [];
   const runtimes: RuntimeAdministration = {
     async listActiveRuntimes() { return [{ userId: user.userId, activeOperation: "chat", queued: true, queuedRequests: 2, cached: true }]; },
