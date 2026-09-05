@@ -158,7 +158,7 @@ test("OpenAI-compatible Backend isolates user credentials and maps provider erro
     responseStatus = 400;
     await assert.rejects(
       async () => a.chat("incompatible request"),
-      (error: unknown) => error instanceof Error && "code" in error && error.code === "backend.request_rejected",
+      (error: unknown) => error instanceof Error && "code" in error && error.code === "backend.request_rejected" && /400:.*invalid role/.test(error.message),
     );
     const b = await implementation.openUserRuntime({ ...common, userId: "u_b" });
     await assert.rejects(

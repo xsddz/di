@@ -359,7 +359,7 @@ resource.command_not_found
 capability.unsupported
 ```
 
-实现原始错误保留为 cause，只向用户返回经过脱敏的消息。`backend.request_rejected` 表示 Provider 以 4xx 拒绝了语法或兼容性有问题的请求，不包含认证失败、模型不存在或限流等已有专门分类。默认运行日志不得打印 cause、堆栈或 Provider 原始响应；显式调试模式可在受控环境中记录。
+`backend.request_rejected` 表示 Provider 以一般 4xx 拒绝请求，不包含认证失败、模型不存在或限流等已有专门分类。Backend 应保留底层接口返回的状态与错误正文作为用户可见错误消息，不自行总结、解释或推测原因；本地异常对象可作为 cause 保留。默认运行日志不得打印本地 cause 和堆栈；显式调试模式可在受控环境中记录。
 
 ## 十二、并发与安全
 

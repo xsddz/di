@@ -266,7 +266,7 @@
 | 能力 | 状态 | 当前边界 |
 |------|------|----------|
 | 自动化测试 | 🟡 | 已覆盖架构、Provider、认证输入、CLI/飞书；pi 与非 pi 参考实现共同通过核心 conformance，并验证双向迁移；外部 OAuth/真实商业模型仍需按环境验证 |
-| 稳定 Backend 错误 | 🟡 | 已处理 pi `stopReason=error` 的 resolve 路径，并将 401/403、模型 404、一般请求兼容性 4xx、429/5xx、网络断连、session、busy、aborted 归一化；默认用户输出和日志不暴露堆栈或 Provider 原始响应，未知新异常仍安全归入 backend.unknown |
+| 稳定 Backend 错误 | 🟡 | 已处理 pi `stopReason=error` 的 resolve 路径，并将 401/403、模型 404、一般请求 4xx、429/5xx、网络断连、session、busy、aborted 机械归类；用户输出保留底层接口错误文本而不推测原因，默认不暴露本地堆栈，未知新异常仍归入 backend.unknown |
 | 干净构建 | ✅ | `pnpm clean` 后可重新 typecheck/build/test，无旧目录产物 |
 
 ### 非当前基线，但公开或规模化部署时需要

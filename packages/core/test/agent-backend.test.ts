@@ -180,16 +180,17 @@ test("CoreService uses injected ports and capability-driven command guards", asy
   }
 });
 
-test("CoreService returns sanitized Backend errors and does not log stacks by default", async () => {
+test("CoreService returns the Backend message without logging local stacks by default", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "di-error-test-"));
   const userSpace = new UserSpace(dataDir);
   const backend = new FakeAgentBackend();
   const originalChat = FakeUserRuntime.prototype.chat;
   const originalError = console.error;
   const logs: string[] = [];
+  const providerMessage = '400: {"code":"1214","message":"角色信息不正确"}';
   FakeUserRuntime.prototype.chat = async () => {
-    throw new BackendError("backend.request_rejected", "模型服务拒绝了当前请求。请检查模型的 API 协议配置与消息格式兼容性。", {
-      cause: new Error('400: {"code":"1214","message":"角色信息不正确"}'),
+    throw new BackendError("backend.request_rejected", providerMessage, {
+      cause: new Error("local wrapper stack must stay hidden"),
     });
   };
   console.error = (...args: unknown[]) => { logs.push(args.map(String).join(" ")); };
@@ -203,9 +204,10 @@ test("CoreService returns sanitized Backend errors and does not log stacks by de
   });
   try {
     const reply = await service.handleChannelMessage(message("error", "hello"));
-    assert.equal(reply.text, "模型服务拒绝了当前请求。请检查模型的 API 协议配置与消息格式兼容性。");
+    assert.equal(reply.text, providerMessage);
     assert.match(logs.join("\n"), /code=backend\.request_rejected/);
-    assert.doesNotMatch(logs.join("\n"), /角色信息不正确|BackendError|at /);
+    assert.match(logs.join("\n"), /角色信息不正确/);
+    assert.doesNotMatch(logs.join("\n"), /local wrapper stack|BackendError|at /);
   } finally {
     FakeUserRuntime.prototype.chat = originalChat;
     console.error = originalError;

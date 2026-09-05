@@ -403,10 +403,10 @@ test("real pi runtime aborts streaming and isolates abort and history across sco
 });
 
 test("real pi provider failures map to stable backend error codes", async () => {
-  const cases: Array<{ reply: MockReply; code: string }> = [
+  const cases: Array<{ reply: MockReply; code: string; message?: RegExp }> = [
     { reply: { status: 401, error: "invalid API key" }, code: "auth.required" },
     { reply: { status: 404, error: "model not found" }, code: "model.not_found" },
-    { reply: { status: 400, error: '{"code":"1214","message":"角色信息不正确"}' }, code: "backend.request_rejected" },
+    { reply: { status: 400, error: '{"code":"1214","message":"角色信息不正确"}' }, code: "backend.request_rejected", message: /400:.*1214.*角色信息不正确/ },
     { reply: { status: 500, error: "upstream unavailable" }, code: "backend.unavailable" },
     { reply: { disconnect: true }, code: "backend.unavailable" },
   ];
@@ -417,7 +417,7 @@ test("real pi provider failures map to stable backend error codes", async () => 
       const runtime = await fixture.backend.openUserRuntime(fixture.common);
       await assert.rejects(
         async () => runtime.chat("trigger error"),
-        (error: unknown) => error instanceof Error && "code" in error && error.code === item.code,
+        (error: unknown) => error instanceof Error && "code" in error && error.code === item.code && (!item.message || item.message.test(error.message)),
       );
     } finally {
       await fixture.close();

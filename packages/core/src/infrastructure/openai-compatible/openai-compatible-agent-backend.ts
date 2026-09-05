@@ -120,15 +120,16 @@ function parseSession(value: unknown): StoredSession | undefined {
 }
 
 function normalizeHttpError(status: number, detail: string): BackendError {
-  if (status === 401 || status === 403) return backendError("auth.required", "当前操作缺少有效认证。");
-  if (status === 404 && /model/i.test(detail)) return backendError("model.not_found", "当前模型不存在或不可用。");
+  const message = detail ? `${status}: ${detail}` : `HTTP ${status}`;
+  if (status === 401 || status === 403) return backendError("auth.required", message);
+  if (status === 404 && /model/i.test(detail)) return backendError("model.not_found", message);
   if (status === 408 || status === 409 || status === 429 || status >= 500) {
-    return backendError("backend.unavailable", "底层 Agent 服务暂时不可用。");
+    return backendError("backend.unavailable", message);
   }
   if (status === 400 || status === 405 || status === 406 || status === 422) {
-    return backendError("backend.request_rejected", "模型服务拒绝了当前请求。请检查模型的 API 协议配置与消息格式兼容性。");
+    return backendError("backend.request_rejected", message);
   }
-  return backendError("backend.unknown", "底层 Agent 请求失败。");
+  return backendError("backend.unknown", message);
 }
 
 function normalizeFetchError(error: unknown): BackendError {
