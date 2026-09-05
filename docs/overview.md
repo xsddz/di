@@ -270,6 +270,7 @@ pi-service/
 | [design/02-config.md](./design/02-config.md) | 全局/用户配置、凭据组合和热重载方案 |
 | [design/03-platform.md](./design/03-platform.md) | 渠道接入、飞书适配和命令交互方案 |
 | [design/04-pi-one-shot-mode.md](./design/04-pi-one-shot-mode.md) | pi 一次性任务模式的早期调研；当前 CLI 行为以操作指南为准 |
+| [design/05-complete-user-home-sandbox.md](./design/05-complete-user-home-sandbox.md) | 每用户完整 Home 执行沙箱的未来边界与当前过渡限制 |
 
 ### 当前参考文档
 
