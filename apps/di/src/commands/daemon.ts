@@ -76,15 +76,5 @@ export function registerDaemonCommand(program: Command): void {
         feishuGroupMode: mode,
         feishuReplyInThread: options.feishuReplyInThread,
       });
-    })
-    .addHelpText("after", `
-配置优先级：
-  代码默认值 → service.json → 环境变量 → 当前命令选项
-
-示例：
-  di daemon
-  di daemon --feishu-enabled
-  di daemon --config ./service.json
-  di daemon --feishu-enabled --feishu-group-mode mention
-`);
+    });
 }

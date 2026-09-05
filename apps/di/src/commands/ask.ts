@@ -105,19 +105,5 @@ export function registerAskCommand(program: Command): void {
         await cli.shutdown();
         await service.shutdown();
       }
-    })
-    .addHelpText("after", `
-输入说明：
-  message 可由多个参数组成；省略时读取 stdin。
-  !command  执行 Shell，并把结果加入当前 Session 的后续模型上下文。
-  !!command 执行 Shell并显示结果，但不加入模型上下文。
-
-示例：
-  di ask "你好"
-  printf '总结这段内容' | di ask
-  di ask --file report.pdf "总结附件"
-  di ask --model openai/gpt-5 --thinking high "分析问题"
-  di ask '!git status'
-  di ask '!!pwd'
-`);
+    });
 }

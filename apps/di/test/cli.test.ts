@@ -43,30 +43,35 @@ async function findJsonl(directory: string): Promise<string[]> {
   return found;
 }
 
-test("CLI help documents arguments, examples and nested admin commands", async () => {
+test("CLI help uses standard command, argument and option hierarchy", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "di-cli-help-test-"));
   try {
     const root = await run(["--help"], dataDir);
     assert.equal(root.exitCode, 0, root.stderr);
-    assert.match(root.stdout, /参数约定/);
-    assert.match(root.stdout, /di admin user list/);
-    assert.doesNotMatch(root.stdout, /admin <args\.\.\.>/);
+    assert.match(root.stdout, /Usage: di \[options\] \[command\]/);
+    assert.match(root.stdout, /Commands:/);
+    assert.doesNotMatch(root.stdout, /参数约定|示例：|admin <args\.\.\.>/);
 
     const ask = await run(["ask", "--help"], dataDir);
     assert.equal(ask.exitCode, 0, ask.stderr);
+    assert.match(ask.stdout, /Usage: di ask \[options\] \[message\.\.\.\]/);
     assert.match(ask.stdout, /Arguments:/);
     assert.match(ask.stdout, /message.*省略时从 stdin 读取/);
-    assert.match(ask.stdout, /!!command/);
+    assert.doesNotMatch(ask.stdout, /输入说明|示例：/);
 
     const admin = await run(["admin", "--help"], dataDir);
     assert.equal(admin.exitCode, 0, admin.stderr);
-    assert.match(admin.stdout, /user.*查看和管理内部用户/);
-    assert.match(admin.stdout, /runtime.*活动 Agent runtime/);
+    assert.match(admin.stdout, /model.*管理全局模型目录/);
+    assert.match(admin.stdout, /user.*管理内部用户/);
+    assert.match(admin.stdout, /grant <userId>.*授予用户管理员权限/);
+    assert.match(admin.stdout, /runtime.*管理活动 Agent runtime/);
+    assert.doesNotMatch(admin.stdout, /role\|admin/);
 
     const merge = await run(["admin", "user", "merge", "--help"], dataDir);
     assert.equal(merge.exitCode, 0, merge.stderr);
-    assert.match(merge.stdout, /<from> <to>/);
-    assert.match(merge.stdout, /不合并 Home、Session、配置或文件/);
+    assert.match(merge.stdout, /Usage: di admin user merge \[options\] <from> <to>/);
+    assert.match(merge.stdout, /from.*来源用户 ID/);
+    assert.match(merge.stdout, /to.*目标用户 ID/);
   } finally {
     await rm(dataDir, { recursive: true, force: true });
   }
