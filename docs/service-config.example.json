@@ -6,7 +6,7 @@
     "feishu": {
       "instances": {
         "default": {
-          "enabled": false,
+          "enabled": true,
           "groupMode": "disabled",
           "replyInThread": true,
           "appIdEnv": "FEISHU_DEFAULT_APP_ID",

@@ -124,7 +124,7 @@ mkdir -p data/config
 cp docs/service-config.example.json data/config/service.json
 ```
 
-将其中 `default.enabled` 改为 `true`，然后启动：
+模板中的 `default` 已默认启用，只需设置该实例的飞书凭据并启动：
 
 ```bash
 FEISHU_DEFAULT_APP_ID="your-app-id" \
@@ -132,7 +132,7 @@ FEISHU_DEFAULT_APP_SECRET="your-app-secret" \
 pnpm dev daemon
 ```
 
-默认配置示例预置了一个普通的 `default` 实例。`default` 不是代码内置的特殊名称，可以改名、删除或与其他自定义实例并存。完整格式见 [`docs/service-config.example.json`](./docs/service-config.example.json)。每个实例必须在配置中显式声明，实例启停和策略不使用单应用环境变量或 daemon flags。飞书成员首次使用某个应用实例时发送 `/init <账号名称>` 完成初始化；同一成员在不同应用实例中默认拥有不同的内部用户和完整 Home。物理目录仍使用不可变 `userId`，账号名称不直接作为磁盘路径。
+默认配置示例预置并启用了一个普通的 `default` 实例，安装后配置两项凭据即可完成默认对接。需要接入更多飞书应用时，再在 `instances` 下按需增加自定义实例。`default` 不是代码内置的特殊名称，可以改名、删除或与其他自定义实例并存。完整格式见 [`docs/service-config.example.json`](./docs/service-config.example.json)。每个实例必须在配置中显式声明，实例启停和策略不使用单应用环境变量或 daemon flags。飞书成员首次使用某个应用实例时发送 `/init <账号名称>` 完成初始化；同一成员在不同应用实例中默认拥有不同的内部用户和完整 Home。物理目录仍使用不可变 `userId`，账号名称不直接作为磁盘路径。
 
 飞书应用需要启用机器人能力、订阅 `im.message.receive_v1`，并为交互卡片启用 `card.action.trigger`。完整渠道行为与配置见：
 
@@ -162,7 +162,7 @@ pnpm dev daemon
 {DATA_DIR}/config/service.json
 ```
 
-示例见 [`docs/service-config.example.json`](./docs/service-config.example.json)。远程渠道凭据只从环境变量或未来 Secret Store 读取；凭据存在不会自动启用渠道。
+示例见 [`docs/service-config.example.json`](./docs/service-config.example.json)。模板中的 `default` 实例默认启用，缺少对应凭据时 daemon 会明确报错；其他自定义实例仍按各自的 `enabled` 配置决定是否启动。远程渠道凭据只从环境变量或未来 Secret Store 读取。
 
 用户数据结构：
 

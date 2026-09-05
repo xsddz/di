@@ -31,16 +31,24 @@ test("missing service file has no remote channel instances", async () => {
 
 test("a configured default Feishu instance is an ordinary named instance", async () => {
   const dataDir = await dataDirWithConfig({
-    channels: { feishu: { instances: { default: { enabled: false } } } },
+    channels: { feishu: { instances: { default: { enabled: true } } } },
   });
   const config = await loadServiceConfig({ dataDir }, {});
   assert.deepEqual(config.channels.feishu.instances.default, {
-    enabled: false,
+    enabled: true,
     groupMode: "disabled",
     replyInThread: true,
     appIdEnv: "FEISHU_DEFAULT_APP_ID",
     appSecretEnv: "FEISHU_DEFAULT_APP_SECRET",
   });
+  assert.throws(() => createChannelRegistry(config, {}), /FEISHU_DEFAULT_APP_ID/);
+  assert.deepEqual(
+    createChannelRegistry(config, {
+      FEISHU_DEFAULT_APP_ID: "default-id",
+      FEISHU_DEFAULT_APP_SECRET: "default-secret",
+    }).map((item) => item.name),
+    ["feishu:default"],
+  );
 });
 
 test("multiple Feishu instances use named policies and secret environment references", async () => {
