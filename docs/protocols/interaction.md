@@ -14,6 +14,7 @@
 interface IncomingInteraction {
   type: "interaction";
   platform: string;
+  channelInstanceId: string;
   platformUserId: string;
   displayName?: string;
   action: string;

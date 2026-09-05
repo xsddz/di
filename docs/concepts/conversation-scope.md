@@ -43,7 +43,7 @@ Scope ID 必须非空且不超过 512 个字符。Session 目录只保存 SHA-25
 {home}/.pi/agent/sessions/scopes/{kind}-{digest}/
 ```
 
-未提供 Scope 的入口使用原有 `{home}/.pi/agent/sessions/`，保持 CLI 和旧数据兼容。
+未提供 Scope 的入口使用 `{home}/.pi/agent/sessions/`；当前 CLI 独立任务使用该无 Scope 目录。
 
 ## 三、隔离与共享边界
 
@@ -102,12 +102,12 @@ card messageId → ConversationScope
 
 普通群根消息没有 `threadId/rootId` 时属于 `group` Scope。若机器人回复后平台创建了新话题，后续话题消息属于新的 `thread` Scope；当前不会自动把群根 session 继承或复制到该话题。这是避免隐式上下文扩散的安全默认值。
 
-## 七、生命周期与兼容性
+## 七、生命周期
 
 - 同一 `user + scope` 复用同一个有效 runtime handle；不同 Scope 使用不同 handle。
 - Scope 空闲回收时，同时清理 session runtime、handle 和 binding，避免大量话题留下无界内存映射。
 - 用户级配置变更只使全部 Scope 的底层缓存失效，Scope handle 和 session 归属保持不变。
-- Conversation Scope 上线前保存在默认 sessions 目录中的历史数据不会自动归入某个飞书 Scope；CLI 无 Scope 模式仍可使用原目录。当前没有自动迁移或用户数据合并。
+- CLI 无 Scope 模式与飞书 direct/group/thread Scope 使用不同 Session 目录，不自动合并历史。
 
 ## 八、相关实现
 

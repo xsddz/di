@@ -74,6 +74,7 @@ interface ConversationScope {
 interface IncomingTextMessage {
   type: "text";
   platform: string;
+  channelInstanceId: string;
   platformUserId: string;
   displayName?: string;
   conversationScope?: ConversationScope;
@@ -85,7 +86,8 @@ interface IncomingTextMessage {
 
 - 将平台原始消息转成纯文本；
 - 移除平台专属的机器人 mention 占位符；
-- 使用稳定平台用户 ID；
+- 为每个已配置的渠道应用连接提供稳定且必填的 `channelInstanceId`；
+- 使用该应用实例内稳定的平台用户 ID；
 - 空消息在渠道层过滤或交给核心返回空消息提示。
 
 ### 3.2 入站附件
@@ -94,6 +96,7 @@ interface IncomingTextMessage {
 interface IncomingAttachmentMessage {
   type: "attachment";
   platform: string;
+  channelInstanceId: string;
   platformUserId: string;
   displayName?: string;
   text?: string;
@@ -125,6 +128,7 @@ v1 规则：
 interface IncomingInteraction {
   type: "interaction";
   platform: string;
+  channelInstanceId: string;
   platformUserId: string;
   displayName?: string;
   action: string;
@@ -371,20 +375,20 @@ interface PlatformCapabilities {
 core 只看见：
 
 ```ts
-{ type: "text", platform: "feishu", platformUserId, text }
+{ type: "text", platform: "feishu", channelInstanceId, platformUserId, text }
 ```
 
 附件消息：
 
 ```ts
-{ type: "attachment", platform: "feishu", platformUserId,
+{ type: "attachment", platform: "feishu", channelInstanceId, platformUserId,
   text?, attachments: [{ type, name, mimeType, size, data }] }
 ```
 
 或交互：
 
 ```ts
-{ type: "interaction", platform: "feishu", platformUserId,
+{ type: "interaction", platform: "feishu", channelInstanceId, platformUserId,
   action: "model.select" | "session.select" | "session.fork" | "session.tree" |
     "session.tree.confirm" | "file.delivery.confirm" | "file.delivery.cancel" |
     "thinking.select" | "thinking.select.default" | "settings.toggle" | "models.scope.toggle" | "provider.auth.select" | "provider.logout.select" | "provider.logout.confirm" |
@@ -399,8 +403,8 @@ core 只看见：
 ## 七、渠道装载与启停
 
 - CLI 是内置、本地、按调用启动的渠道，默认可用，但不作为 daemon 的常驻 stdin 监听器。
-- 飞书、Slack、Discord 等远程渠道由 daemon 的渠道注册表装载。
-- 每个远程渠道必须有显式 `enabled` 配置；凭据存在只代表可以启动，不等价于启用。
+- 飞书、Slack、Discord 等远程渠道由 daemon 的渠道注册表装载；同一渠道类型可以有多个命名应用实例。
+- 每个远程应用实例必须有稳定 `channelInstanceId` 和显式 `enabled` 配置；凭据存在只代表可以启动，不等价于启用。
 - 启用但缺少必需配置时 daemon 应明确报错；禁用时不初始化 SDK、不建立连接。
 - 所有入口使用同一个 core handler；CLI 不得复制命令、认证或结果降级逻辑。
 
@@ -443,7 +447,7 @@ apps/di/src/channels/slack/
 - [ ] 文本事件转换为 `IncomingTextMessage`
 - [ ] 媒体下载后转换为 `IncomingAttachmentMessage`，不向 core 暴露平台资源 key
 - [ ] 交互回调转换为 `IncomingInteraction`
-- [ ] platformUserId 稳定且符合平台身份语义
+- [ ] channelInstanceId 稳定且必填；platformUserId 在该应用实例内稳定且符合平台身份语义
 - [ ] 事件及时确认并有去重策略
 
 ### 出站

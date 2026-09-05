@@ -1,6 +1,6 @@
 # Pi 多用户服务：平台总览
 
-本文档汇总当前平台定位、已固化的架构决策和文档导航。早期方案三部曲统一收录在 `design/`；当前事实、核心机制、操作指南、稳定协议和实现映射分别由功能矩阵、`concepts/`、`guides/`、`protocols/` 与 `integrations/` 维护。适用于 pi 0.84+。
+本文档汇总当前平台定位、已固化的架构决策和文档导航。早期方案统一收录在 `design/`；当前事实、核心机制、操作指南、稳定协议和实现映射分别由功能矩阵、`concepts/`、`guides/`、`protocols/` 与 `integrations/` 维护。适用于 pi 0.84.4。
 
 ---
 
@@ -19,31 +19,23 @@
 ## 二、总体架构
 
 ```
-┌─────────┬─────────┬─────────┬─────────┐
-│ 飞书渠道 │   CLI   │ 管理终端 │ 桌面客户端│   ← 入口层（薄壳）
-│ WS长连接 │ 进程内渠道│ 本地进程 │  (规划)  │
-└────┬────┴────┬────┴────┬────┴────┬────┘
-     │    PlatformAdapter │ 直接调用 │ API 客户端
-     ▼         ▼          ▼         ▼
-┌─────────────────────────────────────┐
-│  Daemon（Node/TS 后台服务进程）       │
-│  ┌───────────────────────────────┐  │
-│  │ CoreService     应用用例门面    │  │
-│  │ CommandService  命令解析与执行  │  │
-│  │ AgentBackend    Agent 稳定协议  │  │
-│  │ ProviderMgmt    供应商稳定协议  │  │
-│  │ UserSpace       家目录生命周期  │  │
-│  │ IdentityService 身份映射       │  │
-│  │ AdminService    管理操作唯一实现│  │
-│  └───────────────────────────────┘  │
-│  + WebSocket JSON-RPC API（预留）    │
-└──────────────────┬──────────────────┘
-                   ▼
-┌─────────────────────────────────────┐
-│  pi SDK（每用户一组实例级组件）        │
-│  SessionManager · ResourceLoader    │
-│  ModelRuntime · SettingsManager     │
-└─────────────────────────────────────┘
+┌──────────────────────────────────────────┐
+│              di（唯一应用入口）           │
+│  ask/CLI · daemon/多飞书实例 · admin/user │
+└───────────────────┬──────────────────────┘
+                    │ PlatformAdapter / 直接调用
+                    ▼
+┌──────────────────────────────────────────┐
+│ @di/core                                 │
+│ CoreService · CommandService · AdminService│
+│ Identity · UserSpace · Agent/Provider Ports│
+└───────────────────┬──────────────────────┘
+                    ▼
+┌──────────────────────────────────────────┐
+│ pi infrastructure（默认产品 Backend）     │
+│ AgentSession · SessionManager            │
+│ ModelRuntime · SettingsManager · Resources│
+└──────────────────────────────────────────┘
 ```
 
 ### 关键架构原则
@@ -144,9 +136,9 @@ pi Agent 工具未配置时保持标准 `read/bash/edit/write`，用户可通过
 | 结果类型 | 飞书 | CLI | 不支持卡片的渠道 |
 |----------|------|-----|----------------|
 | `text` | 文本消息 | stdout | 文本消息 |
-| `picker`（选择） | 交互卡片 + 按钮 | 编号列表 + 数字输入 | 编号列表 + 回复序号 |
-| `file` | 文件消息 | 写入本地路径 | 链接或省略 |
-| `confirm` | 卡片确认按钮 | y/n 输入 | 文本确认 |
+| `picker`（选择） | 交互卡片 + 下拉/按钮 | 输出 `fallbackText`；当前一次性 CLI 不续接交互 | 编号列表 + 后续结构化选择 |
+| `file` | 文件消息 | 仅提示工作区文件；当前不写出附件 | 链接或省略 |
+| `confirm` | 卡片确认按钮 | 不自动确认；当前一次性 CLI 不续接交互 | 文本提示，不得自动执行 |
 
 **pi 命令迁移映射**（设计背景见[渠道集成方案](./design/03-platform.md)，当前事实以[功能矩阵](./feature-status.md)为准）：
 
@@ -174,7 +166,7 @@ pi Agent 工具未配置时保持标准 `read/bash/edit/write`，用户可通过
 
 ### 3.6 配置策略
 
-Daemon 长期非秘密配置使用 `{DATA_DIR}/config/service.json`，优先级为代码默认值 → 文件 → 环境变量 → 当前进程 flags。远程渠道必须显式 `enabled`；凭据仍来自环境或 Secret Store，凭据存在不代表启用。渠道由 registry 统一构造和管理生命周期。
+Daemon 长期非秘密配置使用 `{DATA_DIR}/config/service.json`。通用运行项的优先级为代码默认值 → 文件 → 环境变量 → 当前进程 flags；飞书应用实例的启停、策略和凭据环境变量名称只在 `channels.feishu.instances` 中声明。每个远程实例必须显式 `enabled`；实际凭据来自该实例指定的环境变量，凭据存在不代表启用。渠道由 registry 统一构造和管理生命周期。
 
 「全局共享 + 用户覆盖」属于当前 pi infrastructure，由 `PiConfigService` 完成：
 
@@ -187,26 +179,28 @@ Daemon 长期非秘密配置使用 `{DATA_DIR}/config/service.json`，优先级�
 ## 四、模块划分（monorepo）
 
 ```
-pi-service/
+di/
+├── apps/
+│   └── di/                # 唯一命令入口与 Bun 单文件构建入口
+│       └── src/
+│           ├── commands/  # ask、daemon、admin、user
+│           ├── channels/  # CLI 与飞书 PlatformAdapter
+│           └── config/    # service.json 严格解析
 ├── packages/
 │   └── core/              # 共享 TypeScript 核心
-│       ├── ports/         #   Agent、Provider、Platform、管理目录稳定协议
-│       ├── application/   #   CoreService、CommandService、AdminService
-│       ├── domain/        #   Identity、UserSpace、FileDelivery 业务规则
-│       └── infrastructure/
-│           ├── pi/        #   pi Agent、Provider、Config、Credential 与默认组合根
-│           └── openai-compatible/ # 非 pi 参考验证 Backend（不作为产品入口）
-├── apps/
-│   ├── daemon/            # 后台服务进程：渠道装载 + API Server（预留）
-│   │   └── channels/
-│   │       └── feishu/    #   FeishuAdapter（WS 长连接、卡片、文件）
-│   └── cli/               # 进程内 CliAdapter：一次性任务 + 管理命令
-└── docs/                  # 本文档系列
+│       └── src/
+│           ├── application/
+│           ├── domain/
+│           ├── ports/
+│           └── infrastructure/
+│               ├── pi/
+│               └── openai-compatible/
+└── docs/                  # 当前协议、状态、指南、集成与历史设计
 ```
 
-- CLI 直接依赖 `core`，通过进程内 `CliAdapter` 使用同一渠道协议，不依赖 `daemon`
--唯一应用入口位于 `apps/di/`；CLI 与远程渠道在 `src/channels/` 下实现，`di daemon` 由渠道注册表按显式配置启停
-- core 发布为内部包后，桌面客户端可直接复用或走 API
+-唯一应用入口位于 `apps/di/`；CLI 直接依赖 Core，通过进程内 `CliAdapter` 使用同一渠道协议，不依赖常驻 daemon
+- CLI 与远程渠道都在 `apps/di/src/channels/` 下实现；`di daemon` 由渠道注册表按配置创建多个命名飞书实例
+- Core 保持应用无关；未来桌面或 API 入口可复用同一协议
 
 ---
 
@@ -229,7 +223,7 @@ pi-service/
 阶段 2（主体已完成，安全项继续）：管理与配置
   统一 provider/模型/认证入口；secret/select/text/manual code 请求级续接
   CLI 一次性任务、附件输入与认证续接
-  service.json、环境变量、进程 flags 与通用渠道注册表
+  service.json 严格配置、实例凭据环境变量与通用渠道注册表
   管理员角色、用户禁用、runtime 查询/abort/invalidate
   每用户队列上限；时间窗口限流、token/费用配额待完成
   read/edit/write 用户 Home 边界已完成；整体执行沙箱仍是严格多租户前置条件
@@ -238,7 +232,7 @@ pi-service/
   user + conversation scope 会话协议已完成，飞书群聊/话题可按配置启用
   独立控制台与 WebSocket/API Server
   更多渠道（Slack/Discord）和桌面客户端
-  持久化 proposal、SQLite/多实例一致性
+  持久化 proposal、SQLite/多 daemon 集群一致性
   Backend 核心替换验证与有界 Session 数据迁移已完成
 ```
 
@@ -248,16 +242,15 @@ pi-service/
 
 | # | 决策 | 理由 |
 |---|------|------|
-| 1 | Node.js + TypeScript monorepo | pi SDK 原生 TS；core 复用最大化 |
+| 1 | TypeScript monorepo + Bun 单文件发布 | pi SDK 原生 TS；开发使用 Node/pnpm，发布入口可编译为单个 `di` 可执行程序 |
 | 2 | pi SDK 集成（非 RPC 子进程） | 类型安全、组件实例化隔离、完全可控 |
 | 3 | 飞书 SDK WS 长连接 | 无需公网回调，内网可部署，实时推送 |
 | 4 | 内部 user_id + 身份绑定表 | 平台 ID 解耦、路径安全、跨渠道合并 |
 | 5 | 文件系统隔离（方案一）起步 | 最简单可靠，目录结构为后续数据库方案预留语义 |
 | 6 | CLI 进程内 Adapter 直接 import core | 复用渠道协议，同时保持一次性任务本地/脚本零依赖 |
-| 7 | WebSocket JSON-RPC API 预留 | 桌面端/控制台的统一接入点 |
-| 8 | 命令核心执行 + 渠道渲染分离 | 交互效果渠道自闭环，能力实现只有一份 |
-| 9 | 管理三入口共享 AdminService | 行为一致，避免多实现漂移 |
-| 10 | 完整能力与执行隔离分阶段 | 当前开放 pi 原生 Shell，并将 read/edit/write 扩展到用户完整 Home；风险在功能矩阵中显式记录，严格多租户依赖后续整体沙箱 |
+| 7 | 命令核心执行 + 渠道渲染分离 | 交互效果渠道自闭环，能力实现只有一份 |
+| 8 | 管理入口共享 AdminService | 行为一致，避免多实现漂移 |
+| 9 | 完整能力与执行隔离分阶段 | 当前开放 pi 原生 Shell，并将 read/edit/write 扩展到用户完整 Home；风险在功能矩阵中显式记录，严格多租户依赖后续整体沙箱 |
 
 ---
 

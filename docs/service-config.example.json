@@ -5,19 +5,12 @@
   "channels": {
     "feishu": {
       "instances": {
-        "finance": {
-          "enabled": true,
-          "groupMode": "mention",
-          "replyInThread": true,
-          "appIdEnv": "FEISHU_FINANCE_APP_ID",
-          "appSecretEnv": "FEISHU_FINANCE_APP_SECRET"
-        },
-        "research": {
+        "default": {
           "enabled": false,
           "groupMode": "disabled",
           "replyInThread": true,
-          "appIdEnv": "FEISHU_RESEARCH_APP_ID",
-          "appSecretEnv": "FEISHU_RESEARCH_APP_SECRET"
+          "appIdEnv": "FEISHU_DEFAULT_APP_ID",
+          "appSecretEnv": "FEISHU_DEFAULT_APP_SECRET"
         }
       }
     }
