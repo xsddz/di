@@ -14,7 +14,7 @@ pnpm dev ask "你的任务描述"
 printf '%s\n' "总结当前项目" | pnpm dev ask
 ```
 
-默认使用用户的持久 session。需要完全在内存中执行、不读取或创建 session JSONL 时，显式使用：
+每次需要 Agent runtime 的 `di ask` 都创建一个新的独立 Session，不自动读取或继续最近一次 CLI Session。默认会在任务产生 Session 记录时保存 JSONL，供后续查询或通过 `/resume` 显式恢复；`/help` 等无需 Agent runtime 的静态命令不创建 Session。需要完全在内存中执行且不创建 Session JSONL 时，显式使用：
 
 ```bash
 pnpm dev ask --no-session "一次性任务"
@@ -24,10 +24,10 @@ pnpm dev ask --no-session "一次性任务"
 
 | 参数 | 作用 |
 |------|------|
-| `--no-session` | 使用 pi `SessionManager.inMemory()`；不读取或保存历史 session |
+| `--no-session` | 使用 pi `SessionManager.inMemory()`；本次独立任务不落盘 |
 | `--json` | stdout 输出结构化 JSON，适合脚本处理 |
-| `--model <provider/modelId>` | 为本次进程指定模型 |
-| `--thinking <level>` | 指定思考等级 |
+| `--model <provider/modelId>` | 指定本次独立任务的模型，不修改用户默认模型 |
+| `--thinking <level>` | 指定本次独立任务的思考等级，不修改默认值 |
 | `--file <path>` | 添加入站附件；可重复使用 |
 
 示例：
@@ -44,12 +44,14 @@ pnpm dev ask --no-session --json \
 
 ## Session 语义
 
-| 模式 | 读取历史 | 保存 JSONL | 适用场景 |
-|------|----------|------------|----------|
-| 默认 | 是 | 是 | 连续使用同一 CLI 用户会话 |
+| 模式 | 自动读取最近历史 | 保存本次 JSONL | 适用场景 |
+|------|------------------|-----------------|----------|
+| 默认 | 否 | 任务产生记录时保存 | 独立任务，同时保留可查询、可显式恢复的记录 |
 | `--no-session` | 否 | 否 | 脚本、CI、无痕的一次性分析 |
 
-CLI 当前不提供显式 Conversation Scope，因此使用用户原有默认 sessions 目录；飞书 direct/group/thread 则使用独立 Scope 目录。详见 [Conversation Scope](../concepts/conversation-scope.md)。
+默认模式使用 pi `SessionManager.create()`，不是 `SessionManager.continueRecent()`。因此连续执行两次 `di ask` 会产生两个独立 Session。CLI 当前不提供显式 Conversation Scope，Session 写入用户原有默认 sessions 目录；飞书 direct/group/thread 则使用独立 Scope 目录。详见 [Conversation Scope](../concepts/conversation-scope.md)。
+
+`--model` 和 `--thinking` 只覆盖本次独立任务。普通 `/model provider/model` 或 `/thinking level` 也只影响当前进程中的这个 Session；若要改变后续任务的用户默认值，必须使用 `/model provider/model --default` 或 `/thinking level --default`。
 
 ## 与原生 pi 的对应关系
 

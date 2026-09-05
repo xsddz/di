@@ -66,9 +66,9 @@ export function registerAskCommand(program: Command): void {
     .argument("[message...]", "消息内容；省略时从 stdin 读取")
     .option("--stdin", "强制从 stdin 读取并追加到消息前")
     .option("--json", "将 OutgoingMessage 输出为单行 JSON")
-    .option("--no-session", "使用内存 session，不读取或保存会话历史")
-    .option("--model <provider/model>", "本次进程使用的模型，不修改默认模型")
-    .option("--thinking <level>", "本次进程使用的思考等级，不修改默认值")
+    .option("--no-session", "使用内存 Session，不保存本次独立任务")
+    .option("--model <provider/model>", "指定本次独立任务的模型，不修改默认模型")
+    .option("--thinking <level>", "指定本次独立任务的思考等级，不修改默认值")
     .option("--file <path>", "附加本地文件；可重复指定", (value, previous?: string[]) => [...(previous ?? []), value])
     .action(async (message: string[], options: {
       stdin?: boolean;

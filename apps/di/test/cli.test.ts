@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { once } from "node:events";
+import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -126,6 +128,65 @@ test("CliAdapter exposes auth continuations but rejects them without a TTY", asy
       message: "Domain",
     }) };
   }), /不是交互终端/);
+});
+
+test("CLI creates a new persistent Session for each independent ask", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "di-cli-independent-test-"));
+  let requests = 0;
+  const server = createServer(async (request, response) => {
+    for await (const _ of request) { /* consume */ }
+    requests += 1;
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.write(`data: ${JSON.stringify({
+      id: `chatcmpl-${requests}`,
+      object: "chat.completion.chunk",
+      created: Math.floor(Date.now() / 1000),
+      model: "test-model",
+      choices: [{ index: 0, delta: { role: "assistant", content: `reply-${requests}` }, finish_reason: null }],
+    })}\n\n`);
+    response.write(`data: ${JSON.stringify({
+      id: `chatcmpl-${requests}`,
+      object: "chat.completion.chunk",
+      created: Math.floor(Date.now() / 1000),
+      model: "test-model",
+      choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+      usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+    })}\n\n`);
+    response.end("data: [DONE]\n\n");
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("mock server did not bind");
+  try {
+    const configDir = join(dataDir, "config");
+    await mkdir(configDir, { recursive: true });
+    await writeFile(join(configDir, "models.json"), JSON.stringify({
+      defaultModel: "test/test-model",
+      providers: {
+        test: {
+          baseUrl: `http://127.0.0.1:${address.port}/v1`,
+          api: "openai-completions",
+          models: [{ id: "test-model", reasoning: false, input: ["text"], contextWindow: 8192, maxTokens: 1024 }],
+        },
+      },
+    }));
+    await writeFile(join(configDir, "auth.json"), JSON.stringify({
+      test: { type: "api_key", key: "test-only" },
+    }));
+    const first = await run(["ask", "first"], dataDir);
+    assert.equal(first.exitCode, 0, first.stderr);
+    assert.equal(first.stdout, "reply-1");
+    const second = await run(["ask", "second"], dataDir);
+    assert.equal(second.exitCode, 0, second.stderr);
+    assert.equal(second.stdout, "reply-2");
+    assert.equal((await findJsonl(dataDir)).length, 2);
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    await once(server, "close");
+    await rm(dataDir, { recursive: true, force: true });
+  }
 });
 
 test("CLI no-session mode does not create session JSONL", async () => {

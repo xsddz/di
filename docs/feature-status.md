@@ -158,15 +158,16 @@
 | 能力 | 状态 | 当前边界 |
 |------|------|----------|
 | 进程内 CliAdapter | ✅ | 直接 import Core，不依赖 daemon，不常驻监听 stdin |
-| Unix 单次任务 | ✅ | 执行一条对话或 slash command，输出最终结果后退出 |
+| Unix 单次任务 | ✅ | 每次执行一条独立对话或 slash command，输出最终结果后退出 |
+| 默认独立 Session | ✅ | 需要 Agent runtime 时使用 pi `SessionManager.create()` 新建任务，不自动继续最近 CLI Session；任务产生记录时保存 JSONL 供查询或显式 `/resume` |
 | stdin | ✅ | 参数和管道内容可组合，限制 10 MiB |
 | `--json` | ✅ | stdout 输出单行 OutgoingMessage JSON |
-| `--no-session` | ✅ | 使用 pi `SessionManager.inMemory()`，不读取或创建 session JSONL |
-| `--model`/`--thinking` | ✅ | 仅影响当前进程，不修改默认值 |
+| `--no-session` | ✅ | 使用 pi `SessionManager.inMemory()`，本次独立任务不创建 session JSONL |
+| `--model`/`--thinking` | ✅ | 仅影响本次独立任务，不修改用户默认值 |
 | `--file` | ✅ | 可重复提供本地附件，由 Core 再次校验并写入用户 inbox |
 | TTY 认证续接 | ✅ | API Key 无回显；select/text/manual code 在同一进程续接；非 TTY 拒绝交互输入 |
 | 出站附件写出 | ⏳ | OutgoingAttachment 尚不自动保存到调用者指定路径 |
-| 交互式连续 CLI | ◇ | 当前明确定位为一次性命令；REPL/终端流式 UI 留待独立模式 |
+| 交互式连续 CLI | ◇ | 当前明确定位为一次性独立任务；REPL/终端流式 UI 留待独立模式 |
 
 ### 3.2 飞书
 
