@@ -28,7 +28,7 @@ Agent `read/edit/write` 当前以用户完整 Home 为文件边界，相对路�
 
 当前不因缺少沙箱而移除 pi 原生 Shell：Shell 以用户 workspace 为 cwd，可使用宿主已有的命令、语言环境和网络。所有用户 runtime 与 Extension 仍运行在同一个 daemon/宿主权限边界内，因此 cwd 不是隔离机制，Shell 或 Extension 可能访问其他用户 Home、服务配置、环境变量和宿主资源。当前形态要求用户、任务和用户可修改代码均被视为受信。
 
-`!command`、`!!command` 是 pi 终端交互模式入口，不迁移为远程渠道命令；这不影响 Agent 调用 pi SDK 提供的原生 Shell 工具。
+`!command`、`!!command` 已通过 pi 公共 `AgentSession.executeBash()` 作为渠道无关输入语义接入：前者输出进入后续模型上下文，后者记录到 Session 但从模型上下文排除。
 
 ## 三、目标边界
 

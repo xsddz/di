@@ -17,6 +17,7 @@ export interface AgentBackendCapabilities {
     abort: boolean;
     compaction: boolean;
     images: boolean;
+    directShell: boolean;
   };
   models: {
     selection: boolean;
@@ -111,6 +112,15 @@ export interface FileDeliveryProposalInfo {
   mimeType: string;
   size: number;
   expiresAt: number;
+}
+
+export interface DirectShellResult {
+  command: string;
+  output: string;
+  exitCode?: number;
+  cancelled: boolean;
+  truncated: boolean;
+  excludeFromContext: boolean;
 }
 
 export interface ChatReply {

@@ -304,6 +304,11 @@ export class CoreService {
       return { text: "（空消息）" };
     }
 
+    // pi 直接 Shell：! 把结果加入后续模型上下文，!! 记录但从模型上下文排除。
+    if (trimmed.startsWith("!") && (trimmed.startsWith("!!") ? trimmed.slice(2) : trimmed.slice(1)).trim()) {
+      return this.handleDirectShell(user, trimmed, context, conversationScope);
+    }
+
     // 管理命令：需要管理员身份
     if (trimmed.startsWith("/admin")) {
       if (!user.isAdmin) {
@@ -350,6 +355,54 @@ export class CoreService {
     }
 
     return this.handleChat(user, trimmed, context, undefined, false, conversationScope);
+  }
+
+  private async handleDirectShell(
+    user: UserRecord,
+    input: string,
+    context?: PlatformRequestContext,
+    conversationScope?: ConversationScope,
+  ): Promise<OutgoingMessage> {
+    const excludeFromContext = input.startsWith("!!");
+    const command = input.slice(excludeFromContext ? 2 : 1).trim();
+    try {
+      const runtime = await this.chat.openUserRuntime({
+        userId: user.userId,
+        workspaceDir: this.userSpace.workspace(user.userId),
+        agentDir: this.userSpace.agentDir(user.userId),
+        conversationScope,
+      });
+      if (!runtime.capabilities.conversation.directShell) {
+        return { title: "能力不支持", text: `当前 Agent Backend（${runtime.backendId}）不支持直接 Shell。` };
+      }
+      let snapshot = "";
+      const result = await runtime.executeShell(command, excludeFromContext, context?.onProgress
+        ? async (chunk) => {
+            snapshot += chunk;
+            await context.onProgress?.({
+              text: snapshot || "命令执行中…",
+              status: { state: "processing", label: "执行中" },
+            });
+          }
+        : undefined);
+      const status = result.cancelled
+        ? "命令已取消"
+        : result.exitCode === undefined || result.exitCode === 0
+          ? "命令执行完成"
+          : `命令退出，状态码 ${result.exitCode}`;
+      return {
+        title: excludeFromContext ? "Shell（不进入模型上下文）" : "Shell",
+        text: [result.output || "（无输出）", result.truncated ? "\n[输出已截断]" : "", `\n${status}`].join("").trim(),
+        status: result.cancelled
+          ? { state: "info", label: "已取消" }
+          : result.exitCode === undefined || result.exitCode === 0
+            ? { state: "success", label: "已完成" }
+            : { state: "error", label: `退出 ${result.exitCode}` },
+      };
+    } catch (error) {
+      console.error(`[shell] user=${user.userId} error:`, error);
+      return { title: "Shell 执行失败", text: error instanceof Error ? error.message : String(error) };
+    }
   }
 
   private async handleChat(

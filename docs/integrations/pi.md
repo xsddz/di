@@ -41,7 +41,7 @@ createAgentSessionRuntime()
 - session 目录按 `user + conversation scope` 隔离；默认 scope 保持旧 sessions 路径兼容，direct/group/thread 使用 scope 哈希子目录；
 - 自定义 provider 模型显式传给 session，避免 `unknown/unknown`；
 - 同名 read/edit/write 用户 Home 边界工具和 `deliver_file` 通过 `customTools` 注入；
--不再通过 `excludeTools` 移除 pi 原生 Shell；内置工具集合遵循 pi 0.84.4 默认行为，Shell cwd 为当前用户 workspace；
+-内置工具集合遵循 pi 0.84.4：未配置时为 read/bash/edit/write，用户 `settings.json.defaultTools` 可选择全部八种内置工具；同名 Home 文件工具覆盖也遵循该设置；
 - runtime 替换由 `AgentSessionRuntime` 管理。
 
 ## 三、能力映射
@@ -59,7 +59,8 @@ createAgentSessionRuntime()
 | reload | `AgentSession.reload()` | 重载扩展、Skill、Prompt、主题和上下文 |
 | dispose | `AgentSessionRuntime.dispose()` | idle cache、logout、配置变更时释放 |
 | read/edit/write | `createReadToolDefinition()`、`createEditToolDefinition()`、`createWriteToolDefinition()` | 保留 pi schema/渲染/截断/diff；相对路径从 workspace 解析，operations 允许当前用户完整 Home 并阻止跨 Home 与符号链接逃逸 |
-| Shell | pi 默认内置工具 | 当前开放，cwd 为用户 workspace；在整体执行沙箱落地前仍运行于共享 daemon 的宿主权限，不构成严格多用户执行隔离 |
+| Agent Shell | pi 内置 `bash`/`powershell` 工具 | 是否启用由 `defaultTools` 决定，cwd 为用户 workspace；当前仍运行于共享 daemon 的宿主权限 |
+| 用户 `!` / `!!` | `AgentSession.executeBash()` / `abortBash()` | `!` 输出进入后续模型上下文，`!!` 记录但 excludeFromContext；按当前 Scope 排队，支持流式进度和 `/abort` |
 
 ### 3.2 Session
 
@@ -185,6 +186,7 @@ pi 0.84.4 内部存在 `getUsageCostBreakdown()`、`computeCacheWaste()`，但�
 | `/reload` | 已接通 | session reload |
 | `/provider auth` / `/provider logout` | 已接通 | 用户层统一入口，底层复用 pi login/logout；OAuth、device code、API Key、select、text 与 manual code 均可通过请求级控制面续接 |
 | `/settings` | 安全白名单 | 只开放当前服务真实消费的公开 setter |
+| `!command` / `!!command` | 已接通 | Core 直接调用 `AgentSession.executeBash()`；不是 slash command 或模型 prompt |
 | `/hotkeys`、`/quit`、`/copy`、`/trust` | 不迁移 | TUI/终端专属或无安全渠道等价能力 |
 
 DI `/provider`、`/admin`、远程 `/abort` 是 pi 缺失的服务能力。

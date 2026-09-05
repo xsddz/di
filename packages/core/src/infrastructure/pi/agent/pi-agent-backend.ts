@@ -49,6 +49,7 @@ import type {
   BackendAuthPrompt,
   ChatReply,
   CompactResultInfo,
+  DirectShellResult,
   ContextUsageInfo,
   ExportResultInfo,
   ForkPointInfo,
@@ -88,6 +89,8 @@ interface SessionLike {
   getSessionStats(): SessionStatsInfo;
   compact(customInstructions?: string): Promise<CompactionResult>;
   abortCompaction(): void;
+  executeBash(command: string, onChunk?: (chunk: string) => void, options?: { excludeFromContext?: boolean; id?: string }): Promise<{ output: string; exitCode?: number; cancelled: boolean; truncated: boolean }>;
+  abortBash(): void;
   abort(): Promise<void>;
   dispose(): void;
   readonly isStreaming: boolean;
@@ -228,7 +231,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
   private userQueues = new Map<string, Promise<void>>();
   private queueGenerations = new Map<string, number>();
   private pendingOperationCounts = new Map<string, number>();
-  private activeOperations = new Map<string, "chat" | "compact">();
+  private activeOperations = new Map<string, "chat" | "compact" | "shell">();
   private sweeper: ReturnType<typeof setInterval> | null = null;
 
   constructor(
@@ -252,7 +255,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
         import: persistent,
         export: ["html", "jsonl"] as const,
       },
-      conversation: { streaming: true, abort: true, compaction: true, images: true },
+      conversation: { streaming: true, abort: true, compaction: true, images: true, directShell: true },
       models: { selection: true, persistentDefault: true, thinking: true, scopedModels: true },
       authentication: ["oauth", "device_code", "api_key", "ambient"] as const,
       settings: true,
@@ -373,6 +376,10 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
       const scopedModels = enabledModels?.length
         ? (await resolveModelScopeWithDiagnostics(enabledModels, modelRuntime)).scopedModels
         : [];
+      const configuredDefaultTools = settingsManager.getDefaultTools();
+      const excludedHomeToolOverrides = configuredDefaultTools
+        ? ["read", "edit", "write"].filter((name) => !configuredDefaultTools.includes(name))
+        : [];
       return {
         ...(await createAgentSessionFromServices({
           services,
@@ -381,7 +388,8 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
           // 自定义 provider 必须显式传入，避免回退为 unknown/unknown
           model,
           scopedModels,
-          // 保留 pi 默认工具集合；read/edit/write 由下方同名用户 Home 边界定义覆盖，Shell 使用 pi 原生实现。
+          // 同名 Home 边界覆盖也遵循 pi settings.defaultTools；未配置时保留 pi 默认工具集合。
+          ...(excludedHomeToolOverrides.length ? { excludeTools: excludedHomeToolOverrides } : {}),
           customTools: [...createUserHomeFileTools(this.userSpace.home(userId), cwd), defineTool({
             name: "deliver_file",
             label: "Deliver file",
@@ -542,7 +550,41 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
     });
   }
 
-  /** 立即中止活跃生成，并取消尚未开始的旧队列任务 */
+  /** 执行 pi 原生 !/!! Shell 语义；命令结果由 AgentSession 记录到当前 Scope Session。 */
+  async executeShell(
+    userId: string,
+    command: string,
+    excludeFromContext: boolean,
+    onProgress?: (text: string) => Promise<void>,
+  ): Promise<DirectShellResult> {
+    return this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const session = this.session(entry);
+      this.activeOperations.set(userId, "shell");
+      let progressTail = Promise.resolve();
+      try {
+        const result = await session.executeBash(command, onProgress
+          ? (chunk) => {
+              progressTail = progressTail.then(() => onProgress(chunk)).catch(() => undefined);
+            }
+          : undefined, { excludeFromContext });
+        await progressTail;
+        return {
+          command,
+          output: result.output,
+          exitCode: result.exitCode,
+          cancelled: result.cancelled,
+          truncated: result.truncated,
+          excludeFromContext,
+        };
+      } finally {
+        await progressTail;
+        if (this.activeOperations.get(userId) === "shell") this.activeOperations.delete(userId);
+      }
+    });
+  }
+
+  /** 立即中止活跃生成、压缩或直接 Shell，并取消尚未开始的旧队列任务。 */
   async abort(userId: string): Promise<AbortResult> {
     const previous = this.userQueues.get(userId);
     this.queueGenerations.set(userId, (this.queueGenerations.get(userId) ?? 0) + 1);
@@ -552,6 +594,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
     const operation = this.activeOperations.get(userId);
     if (operation === "chat") await session?.abort();
     if (operation === "compact") session?.abortCompaction();
+    if (operation === "shell") session?.abortBash();
     return {
       aborted: operation !== undefined,
       clearedQueuedRequests: previous !== undefined,

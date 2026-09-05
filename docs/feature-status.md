@@ -72,7 +72,7 @@
 | 工作区与附件 | ✅ | 入站附件、导入导出和文件发送均限制到当前用户空间并二次校验 |
 | read/edit/write 工具 | ✅ 受信前提 | 复用 pi 公共定义和原有 schema/截断/diff；相对路径从 workspace 解析，可访问当前用户完整 Home，归一化后或通过符号链接逃到 Home 外会被阻止 |
 | Agent 访问 `.pi/agent` | ✅ 开放 | 当前用户完整 Home 均属 Agent 文件能力范围，包括 models/settings/session 与 auth.json；模型可读取凭据明文的风险由受信部署前提承担 |
-| pi 原生 Shell 工具 | ✅ 受信前提 | 按 pi 0.84.4 默认工具行为运行，cwd 为当前用户 workspace，但进程仍继承共享 daemon 的宿主权限 |
+| Agent 工具配置 | ✅ 受信前提 | 未配置时保持 pi 标准 `read/bash/edit/write`；用户 `settings.json.defaultTools` 可选择 read/bash/powershell/edit/write/grep/find/ls，同名 Home 文件工具覆盖也遵循该设置 |
 
 > 数据、Session 和 runtime 已按用户组织；文件工具边界是用户 Home。Shell、文件工具和 Extension 尚无 OS 级用户执行边界，严格多租户风险见第五章。
 
@@ -140,7 +140,7 @@
 | `/hotkeys` | 🚫 | TUI 快捷键帮助，不适用于服务渠道 |
 | `/quit` | 🚫 | TUI 进程控制，不允许远程用户关闭服务 |
 | `/trust` | 🚫 | pi 项目 TUI trust 流程，不伪造为聊天命令 |
-| `!command`、`!!command` | — | pi 终端交互模式入口，不伪造为远程渠道命令；Agent 可使用 pi 原生 Shell 工具 |
+| `!command`、`!!command` | ✅ | Core 在模型与 slash-command 路由前执行；`!` 结果进入当前 Scope 后续模型上下文，`!!` 记录到 Session 但从模型上下文排除；支持流式进度和 `/abort` |
 
 未知 slash command 会在进入 Agent/model context 前被拒绝。
 
@@ -233,7 +233,7 @@
 | 能力 | 状态 | 当前边界 |
 |------|------|----------|
 | Agent Shell | ⚠️ 受信 | pi 原生 Shell 已开放并以当前用户 workspace 为 cwd；cwd 不是权限边界，命令可继承 daemon 可见的宿主文件、进程、环境和网络，因此当前只适用于受信用户与受信任务 |
-| `!command` / `!!command` | — | 属于 pi 终端交互模式，不伪造为远程渠道命令；Agent 仍可调用 pi 原生 Shell 工具 |
+| `!command` / `!!command` | ⚠️ 受信 | 已复用 `AgentSession.executeBash()` 的 pi 语义；命令不经过模型决策，但仍继承共享 daemon 的宿主权限 |
 | Extension 执行 | ⚠️ 受信 |资源目录按用户隔离，但 Extension 代码仍运行于共享 daemon；用户可修改的 Extension 必须视为具有宿主进程权限 |
 | 用户 Package 管理 | ◇ |尚无 DI 管理命令；用户可通过已开放的 Shell 使用宿主已有包管理器，执行风险与 Shell/Extension 相同 |
 | Provider 高级字段 | 🟡 | 不整体透传 headers、apiKey、samplingParams、compat、modelOverrides；如接入必须逐字段 allowlist |

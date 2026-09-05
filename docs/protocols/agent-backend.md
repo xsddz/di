@@ -60,6 +60,7 @@ interface AgentBackendCapabilities {
     abort: boolean;
     compaction: boolean;
     images: boolean;
+    directShell: boolean;
   };
   models: {
     selection: boolean;
@@ -148,6 +149,16 @@ interface PromptInput {
 ```
 
 - `data` 为受大小约束的 base64；backend 不接收渠道 file_key。
+
+### 4.2 直接 Shell
+
+支持该能力的 Backend 提供：
+
+```ts
+executeShell(command, excludeFromContext, onProgress?): Promise<DirectShellResult>
+```
+
+Core 在普通模型和 slash-command 路由前识别 `!command` 与 `!!command`，不会把原始输入作为模型 prompt。`!` 的结果记录到当前 `user + ConversationScope` Session 并进入后续模型上下文；`!!` 同样记录，但标记 `excludeFromContext`。直接 Shell 与当前 Scope 共用队列和 abort，渠道只负责展示结构化进度与最终结果。
 - Core 在调用前完成用户权限、数量、总大小和 MIME 校验。
 - `expandResourceCommands` 只允许在 Core 已确认命令真实注册后开启。
 

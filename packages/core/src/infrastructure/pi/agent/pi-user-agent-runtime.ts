@@ -3,7 +3,7 @@ import type { ConversationScope } from "../../../ports/platform/types.js";
 import { backendError } from "../../../ports/agent/backend-error.js";
 import type {
   AbortResult, AgentBackendCapabilities, BackendAuthEvent, BackendAuthPrompt, BackendImageInput, ChatReply,
-  CompactResultInfo, ExportResultInfo, ForkPointInfo, ForkResultInfo, LoginMethodInfo, ModelInfo, ModelScopeInfo,
+  CompactResultInfo, DirectShellResult, ExportResultInfo, ForkPointInfo, ForkResultInfo, LoginMethodInfo, ModelInfo, ModelScopeInfo,
   ResourceCommandInfo, SafeSettingKey, SafeSettingsInfo, SavedSessionInfo, SessionStatsInfo, SessionStatusInfo,
   StoredCredentialInfo, ThinkingInfo, ThinkingLevel, TreeNavigateResultInfo, TreePointInfo,
 } from "../../../ports/agent/types.js";
@@ -30,6 +30,7 @@ export class PiUserAgentRuntime implements UserAgentRuntime {
   }
 
   chat(text: string, onProgress?: (text: string) => Promise<void>, images?: BackendImageInput[], expand?: boolean): Promise<ChatReply> { this.active(); return this.backend.chat(this.runtimeKey, text, onProgress, images, expand); }
+  executeShell(command: string, excludeFromContext: boolean, onProgress?: (text: string) => Promise<void>): Promise<DirectShellResult> { this.active(); return this.backend.executeShell(this.runtimeKey, command, excludeFromContext, onProgress); }
   abort(): Promise<AbortResult> { this.active(); return this.backend.abort(this.runtimeKey); }
   compact(instructions?: string): Promise<CompactResultInfo> { this.active(); return this.backend.compact(this.runtimeKey, instructions); }
   getThinking(): Promise<ThinkingInfo> { this.active(); return this.backend.getThinking(this.runtimeKey); }

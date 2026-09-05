@@ -75,7 +75,7 @@ const capabilities: AgentBackendCapabilities = {
     import: false,
     export: [],
   },
-  conversation: { streaming: true, abort: true, compaction: false, images: true },
+  conversation: { streaming: true, abort: true, compaction: false, images: true, directShell: false },
   models: { selection: true, persistentDefault: false, thinking: false, scopedModels: false },
   authentication: [],
   settings: false,

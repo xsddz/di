@@ -3,7 +3,7 @@ import type { ConversationScope } from "../platform/types.js";
 import { backendError } from "./backend-error.js";
 import type {
   AbortResult, AgentBackendCapabilities, BackendAuthEvent, BackendAuthPrompt, BackendImageInput, ChatReply,
-  CompactResultInfo, ExportResultInfo, ForkPointInfo, ForkResultInfo, LoginMethodInfo, ModelInfo, ModelScopeInfo,
+  CompactResultInfo, DirectShellResult, ExportResultInfo, ForkPointInfo, ForkResultInfo, LoginMethodInfo, ModelInfo, ModelScopeInfo,
   ResourceCommandInfo, SafeSettingKey, SafeSettingsInfo, SavedSessionInfo, SessionStatsInfo, SessionStatusInfo,
   StoredCredentialInfo, ThinkingInfo, ThinkingLevel, TreeNavigateResultInfo, TreePointInfo,
 } from "./types.js";
@@ -36,6 +36,7 @@ export class BaseUserAgentRuntime implements UserAgentRuntime {
   }
 
   chat(_text: string, _onProgress?: (text: string) => Promise<void>, _images?: BackendImageInput[], _expandPromptTemplates?: boolean): Promise<ChatReply> { return Promise.reject(this.unsupported("chat")); }
+  executeShell(_command: string, _excludeFromContext: boolean, _onProgress?: (text: string) => Promise<void>): Promise<DirectShellResult> { return Promise.reject(this.unsupported("direct shell")); }
   abort(): Promise<AbortResult> { return Promise.reject(this.unsupported("abort")); }
   compact(_instructions?: string): Promise<CompactResultInfo> { return Promise.reject(this.unsupported("compact")); }
   getThinking(): Promise<ThinkingInfo> { return Promise.reject(this.unsupported("thinking")); }

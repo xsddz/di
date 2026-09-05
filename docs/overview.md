@@ -61,7 +61,7 @@
 | 类别 | 处理原则 | 示例 |
 |------|----------|------|
 | pi 已有且适用于聊天/API | 调用 pi `AgentSession`、`AgentSessionRuntime`、`ModelRuntime`、`SettingsManager` 等公共 API；保持默认值、持久化、作用域、认证和 session 行为一致 | `/model`、`/thinking`、`/tree`、`/provider auth/logout`、`/settings` |
-| pi 已有但属于终端/TUI | 不为了命令齐全而模拟；仅在渠道存在安全、真实的等价体验时接入，并明确渠道差异 | `/hotkeys`、`/quit`、`/copy`、`/trust`、`!command` |
+| pi 已有但属于终端/TUI | 不为了命令齐全而模拟；仅在渠道存在真实等价语义时接入，并明确渠道差异 | `/hotkeys`、`/quit`、`/copy`、`/trust`；`!command`/`!!command` 已因存在 SDK 等价能力而接入 |
 | pi 没有的服务能力 | 由 DI 提供，但继续使用 pi 的配置、凭据和会话格式，不建立平行体系 | `/provider`、`/admin`、远程 `/abort` |
 
 命令名称相同不代表复制 pi TUI 代码；渠道层可把 Ctrl+S、多选面板和确认框转换为结构化 picker/confirmation，但不得改变底层语义，也不得把 `api` 等实现字段直接暴露给普通用户。Prompt Template、`/skill:name` 与 Extension slash command 由当前用户的 pi runtime 动态发现并交回 pi 分发；DI 内置命令优先，未知 slash command 不进入模型上下文。
@@ -128,7 +128,7 @@ identities:  platform（如 'feishu'）· platform_user_id（open_id）· user_i
 
 Agent 文件工具以当前用户完整 Home 为边界，相对路径从 `workspace/` 解析，也可访问该用户 `.pi/agent/` 等目录；实现复用 pi 公共 read/edit/write 工具定义，仅替换文件 operations，并阻止归一化后或通过符号链接逃到 Home 外。当前这也意味着模型可读取该用户 auth.json 等内部秘密，风险由受信部署前提承担。
 
-pi 原生 Shell 工具以当前用户 workspace 为 cwd，但 cwd 不构成文件或进程权限边界；当前命令继承共享 daemon 可见的宿主文件、环境、进程和网络，只适用于受信用户与受信任务。`!command`/`!!command` 是 pi 终端交互模式入口，不伪造为远程渠道命令。整体执行沙箱仍是严格多用户部署的后续安全专项。
+pi Agent 工具未配置时保持标准 `read/bash/edit/write`，用户可通过 `settings.json.defaultTools` 选择八种内置工具。Shell cwd 为当前用户 workspace，但不构成权限边界。`!command`/`!!command` 已通过公共 `AgentSession.executeBash()` 接入：前者进入后续模型上下文，后者记录但排除；二者同样继承共享 daemon 的宿主权限。
 
 ### 3.4 命令系统
 
@@ -152,7 +152,7 @@ pi 原生 Shell 工具以当前用户 workspace 为 cwd，但 cwd 不构成文�
 |------|------|------|
 | 直接迁移 | `/model` `/thinking` `/compact` `/new` `/resume` `/name` `/fork` `/clone` `/session` `/export` `/import` `/reload` | SDK 有对应 API；pi login/logout 由统一 `/provider` 入口编排 |
 | 交互自定义 | `/model` `/thinking` `/resume` `/tree` 的选择器 | 核心返回 picker，渠道自定呈现 |
-| 不迁移 | `/hotkeys` `/quit` `/copy` `/settings`(主题) `/llama` `/trust` `!command` | TUI 专属或服务端禁用 |
+| 不迁移 | `/hotkeys` `/quit` `/copy` `/settings`(主题) `/llama` `/trust` | TUI 专属或尚无产品入口；`!command`/`!!command` 已接入 |
 | 天然继承 | Prompt templates（`/模板名`）、Skills、Extension 命令 | 核心层行为，渠道无感知 |
 
 ### 3.5 管理体系

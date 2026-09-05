@@ -18,12 +18,14 @@ import {
 import type {
   AgentBackendCapabilities,
   ChatReply,
+  DirectShellResult,
   ProviderManagement,
 } from "../src/index.js";
 
 class FakeAgentBackend extends BaseAgentBackend {
   readonly id = "fake";
   readonly openedScopes: Array<{ kind: "direct" | "group" | "thread"; id: string } | undefined> = [];
+  readonly shellCalls: Array<{ command: string; excludeFromContext: boolean }> = [];
   private runtimes = new Map<string, FakeUserRuntime>();
   readonly capabilities: AgentBackendCapabilities = {
     sessions: {
@@ -37,7 +39,7 @@ class FakeAgentBackend extends BaseAgentBackend {
       import: false,
       export: [],
     },
-    conversation: { streaming: false, abort: false, compaction: false, images: false },
+    conversation: { streaming: false, abort: false, compaction: false, images: false, directShell: true },
     models: { selection: false, persistentDefault: false, thinking: false, scopedModels: false },
     authentication: [],
     settings: false,
@@ -49,7 +51,7 @@ class FakeAgentBackend extends BaseAgentBackend {
     const key = input.conversationScope ? `${input.userId}:${input.conversationScope.kind}:${input.conversationScope.id}` : input.userId;
     const current = this.runtimes.get(key);
     if (current) return current;
-    const runtime = new FakeUserRuntime(input.userId, this.id, this.capabilities, input.conversationScope);
+    const runtime = new FakeUserRuntime(input.userId, this.id, this.capabilities, this.shellCalls, input.conversationScope);
     this.runtimes.set(key, runtime);
     return runtime;
   }
@@ -61,6 +63,16 @@ class FakeAgentBackend extends BaseAgentBackend {
 }
 
 class FakeUserRuntime extends BaseUserAgentRuntime {
+  constructor(
+    userId: string,
+    backendId: string,
+    capabilities: AgentBackendCapabilities,
+    private readonly shellCalls: Array<{ command: string; excludeFromContext: boolean }>,
+    conversationScope?: { kind: "direct" | "group" | "thread"; id: string },
+  ) {
+    super(userId, backendId, capabilities, conversationScope);
+  }
+
   async chat(): Promise<ChatReply> {
     return {
       text: "fake-ok",
@@ -69,6 +81,11 @@ class FakeUserRuntime extends BaseUserAgentRuntime {
       model: { provider: "fake", id: "fake" },
       context: undefined,
     };
+  }
+
+  async executeShell(command: string, excludeFromContext: boolean): Promise<DirectShellResult> {
+    this.shellCalls.push({ command, excludeFromContext });
+    return { command, output: `output:${command}`, exitCode: 0, cancelled: false, truncated: false, excludeFromContext };
   }
 }
 
@@ -135,6 +152,15 @@ test("CoreService uses injected ports and capability-driven command guards", asy
 
     const unsupported = await service.handleChannelMessage(message("2", "/compact"));
     assert.match(unsupported.text, /不支持/);
+
+    const visibleShell = await service.handleChannelMessage(message("shell-1", "!echo visible"));
+    assert.match(visibleShell.text, /output:echo visible/);
+    const hiddenShell = await service.handleChannelMessage(message("shell-2", "!!echo hidden"));
+    assert.match(hiddenShell.title ?? "", /不进入模型上下文/);
+    assert.deepEqual(backend.shellCalls, [
+      { command: "echo visible", excludeFromContext: false },
+      { command: "echo hidden", excludeFromContext: true },
+    ]);
 
     const reply = await service.handleChannelMessage({
       ...message("3", "hello"),

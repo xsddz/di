@@ -90,6 +90,7 @@ export { extractAssistantText } from "./infrastructure/pi/agent/pi-agent-backend
 export type {
   ChatReply,
   ContextUsageInfo,
+  DirectShellResult,
   LoginMethodInfo,
   ModelInfo,
   ModelScopeInfo,

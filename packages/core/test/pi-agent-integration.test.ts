@@ -27,13 +27,16 @@ interface MockReply {
 
 async function startMockOpenAI(replies: MockReply[]) {
   let requests = 0;
+  const bodies: Array<Record<string, unknown>> = [];
   const server = createServer(async (request, response) => {
     if (request.url !== "/v1/chat/completions" || request.method !== "POST") {
       response.writeHead(404).end();
       return;
     }
     requests += 1;
-    for await (const _ of request) { /* consume request body */ }
+    const requestChunks: Buffer[] = [];
+    for await (const chunk of request) requestChunks.push(Buffer.from(chunk));
+    bodies.push(JSON.parse(Buffer.concat(requestChunks).toString("utf8")) as Record<string, unknown>);
     const reply = replies.shift() ?? { chunks: ["mock-default"] };
     if (reply.disconnect) {
       request.socket.destroy();
@@ -99,6 +102,7 @@ async function startMockOpenAI(replies: MockReply[]) {
   return {
     baseUrl: `http://127.0.0.1:${address.port}/v1`,
     requests: () => requests,
+    bodies: () => bodies,
     prepare(values: readonly string[]) { replies.push(...values.map((value) => ({ chunks: [value] }))); },
     prepareSlow(value: string) { replies.push({ chunks: [value.slice(0, 4), value.slice(4)], delayMs: 1_000 }); },
     async close() {
@@ -207,6 +211,32 @@ test("PiAgentBackend passes reusable core behavior conformance", async () => {
   }
 });
 
+test("pi defaultTools setting controls the active built-in tool set", async () => {
+  const fixture = await createFixture([{ chunks: ["configured tools"] }]);
+  try {
+    await writeFile(join(fixture.userSpace.agentDir(fixture.userId), "settings.json"), JSON.stringify({
+      retry: { enabled: false, maxRetries: 0, provider: { maxRetries: 0 } },
+      defaultTools: ["read", "grep", "find", "ls"],
+    }));
+    const runtime = await fixture.backend.openUserRuntime({
+      ...fixture.common,
+      conversationScope: { kind: "direct", id: "configured-tools" },
+    });
+    await runtime.chat("inspect tools");
+    const tools = (fixture.server.bodies().at(-1)?.tools as Array<{ function?: { name?: string } }> | undefined) ?? [];
+    const names = tools.map((tool) => tool.function?.name).filter(Boolean);
+    assert.ok(names.includes("read"));
+    assert.ok(names.includes("grep"));
+    assert.ok(names.includes("find"));
+    assert.ok(names.includes("ls"));
+    assert.ok(!names.includes("bash"));
+    assert.ok(!names.includes("edit"));
+    assert.ok(!names.includes("write"));
+  } finally {
+    await fixture.close();
+  }
+});
+
 test("real pi runtime exposes the native shell with the user workspace as cwd", async () => {
   const fixture = await createFixture([
     { toolCall: { name: "bash", arguments: JSON.stringify({ command: "printf shell-ok > shell-output.txt" }) } },
@@ -220,6 +250,31 @@ test("real pi runtime exposes the native shell with the user workspace as cwd", 
     const reply = await runtime.chat("create the shell marker");
     assert.equal(reply.text, "shell complete");
     assert.equal(await readFile(join(fixture.userSpace.workspace(fixture.userId), "shell-output.txt"), "utf8"), "shell-ok");
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("pi direct ! and !! shell results follow context inclusion semantics", async () => {
+  const fixture = await createFixture([
+    { chunks: ["visible acknowledged"] },
+    { chunks: ["hidden acknowledged"] },
+  ]);
+  try {
+    const runtime = await fixture.backend.openUserRuntime({
+      ...fixture.common,
+      conversationScope: { kind: "direct", id: "direct-shell-context" },
+    });
+    const visible = await runtime.executeShell("printf visible-shell-output", false);
+    assert.equal(visible.output, "visible-shell-output");
+    await runtime.chat("after visible shell");
+    assert.match(JSON.stringify(fixture.server.bodies().at(-1)?.messages), /visible-shell-output/);
+
+    const hidden = await runtime.executeShell("printf hidden-shell-output", true);
+    assert.equal(hidden.output, "hidden-shell-output");
+    assert.equal(hidden.excludeFromContext, true);
+    await runtime.chat("after hidden shell");
+    assert.doesNotMatch(JSON.stringify(fixture.server.bodies().at(-1)?.messages), /hidden-shell-output/);
   } finally {
     await fixture.close();
   }
