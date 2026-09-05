@@ -18,6 +18,7 @@ import {
 
 interface MockReply {
   chunks?: string[];
+  toolCall?: { name: string; arguments: string };
   delayMs?: number;
   status?: number;
   error?: string;
@@ -67,13 +68,26 @@ async function startMockOpenAI(replies: MockReply[]) {
         choices: [{ index: 0, delta: { content: chunk }, finish_reason: null }],
       });
     }
+    if (reply.toolCall) {
+      send({
+        id: `chatcmpl-${requests}`,
+        object: "chat.completion.chunk",
+        created: Math.floor(Date.now() / 1000),
+        model: "mock-model",
+        choices: [{
+          index: 0,
+          delta: { tool_calls: [{ index: 0, id: `call-${requests}`, type: "function", function: reply.toolCall }] },
+          finish_reason: null,
+        }],
+      });
+    }
     if (response.destroyed) return;
     send({
       id: `chatcmpl-${requests}`,
       object: "chat.completion.chunk",
       created: Math.floor(Date.now() / 1000),
       model: "mock-model",
-      choices: [{ index: 0, delta: {}, finish_reason: "stop" }],
+      choices: [{ index: 0, delta: {}, finish_reason: reply.toolCall ? "tool_calls" : "stop" }],
       usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 },
     });
     response.end("data: [DONE]\n\n");
@@ -188,6 +202,24 @@ test("PiAgentBackend passes reusable core behavior conformance", async () => {
       "model-selection",
       "conversation-scope-isolation",
     ]);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test("real pi runtime exposes the native shell with the user workspace as cwd", async () => {
+  const fixture = await createFixture([
+    { toolCall: { name: "bash", arguments: JSON.stringify({ command: "printf shell-ok > shell-output.txt" }) } },
+    { chunks: ["shell complete"] },
+  ]);
+  try {
+    const runtime = await fixture.backend.openUserRuntime({
+      ...fixture.common,
+      conversationScope: { kind: "direct", id: "shell-scope" },
+    });
+    const reply = await runtime.chat("create the shell marker");
+    assert.equal(reply.text, "shell complete");
+    assert.equal(await readFile(join(fixture.userSpace.workspace(fixture.userId), "shell-output.txt"), "utf8"), "shell-ok");
   } finally {
     await fixture.close();
   }

@@ -15,7 +15,7 @@ User Execution Environment
 
 最终隔离单位是“用户完整 Home + 该用户的代码执行环境”。`workspace/` 是默认工作目录，不是最终用户能力上限。
 
-## 二、当前基础与过渡限制
+## 二、当前基础与风险
 
 当前已经按内部 user ID 隔离：
 
@@ -24,14 +24,11 @@ User Execution Environment
 - Conversation Scope runtime、历史、队列和 abort 状态；
 -附件接收、文件发送确认和用户状态。
 
-当前所有用户 runtime 仍运行在同一个 daemon 进程中，尚无 OS 级进程、文件系统和网络隔离。因此存在两项过渡限制：
+Agent `read/edit/write` 继续只访问 workspace，用于保持明确的文件工具边界并避免把认证秘密放入模型上下文。该限制不阻止 pi 原生 Shell 能力。
 
-| 当前限制 | 原因 |
-|----------|------|
-| Agent `read/edit/write` 只访问 workspace | 防止宿主进程内的工具越过用户文件边界或直接接触认证等内部状态 |
-| `bash`、`powershell`、`!command`、`!!command` 禁用 | 宿主 Shell 不能由 cwd 或命令过滤形成多用户隔离 |
+当前不再因缺少沙箱而移除 pi 原生 Shell：Shell 以用户 workspace 为 cwd，可使用宿主已有的命令、语言环境和网络。所有用户 runtime 与 Extension 仍运行在同一个 daemon/宿主权限边界内，因此 cwd 不是隔离机制，Shell 或 Extension 可能访问其他用户 Home、服务配置、环境变量和宿主资源。当前形态要求用户、任务和用户可修改代码均被视为受信。
 
-用户即使可信，模型仍可能受到仓库内容、依赖脚本或外部内容影响。直接取消以上限制只能扩大功能，不能继续宣称任意代码受当前多用户边界约束。
+`!command`、`!!command` 是 pi 终端交互模式入口，不迁移为远程渠道命令；这不影响 Agent 调用 pi SDK 提供的原生 Shell 工具。
 
 ## 三、目标边界
 
@@ -89,13 +86,13 @@ User execution environment
 
 ## 六、完成判定
 
-只有同时满足以下条件，才能移除当前过渡限制并仍宣称具备完整多用户隔离：
+当前可以提供完整 pi Agent 工具能力，但不能把共享宿主 Shell/Extension 描述为严格多用户执行隔离。只有同时满足以下条件，才能宣称具备完整多用户执行边界：
 
 -用户完整 Home 的文件系统边界可验证；
 - Shell、脚本、Package 和 Extension 执行均位于用户边界内；
 -进程、环境变量和网络不会跨用户或访问服务控制面；
 - abort、清理和资源限制覆盖用户执行任务；
 -具备跨用户文件、进程、网络与秘密泄漏测试；
--无沙箱或沙箱不可用时安全回退为禁用执行能力。
+-能够明确报告沙箱不可用时的降级状态。
 
-在此之前，当前 `workspace-only file tools + shell disabled + trusted Extension` 是明确的过渡状态。
+在此之前，当前状态是 `workspace-scoped read/edit/write + trusted host Shell + trusted Extension`：功能开放，但风险由受信部署前提承担。

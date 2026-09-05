@@ -72,9 +72,9 @@
 | 工作区与附件 | ✅ | 入站附件、导入导出和文件发送均限制到当前用户空间并二次校验 |
 | read/edit/write 工具 | ✅ | 复用 pi 公共工具定义和原有 schema/截断/diff 行为，文件 operations 强制限制在当前用户 workspace，并阻止绝对路径、`..` 与符号链接逃逸 |
 | Agent 访问 `.pi/agent` | ✅ 阻断 | 文件工具不能读取 home 下的 auth.json、models.json、settings.json 等配置和秘密 |
-| bash/powershell 工具 | 🟡 | 当前从 Agent 工具集合安全移除；Shell 执行的前置条件统一记录在本文安全专项章节 |
+| pi 原生 Shell 工具 | ✅ 受信前提 | 不再因缺少沙箱而移除；按 pi 0.84.4 默认工具行为运行，cwd 为当前用户 workspace，但进程仍继承共享 daemon 的宿主权限 |
 
-> 当前已完成 Session、资源、配置、凭据和 workspace 文件工具隔离。严格多租户仍缺少可安全启用的 shell 执行环境。
+> 当前已完成 Session、资源、配置、凭据和 workspace 文件工具隔离。Shell 与 Extension 的代码执行尚无 OS 级用户边界，严格多租户风险见第五章。
 
 ### 1.4 会话与并发
 
@@ -232,9 +232,10 @@
 
 | 能力 | 状态 | 当前边界 |
 |------|------|----------|
-| Agent shell | 🚫 | bash、powershell、`!command`、`!!command` 禁用；cwd 和命令黑名单不构成沙箱 |
-| 不可信 Extension | 🟡 | 当前只假设管理员预装或用户目录中的 Extension 受信，尚无不可信代码沙箱 |
-| 用户 Package 管理 | ◇ | 在供应链审核、权限模型和执行隔离完成前，不开放任意 npm/git install/update/remove |
+| Agent Shell | ⚠️ 受信 | pi 原生 Shell 已开放并以当前用户 workspace 为 cwd；cwd 不是权限边界，命令可继承 daemon 可见的宿主文件、进程、环境和网络，因此当前只适用于受信用户与受信任务 |
+| `!command` / `!!command` | — | 属于 pi 终端交互模式，不伪造为远程渠道命令；Agent 仍可调用 pi 原生 Shell 工具 |
+| Extension 执行 | ⚠️ 受信 |资源目录按用户隔离，但 Extension 代码仍运行于共享 daemon；用户可修改的 Extension 必须视为具有宿主进程权限 |
+| 用户 Package 管理 | ◇ |尚无 DI 管理命令；用户可通过已开放的 Shell 使用宿主已有包管理器，执行风险与 Shell/Extension 相同 |
 | Provider 高级字段 | 🟡 | 不整体透传 headers、apiKey、samplingParams、compat、modelOverrides；如接入必须逐字段 allowlist |
 
 ### 5.3 待实施的独立安全专项

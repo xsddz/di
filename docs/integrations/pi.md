@@ -41,7 +41,7 @@ createAgentSessionRuntime()
 - session 目录按 `user + conversation scope` 隔离；默认 scope 保持旧 sessions 路径兼容，direct/group/thread 使用 scope 哈希子目录；
 - 自定义 provider 模型显式传给 session，避免 `unknown/unknown`；
 - 同名 read/edit/write 安全工具和 `deliver_file` 通过 `customTools` 注入；
-- `bash`/`powershell` 通过 `excludeTools` 移除；
+-不再通过 `excludeTools` 移除 pi 原生 Shell；内置工具集合遵循 pi 0.84.4 默认行为，Shell cwd 为当前用户 workspace；
 - runtime 替换由 `AgentSessionRuntime` 管理。
 
 ## 三、能力映射
@@ -59,7 +59,7 @@ createAgentSessionRuntime()
 | reload | `AgentSession.reload()` | 重载扩展、Skill、Prompt、主题和上下文 |
 | dispose | `AgentSessionRuntime.dispose()` | idle cache、logout、配置变更时释放 |
 | read/edit/write | `createReadToolDefinition()`、`createEditToolDefinition()`、`createWriteToolDefinition()` | 保留 pi schema/渲染/截断/diff，仅注入 workspace 边界 operations |
-| bash/powershell | `excludeTools` | 当前禁用；有真实进程或容器沙箱后才能重新启用 |
+| Shell | pi 默认内置工具 | 当前开放，cwd 为用户 workspace；在整体执行沙箱落地前仍运行于共享 daemon 的宿主权限，不构成严格多用户执行隔离 |
 
 ### 3.2 Session
 

@@ -140,7 +140,7 @@ Agent 队列上限可用 `PI_MAX_PENDING_OPERATIONS_PER_USER` 或 `--max-pending
 }
 ```
 
-Agent 的 `read`、`edit`、`write` 保留 pi 原生命令名称和参数，但实际文件 operations 被限制在当前用户 `workspace/`，无法读取同一 home 下的 `.pi/agent/auth.json` 等配置与秘密，也会拒绝 `..`、绝对路径和符号链接逃逸。`bash`/`powershell` 在具备真实进程或容器沙箱前从 Agent 工具集合中禁用。
+Agent 的 `read`、`edit`、`write` 保留 pi 原生命令名称和参数，但实际文件 operations 被限制在当前用户 `workspace/`，无法读取同一 home 下的 `.pi/agent/auth.json` 等配置与秘密，也会拒绝 `..`、绝对路径和符号链接逃逸。pi 原生 Shell 工具不再因缺少沙箱而移除，并以当前用户 workspace 为 cwd；它仍继承共享 daemon 的宿主权限，当前只适用于受信用户与受信任务。
 
 `/provider` 是供应商、对应模型和认证的统一入口：内置供应商可直接认证，也可创建用户级 Base URL 覆盖并保留 pi 内置模型目录；新增兼容供应商时填写名称、Base URL 和可选模型 ID，确认保存后在支持的渠道继续认证。底层仍分别复用 pi `models.json` 与 `ModelRuntime.login/logout()`。API Key 不通过普通聊天收集，飞书单聊使用 Card 2.0 密码表单；OAuth 流程需要的选择、普通文本和 manual code 也使用请求级认证表单。所有输入直接返回当前 pi 登录调用，不转换成聊天消息或 slash command。用户凭据写入 `{DATA_DIR}/homes/{userId}/.pi/agent/auth.json`，读取时用户优先、全局兜底；`/provider logout` 只删除用户凭据。`/model` 只负责选择模型，默认仅影响当前会话，追加 `--default` 时保存 pi 默认模型。
 

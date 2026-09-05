@@ -5,13 +5,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WorkspaceFileBoundary, createSandboxedFileTools } from "../src/infrastructure/pi/agent/pi-sandboxed-tools.js";
 
-test("sandboxed pi file tools retain names and exclude shell tools", () => {
+test("workspace-scoped pi file tools retain the read/edit/write definitions", () => {
   const names = createSandboxedFileTools("/tmp/workspace").map((tool) => tool.name);
   assert.deepEqual(names, ["read", "edit", "write"]);
-  assert.doesNotMatch(names.join(","), /bash|powershell/);
 });
 
-test("sandboxed pi definitions enforce the boundary during real tool execution", async () => {
+test("workspace-scoped pi definitions enforce the boundary during real tool execution", async () => {
   const home = await mkdtemp(join(tmpdir(), "di-tool-execute-"));
   const workspace = join(home, "workspace");
   const secret = join(home, ".pi", "agent", "auth.json");

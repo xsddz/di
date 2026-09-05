@@ -128,7 +128,7 @@ identities:  platform（如 'feishu'）· platform_user_id（open_id）· user_i
 
 Agent 文件工具只允许访问当前用户 `workspace/`，不能访问同一 home 下的 `.pi/agent/auth.json`、模型配置或其他秘密。实现复用 pi 公共 read/edit/write 工具定义，仅替换文件 operations，并校验绝对路径、相对越界与符号链接逃逸。
 
-`bash`/`powershell` 不受 cwd 构成的文件边界约束；在实现每用户降权进程、容器/chroot 或等价沙箱前，当前从 Agent 工具集合中安全移除。服务端同时禁用 `!command` shell 直通。
+pi 原生 Shell 工具以当前用户 workspace 为 cwd，但 cwd 不构成文件或进程权限边界；当前命令继承共享 daemon 可见的宿主文件、环境、进程和网络，只适用于受信用户与受信任务。`!command`/`!!command` 是 pi 终端交互模式入口，不伪造为远程渠道命令。整体执行沙箱仍是严格多用户部署的后续安全专项。
 
 ### 3.4 命令系统
 
