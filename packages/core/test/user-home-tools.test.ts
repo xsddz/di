@@ -3,14 +3,14 @@ import test from "node:test";
 import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { WorkspaceFileBoundary, createSandboxedFileTools } from "../src/infrastructure/pi/agent/pi-sandboxed-tools.js";
+import { UserHomeFileBoundary, createUserHomeFileTools } from "../src/infrastructure/pi/agent/pi-user-home-tools.js";
 
-test("workspace-scoped pi file tools retain the read/edit/write definitions", () => {
-  const names = createSandboxedFileTools("/tmp/workspace").map((tool) => tool.name);
+test("user-home-scoped pi file tools retain the read/edit/write definitions", () => {
+  const names = createUserHomeFileTools("/tmp/user-home", "/tmp/user-home/workspace").map((tool) => tool.name);
   assert.deepEqual(names, ["read", "edit", "write"]);
 });
 
-test("workspace-scoped pi definitions enforce the boundary during real tool execution", async () => {
+test("user-home-scoped pi definitions access workspace and agent state", async () => {
   const home = await mkdtemp(join(tmpdir(), "di-tool-execute-"));
   const workspace = join(home, "workspace");
   const secret = join(home, ".pi", "agent", "auth.json");
@@ -18,20 +18,21 @@ test("workspace-scoped pi definitions enforce the boundary during real tool exec
   await mkdir(workspace, { recursive: true });
   await writeFile(join(workspace, "input.txt"), "hello");
   await writeFile(secret, "credential");
-  const tools = createSandboxedFileTools(workspace);
+  const tools = createUserHomeFileTools(home, workspace);
   const read = tools.find((tool) => tool.name === "read")!;
   const write = tools.find((tool) => tool.name === "write")!;
   try {
     const result = await read.execute("read-1", { path: "input.txt" }, undefined, undefined, undefined);
     assert.match(JSON.stringify(result), /hello/);
-    await write.execute("write-1", { path: "created.txt", content: "created" }, undefined, undefined, undefined);
-    await assert.rejects(read.execute("read-2", { path: secret }, undefined, undefined, undefined), /超出当前用户工作区/);
+    const secretResult = await read.execute("read-2", { path: "..\/.pi/agent/auth.json" }, undefined, undefined, undefined);
+    assert.match(JSON.stringify(secretResult), /credential/);
+    await write.execute("write-1", { path: "../notes/created.txt", content: "created" }, undefined, undefined, undefined);
   } finally {
     await rm(home, { recursive: true, force: true });
   }
 });
 
-test("workspace boundary blocks parent, config and symlink escapes", async () => {
+test("user home boundary blocks parent and symlink escapes", async () => {
   const home = await mkdtemp(join(tmpdir(), "di-tool-boundary-"));
   const workspace = join(home, "workspace");
   const agentDir = join(home, ".pi", "agent");
@@ -42,14 +43,16 @@ test("workspace boundary blocks parent, config and symlink escapes", async () =>
   await writeFile(join(agentDir, "auth.json"), "secret");
   await writeFile(join(outside, "outside.txt"), "outside");
   await symlink(outside, join(workspace, "escape"));
-  const boundary = new WorkspaceFileBoundary(workspace);
+  const boundary = new UserHomeFileBoundary(home, workspace);
   try {
-    assert.equal(await boundary.existing(join(workspace, "ok.txt")), join(workspace, "ok.txt"));
-    assert.equal(await boundary.writable(join(workspace, "new", "file.txt")), join(workspace, "new", "file.txt"));
-    await assert.rejects(boundary.existing(join(agentDir, "auth.json")), /超出当前用户工作区/);
-    await assert.rejects(boundary.existing(join(workspace, "..", ".pi", "agent", "auth.json")), /超出当前用户工作区/);
-    await assert.rejects(boundary.existing(join(workspace, "escape", "outside.txt")), /符号链接/);
-    await assert.rejects(boundary.writable(join(workspace, "escape", "new.txt")), /符号链接/);
+    assert.equal(await boundary.existing("ok.txt"), join(workspace, "ok.txt"));
+    assert.equal(await boundary.existing("../.pi/agent/auth.json"), join(agentDir, "auth.json"));
+    assert.equal(await boundary.existing(join(agentDir, "auth.json")), join(agentDir, "auth.json"));
+    assert.equal(await boundary.writable("../notes/new.txt"), join(home, "notes", "new.txt"));
+    await assert.rejects(boundary.existing("../../outside.txt"), /超出当前用户家目录/);
+    await assert.rejects(boundary.existing(join(outside, "outside.txt")), /超出当前用户家目录/);
+    await assert.rejects(boundary.existing("escape/outside.txt"), /符号链接/);
+    await assert.rejects(boundary.writable("escape/new.txt"), /符号链接/);
   } finally {
     await rm(home, { recursive: true, force: true });
     await rm(outside, { recursive: true, force: true });

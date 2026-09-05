@@ -19,23 +19,26 @@ function isInside(root: string, target: string): boolean {
 }
 
 /**
- * Agent 文件工具边界。只允许 workspace；home 下的 .pi/auth.json 等配置与秘密不可见。
- * 对已有目标使用 realpath，对新目标检查最近的现有祖先，阻止符号链接逃逸。
+ * Agent 文件工具边界。相对路径从 workspace 解析，但可访问当前用户完整 Home。
+ * 对已有目标使用 realpath，对新目标检查最近的现有祖先，阻止符号链接逃出 Home。
  */
-export class WorkspaceFileBoundary {
+export class UserHomeFileBoundary {
   private rootRealPath?: string;
 
-  constructor(readonly workspaceDir: string) {}
+  constructor(
+    readonly homeDir: string,
+    readonly workspaceDir: string,
+  ) {}
 
   private async root(): Promise<string> {
-    await mkdir(this.workspaceDir, { recursive: true });
-    return this.rootRealPath ??= await realpath(this.workspaceDir);
+    await mkdir(this.homeDir, { recursive: true });
+    return this.rootRealPath ??= await realpath(this.homeDir);
   }
 
   private lexical(path: string): string {
-    const target = resolve(path);
-    const workspace = resolve(this.workspaceDir);
-    if (!isInside(workspace, target)) throw new Error("工具路径超出当前用户工作区。");
+    const target = isAbsolute(path) ? resolve(path) : resolve(this.workspaceDir, path);
+    const home = resolve(this.homeDir);
+    if (!isInside(home, target)) throw new Error("工具路径超出当前用户家目录。");
     return target;
   }
 
@@ -64,7 +67,7 @@ export class WorkspaceFileBoundary {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new Error("目标文件不存在。");
       throw error;
     }
-    if (!isInside(root, resolved)) throw new Error("工具路径通过符号链接超出当前用户工作区。");
+    if (!isInside(root, resolved)) throw new Error("工具路径通过符号链接超出当前用户家目录。");
     return target;
   }
 
@@ -73,7 +76,7 @@ export class WorkspaceFileBoundary {
     const root = await this.root();
     const existing = await this.nearestExisting(target);
     const resolved = await realpath(existing);
-    if (!isInside(root, resolved)) throw new Error("工具路径通过符号链接超出当前用户工作区。");
+    if (!isInside(root, resolved)) throw new Error("工具路径通过符号链接超出当前用户家目录。");
     return target;
   }
 }
@@ -87,8 +90,8 @@ function detectImageMime(data: Buffer): string | undefined {
   return undefined;
 }
 
-export function createSandboxedFileTools(workspaceDir: string): Array<ToolDefinition<any, any, any>> {
-  const boundary = new WorkspaceFileBoundary(workspaceDir);
+export function createUserHomeFileTools(homeDir: string, workspaceDir: string): Array<ToolDefinition<any, any, any>> {
+  const boundary = new UserHomeFileBoundary(homeDir, workspaceDir);
   const readOperations: ReadOperations = {
     async access(path) { await access(await boundary.existing(path), constants.R_OK); },
     async readFile(path) { return readFile(await boundary.existing(path)); },

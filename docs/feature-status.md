@@ -70,11 +70,11 @@
 | models.json/models-store | ✅ | 全局模型基础上叠加用户配置，运行缓存按用户隔离 |
 | auth.json/OAuth | ✅ | 用户凭据优先、全局凭据兜底；用户操作不能删除全局凭据 |
 | 工作区与附件 | ✅ | 入站附件、导入导出和文件发送均限制到当前用户空间并二次校验 |
-| read/edit/write 工具 | ✅ | 复用 pi 公共工具定义和原有 schema/截断/diff 行为，文件 operations 强制限制在当前用户 workspace，并阻止绝对路径、`..` 与符号链接逃逸 |
-| Agent 访问 `.pi/agent` | ✅ 阻断 | 文件工具不能读取 home 下的 auth.json、models.json、settings.json 等配置和秘密 |
-| pi 原生 Shell 工具 | ✅ 受信前提 | 不再因缺少沙箱而移除；按 pi 0.84.4 默认工具行为运行，cwd 为当前用户 workspace，但进程仍继承共享 daemon 的宿主权限 |
+| read/edit/write 工具 | ✅ 受信前提 | 复用 pi 公共定义和原有 schema/截断/diff；相对路径从 workspace 解析，可访问当前用户完整 Home，归一化后或通过符号链接逃到 Home 外会被阻止 |
+| Agent 访问 `.pi/agent` | ✅ 开放 | 当前用户完整 Home 均属 Agent 文件能力范围，包括 models/settings/session 与 auth.json；模型可读取凭据明文的风险由受信部署前提承担 |
+| pi 原生 Shell 工具 | ✅ 受信前提 | 按 pi 0.84.4 默认工具行为运行，cwd 为当前用户 workspace，但进程仍继承共享 daemon 的宿主权限 |
 
-> 当前已完成 Session、资源、配置、凭据和 workspace 文件工具隔离。Shell 与 Extension 的代码执行尚无 OS 级用户边界，严格多租户风险见第五章。
+> 数据、Session 和 runtime 已按用户组织；文件工具边界是用户 Home。Shell、文件工具和 Extension 尚无 OS 级用户执行边界，严格多租户风险见第五章。
 
 ### 1.4 会话与并发
 
@@ -140,7 +140,7 @@
 | `/hotkeys` | 🚫 | TUI 快捷键帮助，不适用于服务渠道 |
 | `/quit` | 🚫 | TUI 进程控制，不允许远程用户关闭服务 |
 | `/trust` | 🚫 | pi 项目 TUI trust 流程，不伪造为聊天命令 |
-| `!command`、`!!command` | 🚫 | shell 直通，服务端禁用 |
+| `!command`、`!!command` | — | pi 终端交互模式入口，不伪造为远程渠道命令；Agent 可使用 pi 原生 Shell 工具 |
 
 未知 slash command 会在进入 Agent/model context 前被拒绝。
 
@@ -213,19 +213,19 @@
 
 ## 五、安全边界与专项
 
-安全能力不能用提示词、命令黑名单或普通 cwd 设置代替。未具备真实边界的高风险能力必须保持禁用。
+安全能力不能用提示词、命令黑名单或普通 cwd 设置代替。当前优先提供完整 pi 能力，并在本章明确共享宿主执行与用户内部秘密暴露风险；严格多用户部署仍需整体执行沙箱。
 
 ### 5.1 已实施的文件、秘密与副作用边界
 
 | 能力 | 状态 | 当前边界 |
 |------|------|----------|
 | 入站附件校验 | ✅ | 数量、单个大小、总大小、base64、MIME 和图片魔数双重校验 |
-| 工作区文件边界 | ✅ | Agent read/edit/write 仅可访问当前用户 workspace，并阻止绝对路径、`..` 和符号链接逃逸 |
+| 用户 Home 文件边界 | ✅ 受信前提 | Agent read/edit/write 可访问当前用户完整 Home，阻止归一化后和符号链接逃到 Home 外；包括 auth.json 在内的用户内部秘密可被模型读取 |
 | 文件发送确认 | ✅ | proposal 绑定用户、短时有效、单次使用，并重新校验路径、大小和摘要 |
 | 自动文件外发 | 🚫 | Agent 生成文件后不会自动发送，必须由用户明确请求并确认 |
 | Provider 保存确认 | ✅ | 用户绑定草稿、超时、取消、pi 权威校验和原子回滚 |
 | Provider 发现网络边界 | ✅ | 仅公网 HTTPS，拒绝私网、本地、保留地址和重定向 |
-| 认证秘密隔离 | ✅ | API Key 不进入普通消息、slash command、interaction value、Agent prompt 或 session |
+| 认证输入控制面 | ✅ 受信前提 |认证流程不会主动把 API Key 写入普通消息、slash command 或 interaction value；但文件工具可读取用户 auth.json，模型可能将其带入上下文或 Session |
 | 会话范围隔离 | ✅ | direct/group/thread 不复用私聊 session；卡片无法恢复原 Scope 时安全过期 |
 
 ### 5.2 明确禁用或受信任前提

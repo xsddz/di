@@ -32,7 +32,7 @@ import type { ActiveRuntimeInfo, RuntimeAdministration, RuntimeAbortInfo } from 
 import type { ConversationScope } from "../../../ports/platform/types.js";
 import { BackendError, backendError } from "../../../ports/agent/backend-error.js";
 import { PiUserAgentRuntime } from "./pi-user-agent-runtime.js";
-import { createSandboxedFileTools } from "./pi-sandboxed-tools.js";
+import { createUserHomeFileTools } from "./pi-user-home-tools.js";
 import { sealMigrationBundle, verifyMigrationBundle } from "../../../domain/migration/migration-integrity.js";
 import type { PiConfigService } from "../config/pi-config-service.js";
 import type { FileDeliveryService, FileDeliveryProposal } from "../../../domain/delivery/file-delivery-service.js";
@@ -381,8 +381,8 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
           // 自定义 provider 必须显式传入，避免回退为 unknown/unknown
           model,
           scopedModels,
-          // 保留 pi 默认工具集合；read/edit/write 由下方同名安全定义覆盖，Shell 使用 pi 原生实现。
-          customTools: [...createSandboxedFileTools(cwd), defineTool({
+          // 保留 pi 默认工具集合；read/edit/write 由下方同名用户 Home 边界定义覆盖，Shell 使用 pi 原生实现。
+          customTools: [...createUserHomeFileTools(this.userSpace.home(userId), cwd), defineTool({
             name: "deliver_file",
             label: "Deliver file",
             description: "Prepare one existing workspace file to be sent to the user through the current conversation channel. Use only after the user explicitly asks to receive or send a specific file. The path must be an exact workspace-relative path; do not guess when multiple files may match.",

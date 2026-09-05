@@ -126,7 +126,7 @@ identities:  platform（如 'feishu'）· platform_user_id（open_id）· user_i
 
 ### 3.3 安全边界
 
-Agent 文件工具只允许访问当前用户 `workspace/`，不能访问同一 home 下的 `.pi/agent/auth.json`、模型配置或其他秘密。实现复用 pi 公共 read/edit/write 工具定义，仅替换文件 operations，并校验绝对路径、相对越界与符号链接逃逸。
+Agent 文件工具以当前用户完整 Home 为边界，相对路径从 `workspace/` 解析，也可访问该用户 `.pi/agent/` 等目录；实现复用 pi 公共 read/edit/write 工具定义，仅替换文件 operations，并阻止归一化后或通过符号链接逃到 Home 外。当前这也意味着模型可读取该用户 auth.json 等内部秘密，风险由受信部署前提承担。
 
 pi 原生 Shell 工具以当前用户 workspace 为 cwd，但 cwd 不构成文件或进程权限边界；当前命令继承共享 daemon 可见的宿主文件、环境、进程和网络，只适用于受信用户与受信任务。`!command`/`!!command` 是 pi 终端交互模式入口，不伪造为远程渠道命令。整体执行沙箱仍是严格多用户部署的后续安全专项。
 
@@ -230,7 +230,7 @@ pi-service/
   service.json、环境变量、进程 flags 与通用渠道注册表
   管理员角色、用户禁用、runtime 查询/abort/invalidate
   每用户队列上限；时间窗口限流、token/费用配额待完成
-  read/edit/write workspace 隔离已完成；安全 shell 沙箱仍是开放严格多租户前置条件
+  read/edit/write 用户 Home 边界已完成；整体执行沙箱仍是严格多租户前置条件
 
 阶段 3：渠道范围与扩展
   user + conversation scope 会话协议已完成，飞书群聊/话题可按配置启用
@@ -255,7 +255,7 @@ pi-service/
 | 7 | WebSocket JSON-RPC API 预留 | 桌面端/控制台的统一接入点 |
 | 8 | 命令核心执行 + 渠道渲染分离 | 交互效果渠道自闭环，能力实现只有一份 |
 | 9 | 管理三入口共享 AdminService | 行为一致，避免多实现漂移 |
-| 10 | 无安全沙箱时禁用 shell | cwd 与命令黑名单不足以形成多租户边界；read/edit/write 使用 workspace 强制隔离 |
+| 10 | 完整能力与执行隔离分阶段 | 当前开放 pi 原生 Shell，并将 read/edit/write 扩展到用户完整 Home；风险在功能矩阵中显式记录，严格多租户依赖后续整体沙箱 |
 
 ---
 

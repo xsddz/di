@@ -24,9 +24,9 @@ User Execution Environment
 - Conversation Scope runtime、历史、队列和 abort 状态；
 -附件接收、文件发送确认和用户状态。
 
-Agent `read/edit/write` 继续只访问 workspace，用于保持明确的文件工具边界并避免把认证秘密放入模型上下文。该限制不阻止 pi 原生 Shell 能力。
+Agent `read/edit/write` 当前以用户完整 Home 为文件边界，相对路径从 workspace 解析，并阻止路径或符号链接逃到 Home 外。这也允许模型读取该用户 `.pi/agent/auth.json` 等内部秘密；当前不再额外裁剪该能力，风险由受信部署前提承担。
 
-当前不再因缺少沙箱而移除 pi 原生 Shell：Shell 以用户 workspace 为 cwd，可使用宿主已有的命令、语言环境和网络。所有用户 runtime 与 Extension 仍运行在同一个 daemon/宿主权限边界内，因此 cwd 不是隔离机制，Shell 或 Extension 可能访问其他用户 Home、服务配置、环境变量和宿主资源。当前形态要求用户、任务和用户可修改代码均被视为受信。
+当前不因缺少沙箱而移除 pi 原生 Shell：Shell 以用户 workspace 为 cwd，可使用宿主已有的命令、语言环境和网络。所有用户 runtime 与 Extension 仍运行在同一个 daemon/宿主权限边界内，因此 cwd 不是隔离机制，Shell 或 Extension 可能访问其他用户 Home、服务配置、环境变量和宿主资源。当前形态要求用户、任务和用户可修改代码均被视为受信。
 
 `!command`、`!!command` 是 pi 终端交互模式入口，不迁移为远程渠道命令；这不影响 Agent 调用 pi SDK 提供的原生 Shell 工具。
 
@@ -82,7 +82,7 @@ User execution environment
 - Conversation Scope 的会话隔离；
 -附件与资源使用上限。
 
-是否允许 Agent 普通文件工具直接读取 `.pi/agent/auth.json`，仍属于用户世界内部的秘密权限策略，不应仅因文件已位于沙箱中而默认开放。
+当前 Agent 普通文件工具已可读取 `.pi/agent/auth.json`；未来若引入用户内部秘密最小权限，应作为独立产品策略评估，而不是跨用户沙箱的替代品。
 
 ## 六、完成判定
 
@@ -95,4 +95,4 @@ User execution environment
 -具备跨用户文件、进程、网络与秘密泄漏测试；
 -能够明确报告沙箱不可用时的降级状态。
 
-在此之前，当前状态是 `workspace-scoped read/edit/write + trusted host Shell + trusted Extension`：功能开放，但风险由受信部署前提承担。
+在此之前，当前状态是 `user-home-scoped read/edit/write + trusted host Shell + trusted Extension`：功能开放，但用户内部秘密暴露和共享宿主执行风险由受信部署前提承担。
