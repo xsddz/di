@@ -63,7 +63,7 @@ pi --no-session -p "Analyze the codebase" --tools read,grep,find,ls
 
 ## 与本服务的关系
 
-本服务的 CLI 入口提供同等核心语义：`di ask` 直接复用 core、执行一次请求后退出，**不经过 daemon 进程**。默认使用持久 session；显式 `--no-session` 时使用 pi `SessionManager.inMemory()`，不读取或创建 session JSONL。CLI 还支持 stdin、`--json`、`--model` 与 `--thinking`。管理命令同样直接调用 AdminService。详见[总体设计](./overview.md)。
+本服务的 CLI 入口提供同等核心语义：`di ask` 直接复用 core、执行一次请求后退出，**不经过 daemon 进程**。默认使用持久 session；显式 `--no-session` 时使用 pi `SessionManager.inMemory()`，不读取或创建 session JSONL。CLI 还支持 stdin、`--json`、`--model` 与 `--thinking`。管理命令同样直接调用 AdminService。详见[总体设计](../overview.md)。
 
 ## 参考
 

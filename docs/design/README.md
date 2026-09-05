@@ -18,6 +18,6 @@
 | [01-architecture.md](./01-architecture.md) | 多用户隔离、存储和早期整体架构方案 |
 | [02-config.md](./02-config.md) | 全局/用户配置、凭据组合和热重载方案 |
 | [03-platform.md](./03-platform.md) | 渠道接入、飞书适配和命令交互方案 |
-| [../one-shot-mode.md](../one-shot-mode.md) | 原样保留的 pi 一次性、Print、JSON、RPC 模式早期调研；其中当前产品描述不作为规范 |
+| [04-pi-one-shot-mode.md](./04-pi-one-shot-mode.md) | pi 一次性、Print、JSON、RPC 模式的早期调研；其中当前产品描述不作为规范 |
 
 只有已经被替代、仅用于追溯决策的方案才进入本目录；当前有效的机制说明放在 `docs/concepts/`，操作说明放在 `docs/guides/`。当这里的描述与当前协议、功能矩阵或代码冲突时，以 `docs/protocols/`、`docs/feature-status.md` 和代码为准。
