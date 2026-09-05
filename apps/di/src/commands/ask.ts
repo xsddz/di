@@ -62,14 +62,14 @@ function failed(message: OutgoingMessage): boolean {
 export function registerAskCommand(program: Command): void {
   program
     .command("ask")
-    .description("执行一次对话、命令或直接 Shell，输出最终结果后退出")
+    .description("执行一次对话、Slash Command 或直接 Shell，输出最终结果后退出")
     .argument("[message...]", "消息内容；省略时从 stdin 读取")
     .option("--stdin", "强制从 stdin 读取并追加到消息前")
     .option("--json", "将 OutgoingMessage 输出为单行 JSON")
     .option("--no-session", "使用内存 session，不读取或保存会话历史")
     .option("--model <provider/model>", "本次进程使用的模型，不修改默认模型")
     .option("--thinking <level>", "本次进程使用的思考等级，不修改默认值")
-    .option("--file <path>", "附加本地文件；可重复指定", (value, previous: string[]) => [...previous, value], [])
+    .option("--file <path>", "附加本地文件；可重复指定", (value, previous?: string[]) => [...(previous ?? []), value])
     .action(async (message: string[], options: {
       stdin?: boolean;
       json?: boolean;
@@ -105,5 +105,19 @@ export function registerAskCommand(program: Command): void {
         await cli.shutdown();
         await service.shutdown();
       }
-    });
+    })
+    .addHelpText("after", `
+输入说明：
+  message 可由多个参数组成；省略时读取 stdin。
+  !command  执行 Shell，并把结果加入当前 Session 的后续模型上下文。
+  !!command 执行 Shell并显示结果，但不加入模型上下文。
+
+示例：
+  di ask "你好"
+  printf '总结这段内容' | di ask
+  di ask --file report.pdf "总结附件"
+  di ask --model openai/gpt-5 --thinking high "分析问题"
+  di ask '!git status'
+  di ask '!!pwd'
+`);
 }

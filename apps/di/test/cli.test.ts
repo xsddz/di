@@ -43,6 +43,35 @@ async function findJsonl(directory: string): Promise<string[]> {
   return found;
 }
 
+test("CLI help documents arguments, examples and nested admin commands", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "di-cli-help-test-"));
+  try {
+    const root = await run(["--help"], dataDir);
+    assert.equal(root.exitCode, 0, root.stderr);
+    assert.match(root.stdout, /参数约定/);
+    assert.match(root.stdout, /di admin user list/);
+    assert.doesNotMatch(root.stdout, /admin <args\.\.\.>/);
+
+    const ask = await run(["ask", "--help"], dataDir);
+    assert.equal(ask.exitCode, 0, ask.stderr);
+    assert.match(ask.stdout, /Arguments:/);
+    assert.match(ask.stdout, /message.*省略时从 stdin 读取/);
+    assert.match(ask.stdout, /!!command/);
+
+    const admin = await run(["admin", "--help"], dataDir);
+    assert.equal(admin.exitCode, 0, admin.stderr);
+    assert.match(admin.stdout, /user.*查看和管理内部用户/);
+    assert.match(admin.stdout, /runtime.*活动 Agent runtime/);
+
+    const merge = await run(["admin", "user", "merge", "--help"], dataDir);
+    assert.equal(merge.exitCode, 0, merge.stderr);
+    assert.match(merge.stdout, /<from> <to>/);
+    assert.match(merge.stdout, /不合并 Home、Session、配置或文件/);
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
 test("CLI accepts argument, stdin and JSON output", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "di-cli-test-"));
   try {
