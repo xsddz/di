@@ -1,6 +1,6 @@
 # CLI 一次性任务
 
-DI CLI 是进程内 `CliAdapter`：直接调用 Core，执行一次请求后退出，不依赖 daemon，也不是 REPL。本方案最初参考了对 pi 原生一次性、Print、JSON 和 RPC 模式的[早期调研](../design/04-pi-one-shot-research.md)；本文只说明当前 DI CLI 的有效行为。
+DI CLI 是进程内 `CliAdapter`：直接调用 Core，执行一次请求后退出，不依赖 daemon，也不是 REPL。本方案最初参考了对 pi 原生一次性、Print、JSON 和 RPC 模式的[早期调研原文](../one-shot-mode.md)；本文只说明当前 DI CLI 的有效行为。
 
 ## 基本用法
 

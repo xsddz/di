@@ -267,7 +267,7 @@ pi-service/
 | [design/01-architecture.md](./design/01-architecture.md) | 多用户隔离、存储和早期整体架构方案 |
 | [design/02-config.md](./design/02-config.md) | 全局/用户配置、凭据组合和热重载方案 |
 | [design/03-platform.md](./design/03-platform.md) | 渠道接入、飞书适配和命令交互方案 |
-| [design/04-pi-one-shot-research.md](./design/04-pi-one-shot-research.md) | pi 一次性任务模式的早期调研及其对当前 CLI 设计的影响 |
+| [one-shot-mode.md](./one-shot-mode.md) | 原样保留的 pi 一次性任务模式早期调研；当前 CLI 行为以操作指南为准 |
 
 ### 当前参考文档
 
