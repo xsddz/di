@@ -1,5 +1,6 @@
 export type BackendErrorCode =
   | "backend.unavailable"
+  | "backend.request_rejected"
   | "runtime.invalidated"
   | "session.not_found"
   | "session.incompatible"

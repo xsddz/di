@@ -147,7 +147,7 @@ createAgentSessionRuntime()
 
 ### 3.8 错误归一化
 
-`PiAgentBackend` 在统一用户队列边界保留既有 `BackendError`，并将 pi 原始异常归一化为模型、认证、session、忙碌、取消或 `backend.unknown` 等稳定 code；原异常只作为 `cause` 保留在 infrastructure 内。队列外的认证能力与 logout 缺凭据同样显式返回稳定 code。
+`PiAgentBackend` 在统一用户队列边界保留既有 `BackendError`，并将 pi 原始异常归一化为模型、认证、请求被 Provider 拒绝、session、忙碌、取消或 `backend.unknown` 等稳定 code；原异常只作为 `cause` 保留在 infrastructure 内。Provider 的一般 400/405/406/409/422 或明确的消息格式兼容错误映射为 `backend.request_rejected`。默认日志只记录稳定 code 和脱敏消息；设置 `DI_DEBUG_ERRORS=1` 才在受控调试环境记录 cause。队列外的认证能力与 logout 缺凭据同样显式返回稳定 code。
 
 ### 3.7 统计
 

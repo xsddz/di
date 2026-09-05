@@ -406,6 +406,7 @@ test("real pi provider failures map to stable backend error codes", async () => 
   const cases: Array<{ reply: MockReply; code: string }> = [
     { reply: { status: 401, error: "invalid API key" }, code: "auth.required" },
     { reply: { status: 404, error: "model not found" }, code: "model.not_found" },
+    { reply: { status: 400, error: '{"code":"1214","message":"角色信息不正确"}' }, code: "backend.request_rejected" },
     { reply: { status: 500, error: "upstream unavailable" }, code: "backend.unavailable" },
     { reply: { disconnect: true }, code: "backend.unavailable" },
   ];

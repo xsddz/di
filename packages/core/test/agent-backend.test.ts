@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
+  BackendError,
   BaseAgentBackend,
   BaseUserAgentRuntime,
   CoreService,
@@ -174,6 +175,40 @@ test("CoreService uses injected ports and capability-driven command guards", asy
     const disabled = await service.handleChannelMessage(message("4", "must-not-run"));
     assert.match(disabled.text, /已被管理员禁用/);
   } finally {
+    await service.shutdown();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("CoreService returns sanitized Backend errors and does not log stacks by default", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "di-error-test-"));
+  const userSpace = new UserSpace(dataDir);
+  const backend = new FakeAgentBackend();
+  const originalChat = FakeUserRuntime.prototype.chat;
+  const originalError = console.error;
+  const logs: string[] = [];
+  FakeUserRuntime.prototype.chat = async () => {
+    throw new BackendError("backend.request_rejected", "模型服务拒绝了当前请求。请检查模型的 API 协议配置与消息格式兼容性。", {
+      cause: new Error('400: {"code":"1214","message":"角色信息不正确"}'),
+    });
+  };
+  console.error = (...args: unknown[]) => { logs.push(args.map(String).join(" ")); };
+  const service = new CoreService({
+    userSpace,
+    identity: new IdentityService(join(dataDir, "users.json")),
+    fileDelivery: new FileDeliveryService(userSpace),
+    backend,
+    provider: noProviders,
+    globalModels: noGlobalModels,
+  });
+  try {
+    const reply = await service.handleChannelMessage(message("error", "hello"));
+    assert.equal(reply.text, "模型服务拒绝了当前请求。请检查模型的 API 协议配置与消息格式兼容性。");
+    assert.match(logs.join("\n"), /code=backend\.request_rejected/);
+    assert.doesNotMatch(logs.join("\n"), /角色信息不正确|BackendError|at /);
+  } finally {
+    FakeUserRuntime.prototype.chat = originalChat;
+    console.error = originalError;
     await service.shutdown();
     await rm(dataDir, { recursive: true, force: true });
   }

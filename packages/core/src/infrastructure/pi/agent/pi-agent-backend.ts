@@ -170,7 +170,10 @@ function normalizePiError(error: unknown): BackendError {
     return backendError("session.incompatible", message, error);
   }
   if (/\b429\b|rate.?limit|\b5\d\d\b|fetch failed|connection error|network|socket|econn|enotfound|timeout|timed out|upstream unavailable|服务不可用|网络/.test(lower)) {
-    return backendError("backend.unavailable", "底层 Agent 服务暂时不可用。", error);
+    return backendError("backend.unavailable", "模型服务暂时不可用，请稍后重试。", error);
+  }
+  if (/\b4(?:00|05|06|09|22)\b|bad request|invalid request|角色信息不正确/.test(lower)) {
+    return backendError("backend.request_rejected", "模型服务拒绝了当前请求。请检查模型的 API 协议配置与消息格式兼容性。", error);
   }
   if (/already processing|busy|正在处理/.test(lower)) return backendError("operation.busy", "当前用户已有操作正在执行。", error);
   return backendError("backend.unknown", "底层 Agent 操作失败。", error);

@@ -125,6 +125,9 @@ function normalizeHttpError(status: number, detail: string): BackendError {
   if (status === 408 || status === 409 || status === 429 || status >= 500) {
     return backendError("backend.unavailable", "底层 Agent 服务暂时不可用。");
   }
+  if (status === 400 || status === 405 || status === 406 || status === 422) {
+    return backendError("backend.request_rejected", "模型服务拒绝了当前请求。请检查模型的 API 协议配置与消息格式兼容性。");
+  }
   return backendError("backend.unknown", "底层 Agent 请求失败。");
 }
 

@@ -72,6 +72,21 @@ function formatContextUsage(context: {
   return `${compactTokens(context.tokens)}/${compactTokens(context.contextWindow)}${percent}`;
 }
 
+function logOperationError(operation: "command" | "shell" | "chat", userId: string, error: unknown): void {
+  if (error instanceof BackendError) {
+    console.error(`[${operation}] user=${userId} code=${error.code} message=${error.message}`);
+    if (process.env.DI_DEBUG_ERRORS === "1" && error.cause !== undefined) {
+      console.error(`[${operation}] debug cause:`, error.cause);
+    }
+    return;
+  }
+  const message = error instanceof Error ? error.message : String(error);
+  console.error(`[${operation}] user=${userId} code=application.unknown message=${message}`);
+  if (process.env.DI_DEBUG_ERRORS === "1" && error instanceof Error) {
+    console.error(`[${operation}] debug error:`, error);
+  }
+}
+
 export class CoreService {
   readonly userSpace: UserSpace;
   readonly identity: IdentityService;
@@ -346,7 +361,7 @@ export class CoreService {
           text: `未知命令 /${commandName}。发送 /help 查看可用命令。`,
         };
       } catch (error) {
-        console.error(`[command] user=${user.userId} error:`, error);
+        logOperationError("command", user.userId, error);
         return {
           title: "命令执行失败",
           text: error instanceof Error ? error.message : String(error),
@@ -400,7 +415,7 @@ export class CoreService {
             : { state: "error", label: `退出 ${result.exitCode}` },
       };
     } catch (error) {
-      console.error(`[shell] user=${user.userId} error:`, error);
+      logOperationError("shell", user.userId, error);
       return { title: "Shell 执行失败", text: error instanceof Error ? error.message : String(error) };
     }
   }
@@ -489,7 +504,7 @@ export class CoreService {
           status: { state: "info", label: "已取消" },
         };
       }
-      console.error(`[chat] user=${user.userId} error:`, error);
+      logOperationError("chat", user.userId, error);
       return {
         title: "处理失败",
         text: error instanceof Error ? error.message : String(error),

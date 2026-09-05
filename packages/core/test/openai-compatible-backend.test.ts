@@ -131,11 +131,12 @@ test("OpenAI-compatible Backend restores persistent scoped sessions after backen
 test("OpenAI-compatible Backend isolates user credentials and maps provider errors", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "di-openai-compatible-auth-"));
   let seenAuthorization = "";
+  let responseStatus = 401;
   const server = createServer(async (request, response) => {
     seenAuthorization = String(request.headers.authorization ?? "");
     for await (const _ of request) { /* consume */ }
-    response.writeHead(401, { "content-type": "application/json" });
-    response.end(JSON.stringify({ error: { message: "invalid API key" } }));
+    response.writeHead(responseStatus, { "content-type": "application/json" });
+    response.end(JSON.stringify({ error: { message: responseStatus === 400 ? "invalid role" : "invalid API key" } }));
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -154,6 +155,11 @@ test("OpenAI-compatible Backend isolates user credentials and maps provider erro
       (error: unknown) => error instanceof Error && "code" in error && error.code === "auth.required",
     );
     assert.equal(seenAuthorization, "Bearer secret-a");
+    responseStatus = 400;
+    await assert.rejects(
+      async () => a.chat("incompatible request"),
+      (error: unknown) => error instanceof Error && "code" in error && error.code === "backend.request_rejected",
+    );
     const b = await implementation.openUserRuntime({ ...common, userId: "u_b" });
     await assert.rejects(
       async () => b.chat("hello"),
