@@ -152,9 +152,20 @@ function normalizePiError(error: unknown): BackendError {
   const message = error instanceof Error ? error.message : String(error);
   const lower = message.toLowerCase();
   if (/abort|cancel|取消|中止/.test(lower)) return backendError("operation.aborted", "操作已取消。", error);
-  if (/credential|api key|auth|凭据|认证/.test(lower)) return backendError("auth.required", "当前操作缺少可用认证。", error);
-  if (/model|模型/.test(lower)) return backendError("model.not_found", message, error);
-  if (/session|jsonl|会话|导入/.test(lower)) return backendError("session.incompatible", message, error);
+  if (/\b(401|403)\b|unauthori[sz]ed|forbidden|invalid api key|credential|api key|auth|凭据|认证/.test(lower)) {
+    return backendError("auth.required", "当前操作缺少有效认证。", error);
+  }
+  if (/\b404\b/.test(lower) && /model|模型/.test(lower)) return backendError("model.not_found", message, error);
+  if (/model (?:not found|does not exist|unsupported)|模型不存在|不支持的模型/.test(lower)) {
+    return backendError("model.not_found", message, error);
+  }
+  if (/session (?:not found|does not exist)|会话不存在/.test(lower)) return backendError("session.not_found", message, error);
+  if (/invalid (?:session|jsonl)|incompatible.*(?:session|jsonl)|无效.*(?:会话|jsonl)|会话.*不兼容|导入.*失败/.test(lower)) {
+    return backendError("session.incompatible", message, error);
+  }
+  if (/\b429\b|rate.?limit|\b5\d\d\b|fetch failed|connection error|network|socket|econn|enotfound|timeout|timed out|upstream unavailable|服务不可用|网络/.test(lower)) {
+    return backendError("backend.unavailable", "底层 Agent 服务暂时不可用。", error);
+  }
   if (/already processing|busy|正在处理/.test(lower)) return backendError("operation.busy", "当前用户已有操作正在执行。", error);
   return backendError("backend.unknown", "底层 Agent 操作失败。", error);
 }
@@ -176,11 +187,11 @@ function treeEntryLabel(entry: { type: string; [key: string]: unknown }, fallbac
 
 /** 从消息列表提取最后一条 assistant 消息的文本 */
 function lastAssistant(messages: unknown[]):
-  | { content?: Array<{ type?: string; text?: string }>; stopReason?: string }
+  | { content?: Array<{ type?: string; text?: string }>; stopReason?: string; errorMessage?: string }
   | undefined {
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i] as
-      | { role?: string; content?: Array<{ type?: string; text?: string }>; stopReason?: string }
+      | { role?: string; content?: Array<{ type?: string; text?: string }>; stopReason?: string; errorMessage?: string }
       | undefined;
     if (message?.role === "assistant") return message;
   }
@@ -509,6 +520,9 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration {
         });
         const model = session.model;
         const assistantAfter = lastAssistant(session.messages);
+        if (assistantAfter !== assistantBefore && assistantAfter?.stopReason === "error") {
+          throw new Error(assistantAfter.errorMessage || "底层模型返回未知错误。");
+        }
         return {
           text: assistantAfter === assistantBefore ? "" : extractAssistantText(session.messages),
           aborted: assistantAfter !== assistantBefore && assistantAfter?.stopReason === "aborted",

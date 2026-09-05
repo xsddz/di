@@ -2,7 +2,7 @@
 
 本文是当前功能事实索引，只回答：**项目目标需要哪些能力、哪些已经实现、哪些尚未实现或被明确排除**。
 
-详细架构见[平台总览](./overview.md)，稳定边界见[协议索引](./protocols/README.md)，pi 0.84.4 实现关系见 [pi 集成映射](./integrations/pi.md)。当文档冲突时，权威顺序为：代码与测试 → 协议文档 → 本文 → 集成与总览 → 历史设计。
+详细架构见[平台总览](./overview.md)，稳定边界见[协议索引](./protocols/README.md)，安全信任边界与独立专项见[安全文档](./security.md)，pi 0.84.4 实现关系见 [pi 集成映射](./integrations/pi.md)。当文档冲突时，权威顺序为：代码与测试 → 协议文档 → 本文 → 集成与总览 → 历史设计。
 
 ## 状态说明
 
@@ -41,7 +41,7 @@
 | PlatformAdapter v1 | ✅ | CLI 与飞书使用同一入站、出站、能力和请求级控制面协议 |
 | Runtime Administration | ✅ | 活动 runtime 查询、按用户 abort/invalidate 使用独立 Port |
 | pi 默认组合根 | ✅ | `PiService` 组装 pi infrastructure；`CoreService` 可注入其他实现 |
-| Agent Backend 完整符合性 | 🟡 | 已验证 capability、同用户 handle、跨用户隔离、dispose/shutdown、稳定错误和队列上限；缺真实流式、认证与完整 session 生命周期集成测试 |
+| Agent Backend 完整符合性 | 🟡 | 基础 conformance 已覆盖 capability、handle、Scope、dispose/shutdown；真实 pi + 本地 OpenAI-compatible SSE 集成已覆盖流式、abort/排队取消、模型/Scope 持久化和 session 生命周期；仍缺第二个生产 Backend 与其完整符合性验证 |
 | Backend 数据迁移 | ⏳ | 尚无 pi session/provider/credential 到未来 Backend 的迁移协议和实现 |
 
 ### 1.2 身份与用户空间
@@ -71,7 +71,7 @@
 | 工作区与附件 | ✅ | 入站附件、导入导出和文件发送均限制到当前用户空间并二次校验 |
 | read/edit/write 工具 | ✅ | 复用 pi 公共工具定义和原有 schema/截断/diff 行为，文件 operations 强制限制在当前用户 workspace，并阻止绝对路径、`..` 与符号链接逃逸 |
 | Agent 访问 `.pi/agent` | ✅ 阻断 | 文件工具不能读取 home 下的 auth.json、models.json、settings.json 等配置和秘密 |
-| bash/powershell 工具 | 🟡 | 当前从 Agent 工具集合安全移除；尚未实现沙箱、降权执行或容器隔离，因此暂不提供 shell 能力 |
+| bash/powershell 工具 | 🟡 | 当前从 Agent 工具集合安全移除；Shell 执行属于独立安全专项，前置条件见[安全文档](./security.md) |
 
 > 当前已完成 Session、资源、配置、凭据和 workspace 文件工具隔离。严格多租户仍缺少可安全启用的 shell 执行环境。
 
@@ -79,8 +79,8 @@
 
 | 能力 | 状态 | 当前边界 |
 |------|------|----------|
-| 活动会话缓存 | ✅ | 每用户复用一个 runtime，空闲 30 分钟释放 |
-| 同用户串行 | ✅ | 普通操作按用户排队，不同用户并行 |
+| 活动会话缓存 | ✅ | 每个 `user + ConversationScope` 复用独立 runtime，空闲 30 分钟释放 |
+| 会话范围串行 | ✅ | 普通操作按 `user + scope` 独立排队；不同用户和不同 Scope 可并行 |
 | 队列上限 | ✅ | 默认每用户最多 8 个执行中/等待操作，可配置 1–100；超限返回 `operation.busy` |
 | 立即中止 | ✅ | `/abort` 绕过队列和上限，中止生成/压缩并取消旧等待请求 |
 | Conversation Scope | ✅ | runtime、session 目录、队列和 abort 按 `user + direct/group/thread scope` 隔离；scope 目录使用哈希，不泄漏渠道 chat ID；机制见 [Conversation Scope](./concepts/conversation-scope.md) |
@@ -220,7 +220,7 @@
 | Provider 保存确认 | ✅ | 用户绑定草稿、超时、取消、pi 权威校验和原子回滚 |
 | Provider 发现网络边界 | ✅ | 仅公网 HTTPS，拒绝私网、本地、保留地址和重定向 |
 | 认证秘密隔离 | ✅ | API Key 不进入普通消息、slash command、interaction value、Agent prompt 或 session |
-| Extension 信任边界 | 🟡 | 当前假设管理员预装或用户目录中的 Extension 受信；尚无不可信 Extension 沙箱 |
+| Extension 信任边界 | 🟡 | 当前假设管理员预装或用户目录中的 Extension 受信；不可信代码与 Package 管理属于独立安全专项，见[安全文档](./security.md) |
 
 ---
 
@@ -230,13 +230,13 @@
 
 | 能力 | 状态 | 当前边界 |
 |------|------|----------|
-| 自动化测试 | 🟡 | 已覆盖架构依赖、Backend 基础符合性、Provider、认证输入、管理员、CLI、Card、配置和飞书策略；缺真实模型端到端全集 |
-| 稳定 Backend 错误 | 🟡 | model/auth/session/busy/aborted 等已有稳定 code；少量 pi 异常仍归入 backend.unknown |
+| 自动化测试 | 🟡 | 已覆盖架构、基础 conformance、Provider、认证输入、CLI/飞书，并通过本地 OpenAI-compatible HTTP/SSE 走通真实 pi runtime 的流式、abort、Session、模型持久化、Scope 和凭据隔离；外部 OAuth/真实商业模型仍需按环境验证 |
+| 稳定 Backend 错误 | 🟡 | 已处理 pi `stopReason=error` 的 resolve 路径，并将 401/403、模型 404、429/5xx、网络断连、session、busy、aborted 归一化；未知新异常仍安全归入 backend.unknown |
 | 干净构建 | ✅ | `pnpm clean` 后可重新 typecheck/build/test，无旧目录产物 |
 
 ### 非当前基线，但公开或规模化部署时需要
 
-以下不是当前 CLI + 飞书单聊的核心功能缺口：
+以下不是当前 CLI + 飞书的核心功能缺口；其安全前置条件统一见[安全文档](./security.md)：
 
 - 时间窗口请求限流、token/费用配额；
 - 磁盘配额、session/inbox 自动清理；
