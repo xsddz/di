@@ -274,7 +274,6 @@ pi-service/
 | 文档 | 内容 |
 |------|------|
 | [feature-status.md](./feature-status.md) | 功能能力矩阵：已支持、部分支持、待实现和开发优先级 |
-| [security.md](./security.md) | 当前信任边界、明确禁用能力和 Shell/Extension/公开服务等独立安全专项 |
 | [concepts/conversation-scope.md](./concepts/conversation-scope.md) | Conversation Scope 的会话区分、隔离/共享边界和命令语义 |
 | [guides/cli-one-shot.md](./guides/cli-one-shot.md) | DI CLI 一次性任务、内存 session 和原生 pi 对应关系 |
 | [protocols/](./protocols/README.md) | 稳定协议索引：渠道适配、结构化交互和 Agent Backend |

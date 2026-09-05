@@ -2,7 +2,7 @@
 
 本文是当前功能事实索引，只回答：**项目目标需要哪些能力、哪些已经实现、哪些尚未实现或被明确排除**。
 
-详细架构见[平台总览](./overview.md)，稳定边界见[协议索引](./protocols/README.md)，安全信任边界与独立专项见[安全文档](./security.md)，pi 0.84.4 实现关系见 [pi 集成映射](./integrations/pi.md)。当文档冲突时，权威顺序为：代码与测试 → 协议文档 → 本文 → 集成与总览 → 历史设计。
+详细架构见[平台总览](./overview.md)，稳定边界见[协议索引](./protocols/README.md)，pi 0.84.4 实现关系见 [pi 集成映射](./integrations/pi.md)。当文档冲突时，权威顺序为：代码与测试 → 协议文档 → 本文 → 集成与总览 → 历史设计。
 
 ## 状态说明
 
@@ -71,7 +71,7 @@
 | 工作区与附件 | ✅ | 入站附件、导入导出和文件发送均限制到当前用户空间并二次校验 |
 | read/edit/write 工具 | ✅ | 复用 pi 公共工具定义和原有 schema/截断/diff 行为，文件 operations 强制限制在当前用户 workspace，并阻止绝对路径、`..` 与符号链接逃逸 |
 | Agent 访问 `.pi/agent` | ✅ 阻断 | 文件工具不能读取 home 下的 auth.json、models.json、settings.json 等配置和秘密 |
-| bash/powershell 工具 | 🟡 | 当前从 Agent 工具集合安全移除；Shell 执行属于独立安全专项，前置条件见[安全文档](./security.md) |
+| bash/powershell 工具 | 🟡 | 当前从 Agent 工具集合安全移除；Shell 执行的前置条件统一记录在本文安全专项章节 |
 
 > 当前已完成 Session、资源、配置、凭据和 workspace 文件工具隔离。严格多租户仍缺少可安全启用的 shell 执行环境。
 
@@ -210,17 +210,45 @@
 
 ---
 
-## 五、文件与副作用安全
+## 五、安全边界与专项
+
+安全能力不能用提示词、命令黑名单或普通 cwd 设置代替。未具备真实边界的高风险能力必须保持禁用。
+
+### 5.1 已实施的文件、秘密与副作用边界
 
 | 能力 | 状态 | 当前边界 |
 |------|------|----------|
 | 入站附件校验 | ✅ | 数量、单个大小、总大小、base64、MIME 和图片魔数双重校验 |
+| 工作区文件边界 | ✅ | Agent read/edit/write 仅可访问当前用户 workspace，并阻止绝对路径、`..` 和符号链接逃逸 |
 | 文件发送确认 | ✅ | proposal 绑定用户、短时有效、单次使用，并重新校验路径、大小和摘要 |
 | 自动文件外发 | 🚫 | Agent 生成文件后不会自动发送，必须由用户明确请求并确认 |
 | Provider 保存确认 | ✅ | 用户绑定草稿、超时、取消、pi 权威校验和原子回滚 |
 | Provider 发现网络边界 | ✅ | 仅公网 HTTPS，拒绝私网、本地、保留地址和重定向 |
 | 认证秘密隔离 | ✅ | API Key 不进入普通消息、slash command、interaction value、Agent prompt 或 session |
-| Extension 信任边界 | 🟡 | 当前假设管理员预装或用户目录中的 Extension 受信；不可信代码与 Package 管理属于独立安全专项，见[安全文档](./security.md) |
+| 会话范围隔离 | ✅ | direct/group/thread 不复用私聊 session；卡片无法恢复原 Scope 时安全过期 |
+
+### 5.2 明确禁用或受信任前提
+
+| 能力 | 状态 | 当前边界 |
+|------|------|----------|
+| Agent shell | 🚫 | bash、powershell、`!command`、`!!command` 禁用；cwd 和命令黑名单不构成沙箱 |
+| 不可信 Extension | 🟡 | 当前只假设管理员预装或用户目录中的 Extension 受信，尚无不可信代码沙箱 |
+| 用户 Package 管理 | ◇ | 在供应链审核、权限模型和执行隔离完成前，不开放任意 npm/git install/update/remove |
+| Provider 高级字段 | 🟡 | 不整体透传 headers、apiKey、samplingParams、compat、modelOverrides；如接入必须逐字段 allowlist |
+
+### 5.3 待实施的独立安全专项
+
+以下专项不与普通命令功能混合实施；每项需要单独的威胁模型、默认拒绝行为和自动化验收：
+
+1. Shell 执行沙箱：每用户降权进程/容器、文件系统、CPU/内存/进程数/时间、网络和环境变量隔离；
+2. Extension/Package 安全：来源审核、签名或 allowlist、安装权限与独立执行边界；
+3. 公开服务防护：时间窗口限流、token/费用配额、磁盘配额和滥用检测；
+4. 数据生命周期：session/inbox/proposal 清理、归档、删除、备份和恢复；
+5. 可观测与审计：结构化日志、Trace、指标、健康检查和安全审计日志；
+6. 多实例一致性：数据库、分布式锁、队列、proposal/card 状态和凭据协调；
+7. 网络与秘密管理：Secret Store、轮换、最小权限、出站 allowlist 和代理策略。
+
+当前单 daemon、受信部署的 CLI + 飞书形态不要求一次性完成全部专项；进入公开互联网、允许任意代码执行或多实例部署前，对应专项应转为上线前置条件。
 
 ---
 
@@ -236,7 +264,7 @@
 
 ### 非当前基线，但公开或规模化部署时需要
 
-以下不是当前 CLI + 飞书的核心功能缺口；其安全前置条件统一见[安全文档](./security.md)：
+以下不是当前 CLI + 飞书的核心功能缺口；涉及的安全前置条件以第五章为准：
 
 - 时间窗口请求限流、token/费用配额；
 - 磁盘配额、session/inbox 自动清理；
