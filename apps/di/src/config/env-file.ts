@@ -1,5 +1,6 @@
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { randomUUID } from "node:crypto";
+import { access, chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 
 const KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -18,6 +19,35 @@ function parseDoubleQuoted(raw: string): string {
     result += char;
   }
   return result;
+}
+
+function formatEnvValue(value: string): string {
+  if (!value) return '""';
+  if (/[\s#"'\\=\r\n]/.test(value)) {
+    const escaped = value
+      .replace(/\\/g, "\\\\")
+      .replace(/"/g, '\\"')
+      .replace(/\n/g, "\\n")
+      .replace(/\r/g, "\\r")
+      .replace(/\t/g, "\\t");
+    return `"${escaped}"`;
+  }
+  return value;
+}
+
+function lineKey(line: string): string | undefined {
+  const trimmed = line.trim();
+  if (!trimmed || trimmed.startsWith("#")) return undefined;
+  const withoutExport = trimmed.startsWith("export ") ? trimmed.slice(7).trim() : trimmed;
+  const eq = withoutExport.indexOf("=");
+  if (eq <= 0) return undefined;
+  const key = withoutExport.slice(0, eq).trim();
+  return KEY_PATTERN.test(key) ? key : undefined;
+}
+
+/** 默认守护进程环境文件路径：{dataDir}/config/daemon.env */
+export function defaultEnvFilePath(dataDir: string): string {
+  return resolve(dataDir, "config/daemon.env");
 }
 
 /** 解析标准 KEY=VALUE 环境文件；不打印值，不执行插值或命令替换。 */
@@ -75,6 +105,29 @@ export async function loadEnvFile(
   return { path: resolved, env, loadedKeys };
 }
 
+/**
+ * 解析并加载有效环境文件：
+ * 优先级为 已有进程环境变量 > 显式 --env-file > 默认 {dataDir}/config/daemon.env（存在则自动加载）。
+ */
+export async function loadEffectiveEnv(
+  options: { dataDir?: string; envFile?: string },
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): Promise<{ path?: string; explicit: boolean; env: NodeJS.ProcessEnv; loadedKeys: string[] }> {
+  if (options.envFile) {
+    const loaded = await loadEnvFile(options.envFile, baseEnv);
+    return { ...loaded, explicit: true };
+  }
+  const dataDir = resolve(options.dataDir ?? baseEnv.PI_SERVICE_DATA_DIR ?? "./data");
+  const candidate = defaultEnvFilePath(dataDir);
+  try {
+    await access(candidate);
+  } catch {
+    return { explicit: false, env: { ...baseEnv }, loadedKeys: [] };
+  }
+  const loaded = await loadEnvFile(candidate, baseEnv);
+  return { ...loaded, explicit: false };
+}
+
 /** 将环境文件中未在当前进程设置的键注入 process.env（供底层 SDK 如 ModelRuntime 读取）。 */
 export async function applyEnvFileToProcess(filePath: string): Promise<{ path: string; loadedKeys: string[] }> {
   const loaded = await loadEnvFile(filePath, process.env);
@@ -82,4 +135,95 @@ export async function applyEnvFileToProcess(filePath: string): Promise<{ path: s
     process.env[key] = loaded.env[key];
   }
   return { path: loaded.path, loadedKeys: loaded.loadedKeys };
+}
+
+/** 自动加载显式 --env-file 或存在的默认 {dataDir}/config/daemon.env 到 process.env。 */
+export async function applyEffectiveEnvToProcess(
+  options: { dataDir?: string; envFile?: string },
+): Promise<{ path?: string; explicit: boolean; loadedKeys: string[] }> {
+  const loaded = await loadEffectiveEnv(options, process.env);
+  for (const key of loaded.loadedKeys) {
+    process.env[key] = loaded.env[key];
+  }
+  return { path: loaded.path, explicit: loaded.explicit, loadedKeys: loaded.loadedKeys };
+}
+
+/**
+ * 原子更新环境文件（0600 权限）：原地更新已有键、追加新键、保留无关注释与自定义变量。
+ */
+export async function upsertEnvFile(filePath: string, updates: Record<string, string>): Promise<string> {
+  const resolved = resolve(filePath);
+  for (const key of Object.keys(updates)) {
+    if (!KEY_PATTERN.test(key)) throw new Error(`环境变量名无效: ${key}`);
+  }
+  let existing = "";
+  try {
+    existing = await readFile(resolved, "utf-8");
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
+      throw new Error(`无法读取环境文件 ${resolved}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  if (existing) parseEnvFile(existing);
+
+  const remaining = new Map(Object.entries(updates));
+  const lines = existing ? existing.replace(/\r\n/g, "\n").split("\n") : [];
+  if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+
+  const nextLines = lines.map((line) => {
+    const key = lineKey(line);
+    if (key && remaining.has(key)) {
+      const value = remaining.get(key)!;
+      remaining.delete(key);
+      return `${key}=${formatEnvValue(value)}`;
+    }
+    return line;
+  });
+
+  for (const [key, value] of remaining) {
+    nextLines.push(`${key}=${formatEnvValue(value)}`);
+  }
+
+  await mkdir(dirname(resolved), { recursive: true });
+  const tmp = `${resolved}.${randomUUID()}.tmp`;
+  const body = nextLines.length > 0 ? `${nextLines.join("\n")}\n` : "";
+  await writeFile(tmp, body, { encoding: "utf-8", mode: 0o600 });
+  await chmod(tmp, 0o600).catch(() => undefined);
+  await rename(tmp, resolved);
+  return resolved;
+}
+
+/** 从环境文件中原子删除指定键（保留注释与其他键），返回实际移除的键列表。 */
+export async function removeEnvFileKeys(filePath: string, keys: string[]): Promise<string[]> {
+  const resolved = resolve(filePath);
+  const targets = new Set(keys);
+  let existing: string;
+  try {
+    existing = await readFile(resolved, "utf-8");
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return [];
+    throw new Error(`无法读取环境文件 ${resolved}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  parseEnvFile(existing);
+
+  const removed: string[] = [];
+  const lines = existing.replace(/\r\n/g, "\n").split("\n");
+  if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+
+  const kept = lines.filter((line) => {
+    const key = lineKey(line);
+    if (key && targets.has(key)) {
+      removed.push(key);
+      return false;
+    }
+    return true;
+  });
+
+  if (removed.length === 0) return [];
+  const tmp = `${resolved}.${randomUUID()}.tmp`;
+  const body = kept.length > 0 ? `${kept.join("\n")}\n` : "";
+  await writeFile(tmp, body, { encoding: "utf-8", mode: 0o600 });
+  await chmod(tmp, 0o600).catch(() => undefined);
+  await rename(tmp, resolved);
+  return removed;
 }

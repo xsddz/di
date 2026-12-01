@@ -19,11 +19,11 @@ function run(args, options = {}) {
 
 try {
   const help = run(["--help"]);
-  if (!help.includes("daemon") || !help.includes("init") || !help.includes("doctor")) {
-    throw new Error("binary help does not contain init, doctor, and daemon commands");
+  if (!help.includes("daemon") || !help.includes("init") || !help.includes("doctor") || !help.includes("channel")) {
+    throw new Error("binary help does not contain init, doctor, channel, and daemon commands");
   }
 
-  // 1. Standalone init + global provider/auth/default model + doctor
+  // 1. Standalone init + multi-bot channel CLI + global provider/auth/default model + auto-loaded doctor
   run(["init", "--data-dir", dataDir]);
   run([
     "--data-dir", dataDir,
@@ -36,9 +36,26 @@ try {
     { input: "binary-smoke-only\n" },
   );
   run(["--data-dir", dataDir, "admin", "model", "default", "smoke/smoke-model"]);
-  const envFile = join(dataDir, "config", "daemon.env");
-  writeFileSync(envFile, "FEISHU_DEFAULT_APP_ID=cli_smoke\nFEISHU_DEFAULT_APP_SECRET=sec_smoke\n", { mode: 0o600 });
-  const doctorOut = run(["doctor", "--data-dir", dataDir, "--env-file", envFile]);
+  run(
+    ["--data-dir", dataDir, "channel", "feishu", "auth", "default", "--app-id", "cli_smoke", "--secret-stdin"],
+    { input: "sec_smoke\n" },
+  );
+  run(
+    [
+      "--data-dir", dataDir, "channel", "feishu", "add", "reviewer",
+      "--description", "Smoke Reviewer",
+      "--group-mode", "mention",
+      "--default-model", "smoke/smoke-model",
+      "--app-id", "cli_reviewer", "--secret-stdin",
+    ],
+    { input: "sec_reviewer\n" },
+  );
+  const channelList = run(["--data-dir", dataDir, "channel", "feishu", "list"]);
+  if (!channelList.includes("default") || !channelList.includes("reviewer")) {
+    throw new Error(`binary channel list missing expected instances:\n${channelList}`);
+  }
+  // doctor auto-loads {dataDir}/config/daemon.env without explicit --env-file
+  const doctorOut = run(["doctor", "--data-dir", dataDir]);
   if (!doctorOut.includes("检查通过")) {
     throw new Error(`binary doctor did not pass:\n${doctorOut}`);
   }

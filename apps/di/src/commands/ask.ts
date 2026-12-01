@@ -4,7 +4,7 @@ import { basename, resolve } from "node:path";
 import type { Command } from "commander";
 import { PiService, type IncomingAttachment, type OutgoingMessage } from "@di/core";
 import { CliAdapter } from "../channels/cli/cli-adapter.js";
-import { applyEnvFileToProcess } from "../config/env-file.js";
+import { applyEffectiveEnvToProcess } from "../config/env-file.js";
 
 const MAX_STDIN_BYTES = 10 * 1024 * 1024;
 const MAX_ATTACHMENTS = 5;
@@ -83,10 +83,9 @@ export function registerAskCommand(program: Command): void {
       thinking?: string;
       file?: string[];
     }) {
-      if (options.envFile) {
-        await applyEnvFileToProcess(options.envFile);
-      }
       const globals = this.optsWithGlobals() as { dataDir?: string };
+      const dataDir = options.dataDir ?? globals.dataDir;
+      await applyEffectiveEnvToProcess({ dataDir, envFile: options.envFile });
       const hasPipe = !stdin.isTTY;
       const shouldReadStdin = Boolean(options.stdin) || hasPipe;
       if (options.stdin && stdin.isTTY) throw new Error("--stdin 需要管道或重定向输入。");
@@ -97,7 +96,7 @@ export function registerAskCommand(program: Command): void {
       if (!prompt && attachments.length === 0) throw new Error("缺少消息内容或附件。请提供参数、stdin 或 --file。");
 
       const service = new PiService({
-        dataDir: options.dataDir ?? globals.dataDir,
+        dataDir,
         sessionMode: options.session === false ? "memory" : "persistent",
       });
       const cli = new CliAdapter({ message: prompt, output: options.json ? "json" : "text", attachments });

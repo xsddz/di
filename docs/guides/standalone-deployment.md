@@ -144,43 +144,68 @@ di admin auth list
    - 回调配置启用卡片回传交互：`card.action.trigger`；
 4. 发布应用版本，记录 `App ID` 与 `App Secret`。
 
-### 2. 写入守护进程环境文件
+### 2. 录入飞书凭据并实测连通性
 
-凭据不写入 `service.json`，而是通过环境变量或受保护的 `daemon.env` 文件注入：
+凭据不写入 `service.json`，而是安全写入 `0600` 权限的 `/var/lib/di/config/daemon.env`（`di daemon`、`di doctor`、`di ask` 在未传 `--env-file` 时会自动加载该文件；进程显式环境变量优先级最高）：
 
 ```bash
-cp /var/lib/di/config/daemon.env.example /var/lib/di/config/daemon.env
-chmod 600 /var/lib/di/config/daemon.env
+# 交互终端无回显录入 App ID 与 App Secret，并立即向飞书开放平台校验有效性
+di --data-dir /var/lib/di channel feishu auth default --verify
+
+# 非交互脚本环境可通过 --app-id + --secret-stdin / --secret-from-env 录入：
+# printf '%s' "$FEISHU_SECRET" | di --data-dir /var/lib/di channel feishu auth default \
+#   --app-id cli_xxxxxxxxxxxxxxxx --secret-stdin --verify
 ```
 
-编辑 `/var/lib/di/config/daemon.env`，填入飞书凭据：
+### 3. 配置多个飞书机器人与角色差异化（可选）
 
-```ini
-PI_SERVICE_DATA_DIR=/var/lib/di
-FEISHU_DEFAULT_APP_ID=cli_xxxxxxxxxxxxxxxx
-FEISHU_DEFAULT_APP_SECRET=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+单个 `di daemon` 可同时运行多个飞书机器人，每个机器人支持独立群聊策略、服务区域（`feishu` / `lark`）以及专属角色设定（备注、默认模型、附加角色提示词、默认工具集和初始资源模板目录）：
+
+```bash
+# 方式一：交互式向导（按步骤问答录入策略与凭据）
+di --data-dir /var/lib/di channel feishu add
+
+# 方式二：命令行直接添加一个只读代码评审机器人
+di --data-dir /var/lib/di channel feishu add reviewer \
+  --description "研发代码评审助手" \
+  --group-mode mention \
+  --default-model anthropic/claude-sonnet-4-5 \
+  --system-prompt "你是严谨的代码审查专家，优先关注安全边界、并发风险和边界条件。" \
+  --default-tools read,grep,find,ls \
+  --verify
+
+# 常用多机器人运维命令
+di --data-dir /var/lib/di channel feishu list              # 查看全部实例与凭据状态
+di --data-dir /var/lib/di channel feishu test              # 实测所有已启用实例凭据
+di --data-dir /var/lib/di channel feishu update reviewer --group-mode open
+di --data-dir /var/lib/di channel feishu disable reviewer  # 暂不停删数据
+di --data-dir /var/lib/di channel feishu enable reviewer
+di --data-dir /var/lib/di channel feishu remove reviewer --purge-env
 ```
+
+- 每个机器人的用户在首次私聊发送 `/init <账号名称>` 时会自动套用该实例的 `defaultModel`、`systemPrompt`（受管 `APPEND_SYSTEM.md`）、`defaultTools` 与 `templateDir`（仅复制目标尚不存在的文件，不覆盖用户自定义）。
+- 如果 `di daemon` 已经在运行，增删或修改机器人后只需向守护进程发送 `SIGHUP`（例如 `sudo systemctl reload di` 或 `kill -HUP <pid>`），DI 会增量对账：新增实例立刻上线、停用实例优雅断开、**未变更的机器人与在线对话完全不断线**。
 
 ---
 
 ## 五、部署自检与本地对话验证
 
-1. 运行自检，确认数据目录、`service.json`、全局模型/凭据及飞书环境变量全部通过：
+1. 运行自检（加 `--probe` 可同时联网实测所有已启用飞书实例凭据）：
 
    ```bash
-   di doctor --data-dir /var/lib/di --env-file /var/lib/di/config/daemon.env
+   di doctor --data-dir /var/lib/di --probe
    ```
 
 2. 在启动飞书前，先用本地一次性 CLI 验证真实模型连通：
 
    ```bash
-   di ask --data-dir /var/lib/di --env-file /var/lib/di/config/daemon.env --no-session "你好，请简短回复：连接成功"
+   di ask --data-dir /var/lib/di --no-session "你好，请简短回复：连接成功"
    ```
 
-3. 前台试启动飞书守护进程，确认日志输出 `WebSocket 长连接已建立`：
+3. 前台试启动飞书守护进程（自动加载 `/var/lib/di/config/daemon.env`），确认日志输出 `WebSocket 长连接已建立`：
 
    ```bash
-   di daemon --data-dir /var/lib/di --env-file /var/lib/di/config/daemon.env
+   di daemon --data-dir /var/lib/di
    ```
 
 按 `Ctrl+C` 可优雅退出。
@@ -212,8 +237,9 @@ FEISHU_DEFAULT_APP_SECRET=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
    User=di
    Group=di
    WorkingDirectory=/var/lib/di
-   EnvironmentFile=/var/lib/di/config/daemon.env
+   EnvironmentFile=-/var/lib/di/config/daemon.env
    ExecStart=/usr/local/bin/di daemon --data-dir /var/lib/di
+   ExecReload=/bin/kill -HUP $MAINPID
    Restart=on-failure
    RestartSec=5
    NoNewPrivileges=true
@@ -228,6 +254,8 @@ FEISHU_DEFAULT_APP_SECRET=xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
    sudo systemctl daemon-reload
    sudo systemctl enable --now di
    sudo systemctl status di
+   # 新增或修改飞书机器人后平滑增量重载（不影响其他在线机器人）
+   sudo systemctl reload di
    journalctl -u di -f
    ```
 

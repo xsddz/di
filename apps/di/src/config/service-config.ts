@@ -1,5 +1,20 @@
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, resolve } from "node:path";
+import type { ChannelInstanceProfile } from "@di/core";
+
+export const FEISHU_INSTANCE_NAME_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
+export const ENV_VAR_NAME_PATTERN = /^[A-Z][A-Z0-9_]*$/;
+export const ALLOWED_DEFAULT_TOOLS = [
+  "read",
+  "bash",
+  "powershell",
+  "edit",
+  "write",
+  "grep",
+  "find",
+  "ls",
+] as const;
 
 export interface FeishuInstanceConfig {
   enabled: boolean;
@@ -8,6 +23,11 @@ export interface FeishuInstanceConfig {
   appIdEnv: string;
   appSecretEnv: string;
   domain?: "feishu" | "lark";
+  description?: string;
+  defaultModel?: string;
+  systemPrompt?: string;
+  defaultTools?: string[];
+  templateDir?: string;
 }
 
 export interface ServiceConfig {
@@ -22,16 +42,21 @@ export interface ServiceConfigInput {
   maxPendingOperationsPerUser?: number;
 }
 
-interface FeishuFileConfig {
+export interface FeishuFileConfig {
   enabled?: boolean;
   groupMode?: "disabled" | "mention" | "open";
   replyInThread?: boolean;
   appIdEnv?: string;
   appSecretEnv?: string;
   domain?: "feishu" | "lark";
+  description?: string;
+  defaultModel?: string;
+  systemPrompt?: string;
+  defaultTools?: string[];
+  templateDir?: string;
 }
 
-interface ServiceFileShape {
+export interface ServiceFileShape {
   agent?: { maxPendingOperationsPerUser?: number };
   channels?: { feishu?: { instances?: Record<string, FeishuFileConfig> } };
 }
@@ -40,7 +65,20 @@ const ROOT_KEYS = new Set(["agent", "channels"]);
 const AGENT_KEYS = new Set(["maxPendingOperationsPerUser"]);
 const CHANNEL_KEYS = new Set(["feishu"]);
 const FEISHU_KEYS = new Set(["instances"]);
-const FEISHU_INSTANCE_KEYS = new Set(["enabled", "groupMode", "replyInThread", "appIdEnv", "appSecretEnv", "domain"]);
+const FEISHU_INSTANCE_KEYS = new Set([
+  "enabled",
+  "groupMode",
+  "replyInThread",
+  "appIdEnv",
+  "appSecretEnv",
+  "domain",
+  "description",
+  "defaultModel",
+  "systemPrompt",
+  "defaultTools",
+  "templateDir",
+]);
+const ALLOWED_TOOL_SET = new Set<string>(ALLOWED_DEFAULT_TOOLS);
 
 function assertObject(value: unknown, label: string): asserts value is Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${label} 必须是 JSON 对象。`);
@@ -58,6 +96,20 @@ function parsePositiveInteger(value: string | undefined, name: string): number |
   return parsed;
 }
 
+export function validateFeishuInstanceName(id: string): void {
+  if (!FEISHU_INSTANCE_NAME_PATTERN.test(id)) {
+    throw new Error(`飞书实例名称无效: ${id}（须为 1–32 个小写字母、数字、下划线或连字符，且以小写字母开头）`);
+  }
+}
+
+export function defaultFeishuEnvNames(id: string): { appIdEnv: string; appSecretEnv: string } {
+  const prefix = `FEISHU_${id.replace(/-/g, "_").toUpperCase()}`;
+  return {
+    appIdEnv: `${prefix}_APP_ID`,
+    appSecretEnv: `${prefix}_APP_SECRET`,
+  };
+}
+
 function validateInstance(value: unknown, label: string): FeishuFileConfig {
   assertObject(value, label);
   rejectUnknown(value, FEISHU_INSTANCE_KEYS, label);
@@ -66,8 +118,41 @@ function validateInstance(value: unknown, label: string): FeishuFileConfig {
   if (value.groupMode !== undefined && !["disabled", "mention", "open"].includes(String(value.groupMode))) throw new Error(`${label}.groupMode 无效。`);
   if (value.domain !== undefined && !["feishu", "lark"].includes(String(value.domain))) throw new Error(`${label}.domain 无效（仅支持 feishu 或 lark）。`);
   for (const key of ["appIdEnv", "appSecretEnv"] as const) {
-    if (value[key] !== undefined && (typeof value[key] !== "string" || !/^[A-Z][A-Z0-9_]*$/.test(value[key]))) {
+    if (value[key] !== undefined && (typeof value[key] !== "string" || !ENV_VAR_NAME_PATTERN.test(value[key]))) {
       throw new Error(`${label}.${key} 必须是环境变量名称。`);
+    }
+  }
+  if (value.description !== undefined) {
+    if (typeof value.description !== "string" || value.description.trim().length === 0 || value.description.trim().length > 120) {
+      throw new Error(`${label}.description 必须是 1 到 120 字符的非空字符串。`);
+    }
+  }
+  if (value.defaultModel !== undefined) {
+    if (typeof value.defaultModel !== "string") throw new Error(`${label}.defaultModel 必须是字符串。`);
+    const trimmed = value.defaultModel.trim();
+    const slash = trimmed.indexOf("/");
+    if (slash <= 0 || slash === trimmed.length - 1 || /\s/.test(trimmed)) {
+      throw new Error(`${label}.defaultModel 格式无效（应为 <provider>/<modelId>）。`);
+    }
+  }
+  if (value.systemPrompt !== undefined) {
+    if (typeof value.systemPrompt !== "string" || value.systemPrompt.trim().length === 0 || value.systemPrompt.length > 8000) {
+      throw new Error(`${label}.systemPrompt 必须是 1 到 8000 字符的非空字符串。`);
+    }
+  }
+  if (value.defaultTools !== undefined) {
+    if (!Array.isArray(value.defaultTools) || value.defaultTools.length === 0) {
+      throw new Error(`${label}.defaultTools 必须是非空工具名数组。`);
+    }
+    for (const tool of value.defaultTools) {
+      if (typeof tool !== "string" || !ALLOWED_TOOL_SET.has(tool)) {
+        throw new Error(`${label}.defaultTools 包含不支持的工具: ${String(tool)}（支持: ${ALLOWED_DEFAULT_TOOLS.join(", ")}）`);
+      }
+    }
+  }
+  if (value.templateDir !== undefined) {
+    if (typeof value.templateDir !== "string" || value.templateDir.trim().length === 0) {
+      throw new Error(`${label}.templateDir 必须是非空目录路径。`);
     }
   }
   return value as FeishuFileConfig;
@@ -90,21 +175,46 @@ function validateFile(value: unknown): ServiceFileShape {
   if (value.channels.feishu.instances === undefined) return value as ServiceFileShape;
   assertObject(value.channels.feishu.instances, "service.json.channels.feishu.instances");
   for (const [id, instance] of Object.entries(value.channels.feishu.instances)) {
-    if (!/^[a-z][a-z0-9_-]{0,31}$/.test(id)) throw new Error(`飞书实例名称无效: ${id}`);
+    validateFeishuInstanceName(id);
     validateInstance(instance, `service.json.channels.feishu.instances.${id}`);
   }
   return value as ServiceFileShape;
 }
 
 function resolvedInstance(id: string, value: FeishuFileConfig): FeishuInstanceConfig {
-  const prefix = `FEISHU_${id.replace(/-/g, "_").toUpperCase()}`;
+  const defaults = defaultFeishuEnvNames(id);
   return {
     enabled: value.enabled ?? false,
     groupMode: value.groupMode ?? "disabled",
     replyInThread: value.replyInThread ?? true,
-    appIdEnv: value.appIdEnv ?? `${prefix}_APP_ID`,
-    appSecretEnv: value.appSecretEnv ?? `${prefix}_APP_SECRET`,
+    appIdEnv: value.appIdEnv ?? defaults.appIdEnv,
+    appSecretEnv: value.appSecretEnv ?? defaults.appSecretEnv,
     ...(value.domain ? { domain: value.domain } : {}),
+    ...(value.description?.trim() ? { description: value.description.trim() } : {}),
+    ...(value.defaultModel?.trim() ? { defaultModel: value.defaultModel.trim() } : {}),
+    ...(value.systemPrompt?.trim() ? { systemPrompt: value.systemPrompt.trim() } : {}),
+    ...(value.defaultTools?.length ? { defaultTools: [...new Set(value.defaultTools)] } : {}),
+    ...(value.templateDir?.trim() ? { templateDir: value.templateDir.trim() } : {}),
+  };
+}
+
+/** 将飞书实例配置映射为 Core 渠道无关的 ChannelInstanceProfile（相对 templateDir 相对 {dataDir}/config 解析）。 */
+export function resolveFeishuInstanceProfile(
+  dataDir: string,
+  instance?: FeishuInstanceConfig,
+): ChannelInstanceProfile | undefined {
+  if (!instance) return undefined;
+  const templateDir = instance.templateDir
+    ? (isAbsolute(instance.templateDir) ? instance.templateDir : resolve(dataDir, "config", instance.templateDir))
+    : undefined;
+  if (!instance.defaultModel && !instance.systemPrompt && !instance.defaultTools?.length && !templateDir) {
+    return undefined;
+  }
+  return {
+    ...(instance.defaultModel ? { defaultModel: instance.defaultModel } : {}),
+    ...(instance.systemPrompt ? { systemPrompt: instance.systemPrompt } : {}),
+    ...(instance.defaultTools?.length ? { defaultTools: instance.defaultTools } : {}),
+    ...(templateDir ? { templateDir } : {}),
   };
 }
 
@@ -117,14 +227,82 @@ export function resolveServicePaths(input: ServiceConfigInput = {}, env: NodeJS.
   return { dataDir, configPath };
 }
 
+export async function readRawServiceFile(configPath: string): Promise<{ exists: boolean; data: ServiceFileShape }> {
+  try {
+    const parsed = JSON.parse(await readFile(configPath, "utf8")) as unknown;
+    return { exists: true, data: validateFile(parsed) };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+      return { exists: false, data: {} };
+    }
+    throw new Error(`无法加载服务配置 ${configPath}: ${error instanceof Error ? error.message : String(error)}`);
+  }
+}
+
+export async function writeServiceFileAtomic(configPath: string, data: ServiceFileShape): Promise<void> {
+  validateFile(data);
+  await mkdir(dirname(configPath), { recursive: true });
+  const tmp = `${configPath}.${randomUUID()}.tmp`;
+  await writeFile(tmp, `${JSON.stringify(data, null, 2)}\n`, "utf8");
+  await rename(tmp, configPath);
+}
+
+/** 原子新增或更新 service.json 中的单个飞书实例配置。 */
+export async function mutateFeishuInstanceConfig(
+  input: ServiceConfigInput,
+  instanceId: string,
+  updater: (current: FeishuFileConfig | undefined) => FeishuFileConfig | undefined,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<{
+  configPath: string;
+  previous?: FeishuInstanceConfig;
+  current?: FeishuInstanceConfig;
+  allInstances: Record<string, FeishuInstanceConfig>;
+}> {
+  validateFeishuInstanceName(instanceId);
+  const { configPath } = resolveServicePaths(input, env);
+  const { data } = await readRawServiceFile(configPath);
+  const existingInstances = { ...(data.channels?.feishu?.instances ?? {}) };
+  const previousRaw = existingInstances[instanceId];
+  const previous = previousRaw ? resolvedInstance(instanceId, previousRaw) : undefined;
+  const nextRaw = updater(previousRaw ? structuredClone(previousRaw) : undefined);
+
+  if (nextRaw === undefined) {
+    delete existingInstances[instanceId];
+  } else {
+    // 清理 undefined 键，避免落盘脏字段
+    const cleaned = Object.fromEntries(
+      Object.entries(nextRaw).filter(([, value]) => value !== undefined),
+    ) as FeishuFileConfig;
+    existingInstances[instanceId] = cleaned;
+  }
+
+  const nextFile: ServiceFileShape = {
+    agent: data.agent ?? { maxPendingOperationsPerUser: 8 },
+    channels: {
+      ...(data.channels ?? {}),
+      feishu: {
+        ...(data.channels?.feishu ?? {}),
+        instances: existingInstances,
+      },
+    },
+  };
+  await writeServiceFileAtomic(configPath, nextFile);
+
+  const allInstances = Object.fromEntries(
+    Object.entries(existingInstances).map(([id, value]) => [id, resolvedInstance(id, value)]),
+  );
+  return {
+    configPath,
+    previous,
+    current: allInstances[instanceId],
+    allInstances,
+  };
+}
+
 export async function loadServiceConfig(input: ServiceConfigInput = {}, env: NodeJS.ProcessEnv = process.env): Promise<ServiceConfig> {
   const { dataDir, configPath } = resolveServicePaths(input, env);
-  let file: ServiceFileShape = {};
-  try {
-    file = validateFile(JSON.parse(await readFile(configPath, "utf8")));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw new Error(`无法加载服务配置 ${configPath}: ${error instanceof Error ? error.message : String(error)}`);
-  }
+  const { data: file } = await readRawServiceFile(configPath);
   const instances = Object.fromEntries(
     Object.entries(file.channels?.feishu?.instances ?? {}).map(([id, value]) => [id, resolvedInstance(id, value)]),
   );

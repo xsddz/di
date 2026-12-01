@@ -2,6 +2,7 @@
 import { Command } from "commander";
 import { registerAdminCommand } from "./commands/admin.js";
 import { registerAskCommand } from "./commands/ask.js";
+import { registerChannelCommand } from "./commands/channel.js";
 import { registerDaemonCommand } from "./commands/daemon.js";
 import { registerDoctorCommand } from "./commands/doctor.js";
 import { registerInitCommand } from "./commands/init.js";
@@ -18,6 +19,7 @@ program
 
 registerInitCommand(program);
 registerDoctorCommand(program);
+registerChannelCommand(program);
 registerAskCommand(program);
 registerDaemonCommand(program);
 registerAdminCommand(program);

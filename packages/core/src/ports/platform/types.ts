@@ -12,6 +12,18 @@ export interface ConversationScope {
   id: string;
 }
 
+/** 渠道无关的接入实例角色配置；用于不同机器人/接入点差异化默认模型、角色提示词、工具集和初始资源。 */
+export interface ChannelInstanceProfile {
+  /** 可选：该接入实例的默认模型（"provider/modelId"）；优先于全局默认模型，不覆盖用户已保存的个人默认模型。 */
+  defaultModel?: string;
+  /** 可选：该接入实例的角色/附加系统提示词；自动同步到用户 agentDir 的受管 APPEND_SYSTEM.md。 */
+  systemPrompt?: string;
+  /** 可选：该接入实例的默认工具集；仅在用户尚未显式配置 settings.json.defaultTools 时初始化。 */
+  defaultTools?: string[];
+  /** 可选：该接入实例的新用户资源模板目录（如 AGENTS.md、skills、prompts）；仅复制目标尚不存在的普通文件。 */
+  templateDir?: string;
+}
+
 interface IncomingBase {
   /** 渠道标识，如 "feishu" / "slack" / "discord" */
   platform: string;

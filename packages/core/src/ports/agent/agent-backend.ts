@@ -78,6 +78,8 @@ export interface OpenUserRuntimeInput {
   agentDir: string;
   /** 省略时保持旧版每用户默认会话范围。 */
   conversationScope?: ConversationScope;
+  /** 可选：接入实例级默认模型（"provider/modelId"）；仅在用户尚未持久化有效默认模型时生效。 */
+  preferredDefaultModel?: string;
 }
 
 /** Core 依赖的稳定 Agent 引擎端口；不暴露 pi SDK 类型。 */

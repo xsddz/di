@@ -1316,6 +1316,7 @@ export class CommandService {
     text: string,
     requestContext?: PlatformRequestContext,
     conversationScope?: ConversationScope,
+    preferredDefaultModel?: string,
   ): Promise<CommandResult> {
     const trimmed = text.trim();
     if (!this.isCommand(trimmed)) throw new Error("not a command");
@@ -1342,6 +1343,7 @@ export class CommandService {
       workspaceDir: this.userSpace.workspace(user.userId),
       agentDir: this.userSpace.agentDir(user.userId),
       conversationScope,
+      preferredDefaultModel,
     });
     return def.run({ user, args, chat: runtime, userSpace: this.userSpace, requestContext });
   }

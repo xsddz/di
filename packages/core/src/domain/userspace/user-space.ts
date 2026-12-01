@@ -5,14 +5,16 @@
  * - /{dataDir}/homes/{userId}/.pi/agent/   pi 配置、会话、认证
  * - /{dataDir}/homes/{userId}/workspace/   对话中文件操作的默认 cwd
  */
-import { createHash } from "node:crypto";
-import { lstat, mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
-import type { ConversationScope } from "../../ports/platform/types.js";
+import { createHash, randomUUID } from "node:crypto";
+import { access, chmod, copyFile, lstat, mkdir, readdir, readFile, realpath, rename, stat, unlink, writeFile } from "node:fs/promises";
+import type { ChannelInstanceProfile, ConversationScope } from "../../ports/platform/types.js";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 
 const AGENT_SUBDIRS = ["sessions", "skills", "extensions", "prompts", "themes"];
 const MAX_OUTGOING_FILE_BYTES = 20 * 1024 * 1024;
 const MAX_LISTED_FILES = 100;
+const MANAGED_SYSTEM_PROMPT_MARKER = "<!-- di:managed-instance-system-prompt -->\n";
+const MAX_TEMPLATE_FILES = 200;
 
 export class UserSpace {
   constructor(private readonly dataDir: string) {}
@@ -70,6 +72,103 @@ export class UserSpace {
     await Promise.all(AGENT_SUBDIRS.map((d) => mkdir(resolve(agentDir, d), { recursive: true })));
     await mkdir(this.workspace(userId), { recursive: true });
     await mkdir(this.inbox(userId), { recursive: true });
+  }
+
+  /**
+   * 应用接入实例角色模板到用户家目录：
+   * - templateDir：仅复制目标尚不存在的普通文件（跳过符号链接，不覆盖用户自定义）；
+   * - systemPrompt：以受管标记同步到 agentDir/APPEND_SYSTEM.md（不覆盖用户手工移除标记后的文件）；
+   * - defaultTools：仅在用户 settings.json 尚未设置 defaultTools 时初始化。
+   */
+  async applyInstanceProfile(userId: string, profile?: ChannelInstanceProfile): Promise<void> {
+    const agentDir = this.agentDir(userId);
+    const appendPromptPath = resolve(agentDir, "APPEND_SYSTEM.md");
+
+    // 1. 同步受管 systemPrompt
+    const promptBody = profile?.systemPrompt?.trim();
+    let existingPrompt: string | undefined;
+    try {
+      existingPrompt = await readFile(appendPromptPath, "utf-8");
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+    }
+
+    if (promptBody) {
+      const desired = `${MANAGED_SYSTEM_PROMPT_MARKER}${promptBody}\n`;
+      if (existingPrompt === undefined || existingPrompt.startsWith(MANAGED_SYSTEM_PROMPT_MARKER)) {
+        if (existingPrompt !== desired) {
+          const tmp = `${appendPromptPath}.${randomUUID()}.tmp`;
+          await writeFile(tmp, desired, { encoding: "utf-8", mode: 0o600 });
+          await chmod(tmp, 0o600).catch(() => undefined);
+          await rename(tmp, appendPromptPath);
+        }
+      }
+    } else if (existingPrompt !== undefined && existingPrompt.startsWith(MANAGED_SYSTEM_PROMPT_MARKER)) {
+      await unlink(appendPromptPath).catch(() => undefined);
+    }
+
+    // 2. 初始化默认工具集（不覆盖用户已有的 defaultTools 配置）
+    if (profile?.defaultTools && profile.defaultTools.length > 0) {
+      const settingsPath = resolve(agentDir, "settings.json");
+      let current: Record<string, unknown> = {};
+      let parseFailed = false;
+      try {
+        const raw = await readFile(settingsPath, "utf-8");
+        const parsed = JSON.parse(raw) as unknown;
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          current = parsed as Record<string, unknown>;
+        } else {
+          parseFailed = true;
+        }
+      } catch (error) {
+        if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
+          parseFailed = true;
+        }
+      }
+      if (!parseFailed && current.defaultTools === undefined) {
+        const next = { ...current, defaultTools: [...new Set(profile.defaultTools)] };
+        const tmp = `${settingsPath}.${randomUUID()}.tmp`;
+        await writeFile(tmp, `${JSON.stringify(next, null, 2)}\n`, { encoding: "utf-8", mode: 0o600 });
+        await chmod(tmp, 0o600).catch(() => undefined);
+        await rename(tmp, settingsPath);
+      }
+    }
+
+    // 3. 复制资源模板目录（不跟随符号链接、不覆盖用户已存在的文件）
+    if (profile?.templateDir) {
+      const templateRoot = resolve(profile.templateDir);
+      let rootInfo;
+      try {
+        rootInfo = await stat(templateRoot);
+      } catch {
+        rootInfo = undefined;
+      }
+      if (rootInfo?.isDirectory()) {
+        let copied = 0;
+        const copyTree = async (srcDir: string, destDir: string): Promise<void> => {
+          for (const entry of await readdir(srcDir, { withFileTypes: true })) {
+            if (copied >= MAX_TEMPLATE_FILES) return;
+            if (entry.isSymbolicLink()) continue;
+            const srcPath = resolve(srcDir, entry.name);
+            const destPath = resolve(destDir, entry.name);
+            if (!this.isInsideHome(userId, destPath)) continue;
+            if (entry.isDirectory()) {
+              await mkdir(destPath, { recursive: true });
+              await copyTree(srcPath, destPath);
+            } else if (entry.isFile()) {
+              try {
+                await access(destPath);
+              } catch {
+                await mkdir(dirname(destPath), { recursive: true });
+                await copyFile(srcPath, destPath);
+                copied += 1;
+              }
+            }
+          }
+        };
+        await copyTree(templateRoot, agentDir);
+      }
+    }
   }
 
   /** 列出工作区普通文件，不跟随符号链接，最近修改优先 */

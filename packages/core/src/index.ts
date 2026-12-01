@@ -44,6 +44,7 @@ export type {
 export type {
   PlatformAdapter,
   PlatformCapabilities,
+  ChannelInstanceProfile,
   ConversationScope,
   PlatformMessageHandler,
   PlatformRequestContext,

@@ -131,14 +131,14 @@ pnpm dev admin model default anthropic/claude-sonnet-4-5
 # pnpm dev admin auth set my-proxy
 # pnpm dev admin model default my-proxy/gpt-4o
 
-# 3. 准备飞书凭据并自检
-cp data/config/daemon.env.example data/config/daemon.env
-chmod 600 data/config/daemon.env
-# 填入 FEISHU_DEFAULT_APP_ID 和 FEISHU_DEFAULT_APP_SECRET 后执行：
-pnpm dev doctor --env-file data/config/daemon.env
+# 3. 录入飞书凭据并联网校验（自动写入 0600 权限 data/config/daemon.env）
+pnpm dev channel feishu auth default --verify
+# 如需添加更多机器人（支持交互式向导、专属默认模型、角色提示词和工具集）：
+# pnpm dev channel feishu add research --group-mode mention --description "研发助手"
 
-# 4. 启动飞书守护进程
-pnpm dev daemon --env-file data/config/daemon.env
+# 4. 部署自检并启动飞书守护进程（自动加载 data/config/daemon.env，支持 SIGHUP 增量热重载）
+pnpm dev doctor --probe
+pnpm dev daemon
 ```
 
 完整的单文件独立部署、`systemd` / `launchd` 守护模板与飞书接入步骤见 [独立部署指南](./docs/guides/standalone-deployment.md)。

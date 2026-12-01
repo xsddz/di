@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
-import { PiService } from "../src/index.js";
+import { PiService, type ChannelInstanceProfile } from "../src/index.js";
 
 test("global config administration manages custom providers, built-in overrides, credentials and default model", async () => {
   const dataDir = await mkdtemp(join(tmpdir(), "di-global-config-"));
@@ -166,6 +166,109 @@ test("PiProviderManagement persists pending drafts across separate service insta
   } finally {
     await serviceA.shutdown();
     await serviceB.shutdown();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("channel instance profiles customize default model, system prompt, tools and templates per bot", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "di-instance-profile-"));
+  const templateDir = join(dataDir, "config", "templates", "reviewer");
+  await mkdir(join(templateDir, "skills", "audit"), { recursive: true });
+  await writeFile(join(templateDir, "AGENTS.md"), "# Reviewer Guide\n", "utf-8");
+  await writeFile(join(templateDir, "skills", "audit", "SKILL.md"), "---\nname: audit\ndescription: audit\n---\n", "utf-8");
+
+  let reviewerPrompt: string | undefined = "你是严格的代码评审机器人。";
+  const profiles = (platform: string, instanceId: string): ChannelInstanceProfile | undefined => {
+    if (platform !== "feishu") return undefined;
+    if (instanceId === "reviewer") {
+      return {
+        defaultModel: "p1/m2",
+        systemPrompt: reviewerPrompt,
+        defaultTools: ["read", "grep", "find", "ls"],
+        templateDir,
+      };
+    }
+    return undefined;
+  };
+
+  const service = new PiService({ dataDir, resolveInstanceProfile: profiles });
+  try {
+    await service.admin.setCustomProvider({
+      id: "p1",
+      baseUrl: "http://127.0.0.1:9/v1",
+      protocol: "openai-completions",
+      models: [{ id: "m1" }, { id: "m2" }],
+    });
+    await service.admin.setApiKey("p1", "test-key");
+    await service.admin.setDefaultModel("p1/m1");
+
+    // 1. Initialize user on default bot -> gets global default p1/m1
+    await service.handleChannelMessage({
+      type: "text",
+      platform: "feishu",
+      channelInstanceId: "default",
+      platformUserId: "ou_u1",
+      text: "/init alice",
+    });
+    const defaultModelRes = await service.handleChannelMessage({
+      type: "text",
+      platform: "feishu",
+      channelInstanceId: "default",
+      platformUserId: "ou_u1",
+      text: "/model",
+    });
+    assert.match(defaultModelRes.text, /当前模型：p1\/m1/);
+
+    // 2. Initialize user on reviewer bot -> gets reviewer profile (p1/m2, APPEND_SYSTEM.md, defaultTools, template files)
+    await service.handleChannelMessage({
+      type: "text",
+      platform: "feishu",
+      channelInstanceId: "reviewer",
+      platformUserId: "ou_u1",
+      text: "/init alice",
+    });
+    const reviewerModelRes = await service.handleChannelMessage({
+      type: "text",
+      platform: "feishu",
+      channelInstanceId: "reviewer",
+      platformUserId: "ou_u1",
+      text: "/model",
+    });
+    assert.match(reviewerModelRes.text, /当前模型：p1\/m2/);
+
+    const reviewerIdentity = await service.identity.resolveIdentityOrCreate("feishu", "reviewer", "ou_u1");
+    const agentDir = service.userSpace.agentDir(reviewerIdentity.user.userId);
+    assert.match(await readFile(join(agentDir, "APPEND_SYSTEM.md"), "utf-8"), /严格的代码评审机器人/);
+    assert.equal(await readFile(join(agentDir, "AGENTS.md"), "utf-8"), "# Reviewer Guide\n");
+    assert.match(await readFile(join(agentDir, "skills", "audit", "SKILL.md"), "utf-8"), /name: audit/);
+    const settings = JSON.parse(await readFile(join(agentDir, "settings.json"), "utf-8")) as { defaultTools?: string[] };
+    assert.deepEqual(settings.defaultTools, ["read", "grep", "find", "ls"]);
+
+    // 3. Updating managed systemPrompt propagates, while user-edited files are not overwritten
+    await writeFile(join(agentDir, "AGENTS.md"), "# User Customized\n", "utf-8");
+    reviewerPrompt = "已更新为安全审计角色。";
+    await service.handleChannelMessage({
+      type: "text",
+      platform: "feishu",
+      channelInstanceId: "reviewer",
+      platformUserId: "ou_u1",
+      text: "/help",
+    });
+    assert.match(await readFile(join(agentDir, "APPEND_SYSTEM.md"), "utf-8"), /安全审计角色/);
+    assert.equal(await readFile(join(agentDir, "AGENTS.md"), "utf-8"), "# User Customized\n");
+
+    // 4. Clearing systemPrompt removes managed file cleanly
+    reviewerPrompt = undefined;
+    await service.handleChannelMessage({
+      type: "text",
+      platform: "feishu",
+      channelInstanceId: "reviewer",
+      platformUserId: "ou_u1",
+      text: "/help",
+    });
+    await assert.rejects(readFile(join(agentDir, "APPEND_SYSTEM.md"), "utf-8"));
+  } finally {
+    await service.shutdown();
     await rm(dataDir, { recursive: true, force: true });
   }
 });

@@ -5,7 +5,8 @@
  * 普通操作按用户串行；abort 可绕过队列立即中止当前生成，并使尚未开始的旧请求失效。
  */
 import { createHash } from "node:crypto";
-import { access, rm } from "node:fs/promises";
+import { access, rm, stat } from "node:fs/promises";
+import { resolve } from "node:path";
 import {
   createAgentSessionFromServices,
   createAgentSessionRuntime,
@@ -130,6 +131,7 @@ interface CacheEntry {
 interface RuntimeBinding {
   userId: string;
   scope?: ConversationScope;
+  preferredDefaultModel?: string;
 }
 
 class QueueCancelledError extends BackendError {
@@ -282,7 +284,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
   }
 
   async openUserRuntime(input: OpenUserRuntimeInput): Promise<UserAgentRuntime> {
-    const { userId, workspaceDir, agentDir, conversationScope } = input;
+    const { userId, workspaceDir, agentDir, conversationScope, preferredDefaultModel } = input;
     if (conversationScope && (!conversationScope.id.trim() || conversationScope.id.length > 512)) {
       throw backendError("runtime.invalidated", "Conversation scope ID 必须是 1 到 512 个字符。");
     }
@@ -292,8 +294,14 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
     }
     const key = this.runtimeKey(userId, conversationScope);
     const current = this.userRuntimes.get(key);
-    if (current) return current;
-    this.runtimeBindings.set(key, { userId, scope: conversationScope });
+    if (current) {
+      if (preferredDefaultModel !== undefined) {
+        const existing = this.runtimeBindings.get(key);
+        if (existing) existing.preferredDefaultModel = preferredDefaultModel;
+      }
+      return current;
+    }
+    this.runtimeBindings.set(key, { userId, scope: conversationScope, preferredDefaultModel });
     const runtime = new PiUserAgentRuntime(this, userId, key, conversationScope);
     this.userRuntimes.set(key, runtime);
     return runtime;
@@ -326,9 +334,18 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
     this.sweeper.unref?.();
   }
 
+  private parseModelRef(value?: string): { provider: string; id: string } | undefined {
+    if (!value) return undefined;
+    const trimmed = value.trim();
+    const slash = trimmed.indexOf("/");
+    if (slash <= 0 || slash === trimmed.length - 1) return undefined;
+    return { provider: trimmed.slice(0, slash), id: trimmed.slice(slash + 1) };
+  }
+
   private async ensureDefaultModel(
     settingsManager: SettingsManager,
     modelRuntime: ModelRuntime,
+    preferredDefaultModel?: string,
   ): Promise<void> {
     const savedProvider = settingsManager.getDefaultProvider();
     const savedModel = settingsManager.getDefaultModel();
@@ -336,10 +353,16 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
       return;
     }
 
-    const configured = await this.configService.getGlobalDefaultModel();
     let chosen: { provider: string; id: string } | undefined;
-    if (configured && modelRuntime.getModel(configured.provider, configured.id)) {
-      chosen = configured;
+    const preferred = this.parseModelRef(preferredDefaultModel);
+    if (preferred && modelRuntime.getModel(preferred.provider, preferred.id)) {
+      chosen = preferred;
+    }
+    if (!chosen) {
+      const configured = await this.configService.getGlobalDefaultModel();
+      if (configured && modelRuntime.getModel(configured.provider, configured.id)) {
+        chosen = configured;
+      }
     }
     if (!chosen) {
       const first = (await modelRuntime.getAvailable())[0];
@@ -375,12 +398,12 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
   }
 
   private runtimeFactory(runtimeKey: string): CreateAgentSessionRuntimeFactory {
-    const { userId } = this.binding(runtimeKey);
+    const { userId, preferredDefaultModel } = this.binding(runtimeKey);
     return async ({ cwd, sessionManager, sessionStartEvent }) => {
       const agentDir = this.userSpace.agentDir(userId);
       const settingsManager = SettingsManager.create(cwd, agentDir);
       const modelRuntime = await this.configService.createModelRuntime(userId);
-      await this.ensureDefaultModel(settingsManager, modelRuntime);
+      await this.ensureDefaultModel(settingsManager, modelRuntime, preferredDefaultModel);
       const services = await createAgentSessionServices({
         cwd,
         agentDir,
@@ -434,6 +457,19 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
     };
   }
 
+  private async entryConfigVersion(userId: string): Promise<string> {
+    const globalVersion = await this.configService.getGlobalConfigVersion();
+    const promptPath = resolve(this.userSpace.agentDir(userId), "APPEND_SYSTEM.md");
+    let promptVersion = "missing";
+    try {
+      const info = await stat(promptPath);
+      promptVersion = `${info.mtimeMs}:${info.size}`;
+    } catch {
+      // 文件不存在保持 missing
+    }
+    return `${globalVersion}|${promptVersion}`;
+  }
+
   private async createEntry(runtimeKey: string, resumeSessionFile?: string): Promise<CacheEntry> {
     const { userId, scope } = this.binding(runtimeKey);
     const cwd = this.userSpace.workspace(userId);
@@ -452,7 +488,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
     } else {
       sessionManager = SessionManager.create(cwd, sessionsDir);
     }
-    const globalConfigVersion = await this.configService.getGlobalConfigVersion();
+    const globalConfigVersion = await this.entryConfigVersion(userId);
     const runtime = await createAgentSessionRuntime(this.runtimeFactory(runtimeKey), {
       cwd,
       agentDir,
@@ -465,7 +501,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
     this.startSweeper();
     const cached = this.cache.get(runtimeKey);
     if (cached) {
-      const currentVersion = await this.configService.getGlobalConfigVersion();
+      const currentVersion = await this.entryConfigVersion(this.binding(runtimeKey).userId);
       if (cached.globalConfigVersion === currentVersion || this.session(cached).isStreaming) {
         cached.lastAccess = Date.now();
         return cached;

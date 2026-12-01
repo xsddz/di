@@ -153,9 +153,9 @@
 
 | 能力 | 状态 | 当前边界 |
 |------|------|----------|
-|唯一 `di` 入口 | ✅ | `init`、`doctor`、`ask`、`daemon`、`admin`、`user` 为同一 `apps/di` 应用的子命令，统一支持 `--data-dir` |
-| 独立部署初始化与自检 | ✅ | `di init` 生成数据目录、`service.json` 与 `daemon.env.example`；`di doctor` 检查目录权限、配置、全局模型/凭据与渠道环境变量；支持 `--env-file` |
-| Bun 单文件构建 | ✅ 验证 | `pnpm build:binary` 生成 `dist/di`；已验证初始化、全局模型/凭据配置、自检、CLI、直接 Shell 和用户 Home 外部 TypeScript Extension 动态加载；跨平台产物需在对应 Runner 构建 |
+|唯一 `di` 入口 | ✅ | `init`、`doctor`、`channel`、`ask`、`daemon`、`admin`、`user` 为同一 `apps/di` 应用的子命令，统一支持 `--data-dir` |
+| 独立部署初始化与自检 | ✅ | `di init` 生成数据目录、`service.json` 与 `daemon.env.example`；`di doctor` 支持自动加载 `{DATA_DIR}/config/daemon.env`、`--env-file` 及 `--probe` 飞书凭据实测 |
+| Bun 单文件构建 | ✅ 验证 | `pnpm build:binary` 生成 `dist/di`；已验证初始化、多机器人配置、全局模型/凭据配置、自检、CLI、直接 Shell 和用户 Home 外部 TypeScript Extension 动态加载；跨平台产物需在对应 Runner 构建 |
 
 | 能力 | 状态 | 当前边界 |
 |------|------|----------|
@@ -175,7 +175,8 @@
 
 | 能力 | 状态 | 当前边界 |
 |------|------|----------|
-| 多应用 WebSocket | ✅ | 一个 daemon 可按命名实例创建多条官方 LarkChannel 长连接；实例策略（含 `domain: feishu|lark`）和凭据环境变量名分别配置 |
+| 多应用 WebSocket | ✅ | 一个 daemon 可按命名实例创建多条官方 LarkChannel 长连接；支持 `di channel feishu list/add/update/auth/enable/disable/remove/test`、交互式向导与 `SIGHUP` 增量热重载 |
+| 机器人级角色设定 | ✅ | 各飞书实例支持独立 `description`、`defaultModel`、`systemPrompt`（受管 `APPEND_SYSTEM.md`）、`defaultTools` 与 `templateDir` 初始化资源模板 |
 | 显式启停 | ✅ | 每个实例只在 `service.json` 中声明 `enabled` 和策略；凭据环境变量存在不代表启用 |
 | 单聊文本与富文本 | ✅ | 使用 replyTo 回复原消息；支持 `text` 及 `post` 富文本/图文混发（平台资源占位符在 Adapter 层剥离） |
 | Card 2.0 | ✅ | 简洁正文、picker、confirmation 和单行运行信息 |

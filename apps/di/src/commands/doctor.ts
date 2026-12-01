@@ -2,8 +2,14 @@ import { access, constants, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { Command } from "commander";
 import { PiService } from "@di/core";
-import { applyEnvFileToProcess } from "../config/env-file.js";
-import { loadServiceConfig, resolveServicePaths, type ServiceConfig } from "../config/service-config.js";
+import { probeFeishuCredentials } from "../channels/feishu/feishu-probe.js";
+import { applyEffectiveEnvToProcess } from "../config/env-file.js";
+import {
+  loadServiceConfig,
+  resolveFeishuInstanceProfile,
+  resolveServicePaths,
+  type ServiceConfig,
+} from "../config/service-config.js";
 
 export interface DoctorCheck {
   name: string;
@@ -24,28 +30,30 @@ export interface DoctorInput {
   dataDir?: string;
   configPath?: string;
   envFile?: string;
+  probe?: boolean;
 }
 
 export async function runDoctor(input: DoctorInput = {}): Promise<DoctorReport> {
   const checks: DoctorCheck[] = [];
   let loadedEnvPath: string | undefined;
 
-  if (input.envFile) {
-    try {
-      const loaded = await applyEnvFileToProcess(input.envFile);
+  try {
+    const loaded = await applyEffectiveEnvToProcess({ dataDir: input.dataDir, envFile: input.envFile });
+    if (loaded.path) {
       loadedEnvPath = loaded.path;
+      const label = loaded.explicit ? "已加载环境文件" : "已自动加载默认环境文件";
       checks.push({
         name: "env-file",
         status: "ok",
-        detail: `已加载环境文件 ${loaded.path}（补充 ${loaded.loadedKeys.length} 个未设置的变量）`,
-      });
-    } catch (error) {
-      checks.push({
-        name: "env-file",
-        status: "error",
-        detail: error instanceof Error ? error.message : String(error),
+        detail: `${label} ${loaded.path}（补充 ${loaded.loadedKeys.length} 个未设置的变量）`,
       });
     }
+  } catch (error) {
+    checks.push({
+      name: "env-file",
+      status: "error",
+      detail: error instanceof Error ? error.message : String(error),
+    });
   }
 
   const { dataDir, configPath } = resolveServicePaths(
@@ -53,7 +61,7 @@ export async function runDoctor(input: DoctorInput = {}): Promise<DoctorReport> 
     process.env,
   );
 
-  // 1. 数据目录与凭据权限检查
+  // 1. 数据目录与敏感文件权限检查
   try {
     await access(dataDir, constants.R_OK | constants.W_OK);
     checks.push({ name: "data-dir", status: "ok", detail: `数据目录可读写：${dataDir}` });
@@ -67,19 +75,23 @@ export async function runDoctor(input: DoctorInput = {}): Promise<DoctorReport> 
   }
 
   if (process.platform !== "win32") {
-    const authPath = resolve(dataDir, "config/auth.json");
-    try {
-      const info = await stat(authPath);
-      if ((info.mode & 0o077) !== 0) {
-        checks.push({
-          name: "auth-permissions",
-          status: "warn",
-          detail: `全局凭据文件权限过宽 (${(info.mode & 0o777).toString(8)})：${authPath}`,
-          hint: `建议执行 chmod 600 ${authPath}`,
-        });
+    for (const [checkName, filePath, label] of [
+      ["auth-permissions", resolve(dataDir, "config/auth.json"), "全局凭据文件"],
+      ...(loadedEnvPath ? [["env-permissions", loadedEnvPath, "环境文件"]] : []),
+    ] as const) {
+      try {
+        const info = await stat(filePath);
+        if ((info.mode & 0o077) !== 0) {
+          checks.push({
+            name: checkName,
+            status: "warn",
+            detail: `${label}权限过宽 (${(info.mode & 0o777).toString(8)})：${filePath}`,
+            hint: `建议执行 chmod 600 ${filePath}`,
+          });
+        }
+      } catch {
+        // 文件不存在无需告警权限
       }
-    } catch {
-      // 文件不存在无需告警权限
     }
   }
 
@@ -103,7 +115,7 @@ export async function runDoctor(input: DoctorInput = {}): Promise<DoctorReport> 
         name: "service-config",
         status: "warn",
         detail: `未找到服务配置文件：${configPath}（当前将使用默认空渠道配置）`,
-        hint: `如需连接飞书，请运行 di init --data-dir ${dataDir}`,
+        hint: `如需连接飞书，请运行 di init --data-dir ${dataDir} 或 di channel feishu add <名称>`,
       });
     } else {
       checks.push({
@@ -120,8 +132,9 @@ export async function runDoctor(input: DoctorInput = {}): Promise<DoctorReport> 
     });
   }
 
-  // 3. 全局模型与凭据检查
+  // 3. 全局模型与凭据检查（并复用 runtime 校验各飞书实例专属 defaultModel）
   const service = new PiService({ dataDir });
+  let modelRuntimeForCheck: Awaited<ReturnType<PiService["config"]["createGlobalModelRuntime"]>> | undefined;
   try {
     const modelStatus = await service.admin.getModelStatus();
     if (modelStatus.configError) {
@@ -163,6 +176,7 @@ export async function runDoctor(input: DoctorInput = {}): Promise<DoctorReport> 
         status: "ok",
         detail: `可用模型 ${modelStatus.availableModelsCount} 个（${providersText}）；${defaultText}`,
       });
+      modelRuntimeForCheck = await service.config.createGlobalModelRuntime();
     }
   } catch (error) {
     checks.push({
@@ -183,27 +197,86 @@ export async function runDoctor(input: DoctorInput = {}): Promise<DoctorReport> 
         name: "feishu-channels",
         status: "warn",
         detail: "当前没有启用的飞书应用实例（仅可使用本地 CLI di ask，无法启动 di daemon）。",
-        hint: `请在 ${configPath} 中启用实例，或运行 di init --data-dir ${dataDir}`,
+        hint: `请运行 di channel feishu add <名称> 或在 ${configPath} 中启用实例`,
       });
     } else {
       for (const [instanceId, instance] of enabled) {
+        const appId = process.env[instance.appIdEnv]?.trim();
+        const appSecret = process.env[instance.appSecretEnv]?.trim();
         const missing: string[] = [];
-        if (!process.env[instance.appIdEnv]?.trim()) missing.push(instance.appIdEnv);
-        if (!process.env[instance.appSecretEnv]?.trim()) missing.push(instance.appSecretEnv);
+        if (!appId) missing.push(instance.appIdEnv);
+        if (!appSecret) missing.push(instance.appSecretEnv);
+        const desc = instance.description ? ` [${instance.description}]` : "";
         if (missing.length > 0) {
           checks.push({
             name: `feishu:${instanceId}`,
             status: "error",
-            detail: `飞书实例 ${instanceId} 已启用，但缺少环境变量：${missing.join(", ")}`,
-            hint: "请通过环境变量或 --env-file 提供上述凭据（不要写入 service.json）。",
+            detail: `飞书实例 ${instanceId}${desc} 已启用，但缺少环境变量：${missing.join(", ")}`,
+            hint: `请运行 di channel feishu auth ${instanceId} 或通过环境变量提供上述凭据。`,
           });
-        } else {
-          checks.push({
-            name: `feishu:${instanceId}`,
-            status: "ok",
-            detail: `飞书实例 ${instanceId} 凭据与策略就绪（domain=${instance.domain ?? "feishu"}, groupMode=${instance.groupMode}, replyInThread=${instance.replyInThread}）`,
-          });
+          continue;
         }
+
+        const notes: string[] = [
+          `domain=${instance.domain ?? "feishu"}`,
+          `groupMode=${instance.groupMode}`,
+          `replyInThread=${instance.replyInThread}`,
+        ];
+        if (instance.defaultModel) notes.push(`defaultModel=${instance.defaultModel}`);
+        if (instance.systemPrompt) notes.push("systemPrompt=已配置");
+
+        let status: DoctorCheck["status"] = "ok";
+        let hint: string | undefined;
+
+        if (instance.defaultModel && modelRuntimeForCheck) {
+          const slash = instance.defaultModel.indexOf("/");
+          const provider = instance.defaultModel.slice(0, slash);
+          const modelId = instance.defaultModel.slice(slash + 1);
+          if (!modelRuntimeForCheck.getModel(provider, modelId)) {
+            status = "warn";
+            notes.push("专属模型未在全局目录中");
+            hint = `请确认模型 ${instance.defaultModel} 已在全局或用户目录中配置。`;
+          }
+        }
+
+        const profile = resolveFeishuInstanceProfile(dataDir, instance);
+        if (profile?.templateDir) {
+          try {
+            const info = await stat(profile.templateDir);
+            if (!info.isDirectory()) {
+              status = "warn";
+              notes.push(`模板路径不是目录: ${profile.templateDir}`);
+            }
+          } catch {
+            status = "warn";
+            notes.push(`模板目录不存在: ${profile.templateDir}`);
+          }
+        }
+
+        if (input.probe && appId && appSecret) {
+          const probe = await probeFeishuCredentials({ appId, appSecret, domain: instance.domain });
+          if (!probe.ok) {
+            checks.push({
+              name: `feishu:${instanceId}`,
+              status: "error",
+              detail: `飞书实例 ${instanceId}${desc} 实测失败：${probe.error}`,
+              hint: `请核对 App ID/App Secret 或区域设置后重新运行 di channel feishu auth ${instanceId}`,
+            });
+            continue;
+          }
+          if (probe.botName) notes.push(`bot=${probe.botName}`);
+          if (probe.warning) {
+            status = "warn";
+            hint = probe.warning;
+          }
+        }
+
+        checks.push({
+          name: `feishu:${instanceId}`,
+          status,
+          detail: `飞书实例 ${instanceId}${desc} 凭据与策略就绪（${notes.join(", ")}）`,
+          ...(hint ? { hint } : {}),
+        });
       }
     }
   }
@@ -224,12 +297,14 @@ export function registerDoctorCommand(program: Command): void {
     .description("检查部署目录、配置、全局模型凭据和渠道环境变量是否就绪")
     .option("--data-dir <path>", "数据目录")
     .option("--config <path>", "service.json 路径")
-    .option("--env-file <path>", "启动前加载的环境变量文件")
+    .option("--env-file <path>", "启动前加载的环境变量文件（省略时自动加载 {dataDir}/config/daemon.env）")
+    .option("--probe", "联网向飞书开放平台实测各已启用实例的凭据有效性")
     .option("--json", "输出 JSON 格式诊断报告")
     .action(async function (this: Command, options: {
       dataDir?: string;
       config?: string;
       envFile?: string;
+      probe?: boolean;
       json?: boolean;
     }) {
       const globals = this.optsWithGlobals() as { dataDir?: string };
@@ -237,6 +312,7 @@ export function registerDoctorCommand(program: Command): void {
         dataDir: options.dataDir ?? globals.dataDir,
         configPath: options.config,
         envFile: options.envFile,
+        probe: Boolean(options.probe),
       });
 
       if (options.json) {

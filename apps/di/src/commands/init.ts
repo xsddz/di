@@ -135,15 +135,16 @@ export function registerInitCommand(program: Command): void {
       console.log(`     - 内置供应商：di${dirFlag} admin auth set anthropic && di${dirFlag} admin model default anthropic/claude-sonnet-4-5`);
       console.log(`     - 自定义中转：di${dirFlag} admin provider add my-proxy https://api.example.com/v1 --models gpt-4o && di${dirFlag} admin auth set my-proxy && di${dirFlag} admin model default my-proxy/gpt-4o`);
       if (options.feishu) {
-        console.log("  2. 准备飞书凭据：");
-        console.log(`     cp ${envExamplePath} ${resolve(configDir, "daemon.env")} && chmod 600 ${resolve(configDir, "daemon.env")}`);
-        console.log(`     在 daemon.env 中填入 ${appIdEnv} 与 ${appSecretEnv}`);
-        console.log(`  3. 执行部署自检：di${dirFlag} doctor --env-file ${resolve(configDir, "daemon.env")}`);
+        console.log("  2. 录入飞书凭据（自动写入 0600 权限 daemon.env，后续 daemon/doctor 将自动加载）：");
+        console.log(`     di${dirFlag} channel feishu auth ${options.feishuInstance} --verify`);
+        console.log(`     （如需接入更多机器人：di${dirFlag} channel feishu add <实例名>）`);
+        console.log(`  3. 执行部署自检：di${dirFlag} doctor --probe`);
         console.log(`  4. 本地冒烟测试：di${dirFlag} ask --no-session "你好"`);
-        console.log(`  5. 启动飞书守护进程：di${dirFlag} daemon --env-file ${resolve(configDir, "daemon.env")}`);
+        console.log(`  5. 启动飞书守护进程：di${dirFlag} daemon`);
       } else {
         console.log(`  2. 执行部署自检：di${dirFlag} doctor`);
         console.log(`  3. 本地冒烟测试：di${dirFlag} ask --no-session "你好"`);
+        console.log(`  4. 后续如需接入飞书机器人：di${dirFlag} channel feishu add default`);
       }
     });
 }

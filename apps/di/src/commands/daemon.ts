@@ -1,8 +1,14 @@
 import type { Command } from "commander";
 import { PiService } from "@di/core";
-import { createChannelRegistry, type RegisteredChannel } from "../channels/channel-registry.js";
-import { applyEnvFileToProcess } from "../config/env-file.js";
-import { loadServiceConfig, resolveServicePaths, type ServiceConfigInput } from "../config/service-config.js";
+import { ChannelLifecycleManager } from "../channels/channel-manager.js";
+import { loadEffectiveEnv } from "../config/env-file.js";
+import {
+  loadServiceConfig,
+  resolveFeishuInstanceProfile,
+  resolveServicePaths,
+  type ServiceConfig,
+  type ServiceConfigInput,
+} from "../config/service-config.js";
 
 interface DaemonOptions {
   dataDir?: string;
@@ -17,20 +23,48 @@ function integer(value: string): number {
   return parsed;
 }
 
+function syncLoadedEnvToProcess(
+  baseEnv: NodeJS.ProcessEnv,
+  previousApplied: Set<string>,
+  nextEnv: NodeJS.ProcessEnv,
+  nextLoadedKeys: string[],
+): Set<string> {
+  const nextSet = new Set(nextLoadedKeys);
+  for (const key of previousApplied) {
+    if (!nextSet.has(key) && !(key in baseEnv)) {
+      delete process.env[key];
+    }
+  }
+  for (const key of nextLoadedKeys) {
+    process.env[key] = nextEnv[key];
+  }
+  return nextSet;
+}
+
 async function runDaemon(input: ServiceConfigInput & { envFile?: string }): Promise<void> {
-  if (input.envFile) {
-    const loaded = await applyEnvFileToProcess(input.envFile);
-    console.log(`[daemon] 已加载环境文件: ${loaded.path}（${loaded.loadedKeys.length} 项）`);
+  const baseEnv: NodeJS.ProcessEnv = { ...process.env };
+  const initialEnv = await loadEffectiveEnv({ dataDir: input.dataDir, envFile: input.envFile }, baseEnv);
+  let appliedEnvKeys = syncLoadedEnvToProcess(baseEnv, new Set(), initialEnv.env, initialEnv.loadedKeys);
+  if (initialEnv.path) {
+    const source = initialEnv.explicit ? "已加载环境文件" : "已自动加载默认环境文件";
+    console.log(`[daemon] ${source}: ${initialEnv.path}（${initialEnv.loadedKeys.length} 项）`);
   }
 
-  const { configPath } = resolveServicePaths(input, process.env);
-  const config = await loadServiceConfig(input);
+  const { configPath } = resolveServicePaths(input, initialEnv.env);
+  let currentConfig: ServiceConfig = await loadServiceConfig(input, initialEnv.env);
   const service = new PiService({
-    dataDir: config.dataDir,
-    maxPendingOperationsPerUser: config.agent.maxPendingOperationsPerUser,
+    dataDir: currentConfig.dataDir,
+    maxPendingOperationsPerUser: currentConfig.agent.maxPendingOperationsPerUser,
+    resolveInstanceProfile: (platform, instanceId) => {
+      if (platform !== "feishu") return undefined;
+      return resolveFeishuInstanceProfile(
+        currentConfig.dataDir,
+        currentConfig.channels.feishu.instances[instanceId],
+      );
+    },
   });
 
-  console.log(`[daemon] 数据目录: ${config.dataDir}`);
+  console.log(`[daemon] 数据目录: ${currentConfig.dataDir}`);
   console.log(`[daemon] 配置文件: ${configPath}`);
   try {
     const modelStatus = await service.admin.getModelStatus();
@@ -48,38 +82,64 @@ async function runDaemon(input: ServiceConfigInput & { envFile?: string }): Prom
     console.warn(`[daemon] 警告: 无法检查全局模型状态: ${error instanceof Error ? error.message : String(error)}`);
   }
 
-  let channels: RegisteredChannel[];
+  const manager = new ChannelLifecycleManager((message, context) => service.handleChannelMessage(message, context));
+  let started;
   try {
-    channels = createChannelRegistry(config, process.env);
+    started = await manager.startInitial(currentConfig, initialEnv.env);
   } catch (error) {
     await service.shutdown();
     throw error;
   }
 
-  if (channels.length === 0) {
+  if (started.length === 0) {
     await service.shutdown();
-    throw new Error(`没有启用的远程渠道。请先运行 di init --data-dir ${config.dataDir} 或在 ${configPath} 中启用飞书实例。`);
+    throw new Error(`没有启用的远程渠道。请先运行 di init --data-dir ${currentConfig.dataDir} 或 di channel feishu add <名称>。`);
   }
 
-  const startedChannels: RegisteredChannel[] = [];
-  try {
-    for (const channel of channels) {
-      await channel.adapter.initialize((message, context) => service.handleChannelMessage(message, context));
-      startedChannels.push(channel);
-      console.log(`[daemon] 渠道已启动: ${channel.name}`);
-    }
-  } catch (error) {
-    await Promise.allSettled(startedChannels.map((channel) => channel.adapter.shutdown()));
-    await service.shutdown();
-    throw error;
+  for (const channel of started) {
+    console.log(`[daemon] 渠道已启动: ${channel.name}`);
+  }
+  console.log(`[daemon] 已就绪（PID ${process.pid}；发送 SIGHUP 可增量重载飞书实例配置）`);
+
+  // 串行化 SIGHUP 热重载，确保连续重载不竞争，且异常时保留现有在线实例。
+  let reloadChain = Promise.resolve();
+  const reload = () => {
+    reloadChain = reloadChain.then(async () => {
+      console.log("[daemon] 收到 SIGHUP，正在增量重载配置与渠道…");
+      try {
+        const nextEnvLoaded = await loadEffectiveEnv({ dataDir: input.dataDir, envFile: input.envFile }, baseEnv);
+        const nextConfig = await loadServiceConfig(input, nextEnvLoaded.env);
+        const result = await manager.reconcile(nextConfig, nextEnvLoaded.env);
+        appliedEnvKeys = syncLoadedEnvToProcess(baseEnv, appliedEnvKeys, nextEnvLoaded.env, nextEnvLoaded.loadedKeys);
+        currentConfig = nextConfig;
+        const summary = [
+          result.added.length ? `新增 ${result.added.join(",")}` : "",
+          result.updated.length ? `重建 ${result.updated.join(",")}` : "",
+          result.removed.length ? `停用 ${result.removed.join(",")}` : "",
+          result.unchanged.length ? `保持不变 ${result.unchanged.join(",")}` : "",
+        ].filter(Boolean).join("；") || "无活动渠道";
+        console.log(`[daemon] 重载完成：${summary}`);
+        for (const item of result.failed) {
+          console.error(`[daemon] 重载渠道失败 ${item.name}: ${item.error}`);
+        }
+      } catch (error) {
+        console.error(`[daemon] 重载失败（已保留现有渠道运行）: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    });
+  };
+
+  if (process.platform !== "win32") {
+    process.on("SIGHUP", reload);
   }
 
   let shuttingDown = false;
   const shutdown = async (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
+    if (process.platform !== "win32") process.off("SIGHUP", reload);
     console.log(`[daemon] 收到 ${signal}，正在退出…`);
-    await Promise.allSettled(startedChannels.map((channel) => channel.adapter.shutdown()));
+    await reloadChain.catch(() => undefined);
+    await manager.shutdownAll();
     await service.shutdown();
   };
   process.once("SIGINT", () => void shutdown("SIGINT").then(() => process.exit(0)));
@@ -89,10 +149,10 @@ async function runDaemon(input: ServiceConfigInput & { envFile?: string }): Prom
 export function registerDaemonCommand(program: Command): void {
   program
     .command("daemon")
-    .description("启动显式启用的远程渠道")
+    .description("启动显式启用的远程渠道（支持 SIGHUP 增量热重载）")
     .option("--data-dir <path>", "数据目录")
     .option("--config <path>", "service.json 路径")
-    .option("--env-file <path>", "启动前加载的环境变量文件")
+    .option("--env-file <path>", "启动前加载的环境变量文件（省略时自动加载 {dataDir}/config/daemon.env）")
     .option("--max-pending-operations-per-user <number>", "每用户执行中和等待操作上限", integer)
     .action(async function (this: Command, options: DaemonOptions) {
       const globals = this.optsWithGlobals() as { dataDir?: string };

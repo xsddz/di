@@ -5,6 +5,7 @@
  * 渠道（飞书 Adapter、CLI）只与本类交互，不触碰底层组件。
  */
 import type {
+  ChannelInstanceProfile,
   ConversationScope,
   IncomingAttachment,
   IncomingMessage,
@@ -33,6 +34,8 @@ export interface CoreServiceOptions {
   provider: ProviderManagement;
   globalModels: GlobalModelCatalog;
   runtimeAdministration?: RuntimeAdministration;
+  /** 可选：按接入平台与实例 ID 解析角色模板（默认模型、提示词、工具集、初始资源目录）。 */
+  resolveInstanceProfile?: (platform: string, channelInstanceId: string) => ChannelInstanceProfile | undefined;
 }
 
 const MAX_ATTACHMENTS = 5;
@@ -95,6 +98,7 @@ export class CoreService {
   readonly chat: AgentBackend;
   readonly command: CommandService;
   readonly admin: AdminService;
+  private readonly resolveInstanceProfile?: (platform: string, channelInstanceId: string) => ChannelInstanceProfile | undefined;
 
   constructor(options: CoreServiceOptions) {
     this.userSpace = options.userSpace;
@@ -104,6 +108,7 @@ export class CoreService {
     this.chat = options.backend;
     this.command = new CommandService(this.chat, this.userSpace, this.provider);
     this.admin = new AdminService(this.identity, options.globalModels, options.runtimeAdministration);
+    this.resolveInstanceProfile = options.resolveInstanceProfile;
   }
 
   /**
@@ -125,6 +130,7 @@ export class CoreService {
     if (user.status === "disabled") {
       return { title: "账号已禁用", text: "当前账号已被管理员禁用。如有疑问，请联系服务管理员。" };
     }
+    const profile = this.resolveInstanceProfile?.(message.platform, instanceId);
     if (message.platform === "feishu" && !resolved.identity.accountName) {
       const text = message.type === "text" ? message.text.trim() : "";
       const match = text.match(/^\/init\s+(.+)$/u);
@@ -142,6 +148,7 @@ export class CoreService {
           match[1]!,
         );
         await this.userSpace.ensureHome(initialized.user.userId);
+        if (profile) await this.userSpace.applyInstanceProfile(initialized.user.userId, profile);
         return {
           title: "初始化完成",
           text: `账号 ${initialized.identity.accountName} 已创建，可以开始使用。`,
@@ -154,14 +161,18 @@ export class CoreService {
       }
     }
     await this.userSpace.ensureHome(user.userId);
+    if (profile || this.resolveInstanceProfile) {
+      await this.userSpace.applyInstanceProfile(user.userId, profile);
+    }
 
+    const preferredDefaultModel = profile?.defaultModel;
     if (message.type === "interaction") {
-      return this.handleInteraction(user, message.action, message.value, context, message.conversationScope);
+      return this.handleInteraction(user, message.action, message.value, context, message.conversationScope, preferredDefaultModel);
     }
     if (message.type === "attachment") {
-      return this.handleAttachments(user, message.attachments, message.text, context, message.conversationScope);
+      return this.handleAttachments(user, message.attachments, message.text, context, message.conversationScope, preferredDefaultModel);
     }
-    return this.handleUserMessage(user, message.text, context, message.conversationScope);
+    return this.handleUserMessage(user, message.text, context, message.conversationScope, preferredDefaultModel);
   }
 
   /** 附件只落入当前用户 workspace/inbox，并将图片作为模型原生图片输入 */
@@ -171,6 +182,7 @@ export class CoreService {
     text?: string,
     context?: PlatformRequestContext,
     conversationScope?: ConversationScope,
+    preferredDefaultModel?: string,
   ): Promise<OutgoingMessage> {
     if (attachments.length === 0) return { title: "附件处理失败", text: "消息中没有可用附件。" };
     if (attachments.length > MAX_ATTACHMENTS) {
@@ -233,7 +245,7 @@ export class CoreService {
         mimeType: item.attachment.mimeType,
       }));
 
-    return this.handleChat(user, prompt, context, images, false, conversationScope);
+    return this.handleChat(user, prompt, context, images, false, conversationScope, preferredDefaultModel);
   }
 
   private safeAttachmentName(name: string, type: "image" | "file"): string {
@@ -256,9 +268,10 @@ export class CoreService {
     value: string,
     context?: PlatformRequestContext,
     conversationScope?: ConversationScope,
+    preferredDefaultModel?: string,
   ): Promise<OutgoingMessage> {
     const execute = (command: string, commandContext?: PlatformRequestContext) =>
-      this.command.execute(user, command, commandContext, conversationScope);
+      this.command.execute(user, command, commandContext, conversationScope, preferredDefaultModel);
     switch (action) {
       case "model.select":
         return execute(`/model ${value}`);
@@ -344,6 +357,7 @@ export class CoreService {
     text: string,
     context?: PlatformRequestContext,
     conversationScope?: ConversationScope,
+    preferredDefaultModel?: string,
   ): Promise<OutgoingMessage> {
     const trimmed = text.trim();
     if (!trimmed) {
@@ -352,7 +366,7 @@ export class CoreService {
 
     // pi 直接 Shell：! 把结果加入后续模型上下文，!! 记录但从模型上下文排除。
     if (trimmed.startsWith("!") && (trimmed.startsWith("!!") ? trimmed.slice(2) : trimmed.slice(1)).trim()) {
-      return this.handleDirectShell(user, trimmed, context, conversationScope);
+      return this.handleDirectShell(user, trimmed, context, conversationScope, preferredDefaultModel);
     }
 
     // 管理命令：需要管理员身份
@@ -374,7 +388,7 @@ export class CoreService {
     if (this.command.isCommand(trimmed)) {
       try {
         if (this.command.hasCommand(trimmed)) {
-          return await this.command.execute(user, trimmed, context, conversationScope);
+          return await this.command.execute(user, trimmed, context, conversationScope, preferredDefaultModel);
         }
         const body = trimmed.slice(1);
         const commandName = (body.includes(" ") ? body.slice(0, body.indexOf(" ")) : body).toLowerCase();
@@ -383,9 +397,10 @@ export class CoreService {
           workspaceDir: this.userSpace.workspace(user.userId),
           agentDir: this.userSpace.agentDir(user.userId),
           conversationScope,
+          preferredDefaultModel,
         });
         if (await runtime.hasResourceCommand(commandName)) {
-          return this.handleChat(user, trimmed, context, undefined, true, conversationScope);
+          return this.handleChat(user, trimmed, context, undefined, true, conversationScope, preferredDefaultModel);
         }
         return {
           title: "未知命令",
@@ -400,7 +415,7 @@ export class CoreService {
       }
     }
 
-    return this.handleChat(user, trimmed, context, undefined, false, conversationScope);
+    return this.handleChat(user, trimmed, context, undefined, false, conversationScope, preferredDefaultModel);
   }
 
   private async handleDirectShell(
@@ -408,6 +423,7 @@ export class CoreService {
     input: string,
     context?: PlatformRequestContext,
     conversationScope?: ConversationScope,
+    preferredDefaultModel?: string,
   ): Promise<OutgoingMessage> {
     const excludeFromContext = input.startsWith("!!");
     const command = input.slice(excludeFromContext ? 2 : 1).trim();
@@ -417,6 +433,7 @@ export class CoreService {
         workspaceDir: this.userSpace.workspace(user.userId),
         agentDir: this.userSpace.agentDir(user.userId),
         conversationScope,
+        preferredDefaultModel,
       });
       if (!runtime.capabilities.conversation.directShell) {
         return { title: "能力不支持", text: `当前 Agent Backend（${runtime.backendId}）不支持直接 Shell。` };
@@ -458,6 +475,7 @@ export class CoreService {
     images?: Array<{ type: "image"; data: string; mimeType: string }>,
     expandPromptTemplates = false,
     conversationScope?: ConversationScope,
+    preferredDefaultModel?: string,
   ): Promise<OutgoingMessage> {
     try {
       const runtime = await this.chat.openUserRuntime({
@@ -465,6 +483,7 @@ export class CoreService {
         workspaceDir: this.userSpace.workspace(user.userId),
         agentDir: this.userSpace.agentDir(user.userId),
         conversationScope,
+        preferredDefaultModel,
       });
       const reply = await runtime.chat(
         prompt,
