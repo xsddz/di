@@ -29,7 +29,13 @@ import {
   buildSecretInputCard,
   splitOutgoingMessage,
 } from "./card-renderer.js";
-import { feishuConversationScope, feishuReplyOptions, shouldHandleFeishuMessage } from "./feishu-policy.js";
+import {
+  extractFeishuMessageText,
+  feishuConversationScope,
+  feishuReplyOptions,
+  shouldHandleFeishuMessage,
+  shouldSendFeishuPendingCard,
+} from "./feishu-policy.js";
 
 export interface FeishuAdapterOptions {
   instanceId: string;
@@ -37,6 +43,7 @@ export interface FeishuAdapterOptions {
   appSecret: string;
   groupMode?: "disabled" | "mention" | "open";
   replyInThread?: boolean;
+  domain?: "feishu" | "lark";
 }
 
 const STREAM_UPDATE_INTERVAL_MS = 1_000;
@@ -101,7 +108,7 @@ export class FeishuAdapter implements PlatformAdapter {
       appId: options.appId,
       appSecret: options.appSecret,
       transport: "websocket",
-      domain: lark.Domain.Feishu,
+      domain: options.domain === "lark" ? lark.Domain.Lark : lark.Domain.Feishu,
       source: "di-assistant",
       safety: {
         dedup: { ttl: 10 * 60 * 1000, maxEntries: 10_000 },
@@ -122,33 +129,37 @@ export class FeishuAdapter implements PlatformAdapter {
     });
   }
 
+  private get logTag(): string {
+    return `[feishu:${this.options.instanceId}]`;
+  }
+
   async initialize(handler: PlatformMessageHandler): Promise<void> {
     this.channel.on("message", (message) => {
       // 立即归还事件控制权；耗时的模型调用在核心用户队列中运行
       void this.onMessage(message, handler).catch((error) => {
-        console.error("[feishu] 处理消息失败:", error);
+        console.error(`${this.logTag} 处理消息失败:`, error);
       });
     });
 
     this.channel.on("cardAction", (event) => {
       // 回调需在 3 秒内确认，因此异步处理并原地更新卡片
       void this.onCardAction(event, handler).catch((error) => {
-        console.error("[feishu] 处理卡片操作失败:", error);
+        console.error(`${this.logTag} 处理卡片操作失败:`, error);
       });
     });
 
     this.channel.on("reconnecting", () => {
-      console.warn("[feishu] WebSocket 连接中断，正在重连…");
+      console.warn(`${this.logTag} WebSocket 连接中断，正在重连…`);
     });
     this.channel.on("reconnected", () => {
-      console.log("[feishu] WebSocket 已重新连接");
+      console.log(`${this.logTag} WebSocket 已重新连接`);
     });
     this.channel.on("error", (error) => {
-      console.error(`[feishu] 渠道错误 (${error.code}):`, error.message);
+      console.error(`${this.logTag} 渠道错误 (${error.code}):`, error.message);
     });
 
     await this.channel.connect();
-    console.log("[feishu] WebSocket 长连接已建立，开始监听消息与卡片回调");
+    console.log(`${this.logTag} WebSocket 长连接已建立，开始监听消息与卡片回调`);
   }
 
   private replyOptions(message: NormalizedMessage): { replyTo: string; replyInThread?: boolean } {
@@ -184,19 +195,13 @@ export class FeishuAdapter implements PlatformAdapter {
     const mediaResources = message.resources.filter(
       (resource) => resource.type === "image" || resource.type === "file",
     );
-    const isText = message.rawContentType === "text";
-    const text = isText ? message.content.trim() : "";
+    const text = extractFeishuMessageText(message);
     if (!text && mediaResources.length === 0) return;
 
     const startedAt = Date.now();
     let cardMessageId: string | undefined;
     // 普通对话和耗时命令需要等待反馈；其余本地命令直接回复。
-    const needsPending =
-      mediaResources.length > 0 ||
-      !text.startsWith("/") ||
-      /^\/(?:compact|export|import|reload|skill:)(?:\s|$)/i.test(text) ||
-      /^\/provider\s+(?:add|edit|save|auth)(?:\s|$)/i.test(text) ||
-      (!/^\/(?:help|new|session|abort|compact|resume|thinking|model|settings|scoped-models|provider|name|fork|clone|tree|export|import|reload|admin)(?:\s|$)/i.test(text));
+    const needsPending = shouldSendFeishuPendingCard(text, mediaResources.length > 0);
     if (needsPending) {
       try {
         const sent = await this.channel.send(
@@ -207,7 +212,7 @@ export class FeishuAdapter implements PlatformAdapter {
         cardMessageId = sent.messageId;
         this.rememberScope(sent.messageId, conversationScope);
       } catch (error) {
-        console.error("[feishu] 发送占位卡片失败，将在完成后直接回复:", error);
+        console.error(`${this.logTag} 发送占位卡片失败，将在完成后直接回复:`, error);
       }
     }
 
@@ -267,7 +272,7 @@ export class FeishuAdapter implements PlatformAdapter {
         await this.channel.updateCard(cardMessageId, cards[0]!);
         startIndex = 1;
       } catch (error) {
-        console.error(`[feishu] 更新回复卡片失败 message=${cardMessageId}，降级为新回复:`, error);
+        console.error(`${this.logTag} 更新回复卡片失败 message=${cardMessageId}，降级为新回复:`, error);
       }
     }
     for (let index = startIndex; index < cards.length; index++) {
@@ -328,13 +333,14 @@ export class FeishuAdapter implements PlatformAdapter {
           }),
         );
       } catch (error) {
-        console.error(`[feishu] 更新分支摘要占位卡片失败 message=${event.messageId}:`, error);
+        console.error(`${this.logTag} 更新分支摘要占位卡片失败 message=${event.messageId}:`, error);
       }
     }
 
     const progressUpdater = action === "provider.auth.select" || action === "provider.save"
       ? this.createProgressUpdater(event.messageId, startedAt)
       : undefined;
+    const isDirectChat = conversationScope.kind === "direct";
     let result: OutgoingMessage;
     try {
       result = await handler({
@@ -348,8 +354,8 @@ export class FeishuAdapter implements PlatformAdapter {
         value: interactionValue,
       }, {
         onProgress: progressUpdater ? (progress) => progressUpdater.push(progress) : undefined,
-        requestSecret: (request) => this.requestSecretFromCardAction(event, request),
-        requestInput: (request) => this.requestInputFromCardAction(event, request),
+        requestSecret: isDirectChat ? (request) => this.requestSecretFromCardAction(event, request) : undefined,
+        requestInput: isDirectChat ? (request) => this.requestInputFromCardAction(event, request) : undefined,
       });
     } catch (error) {
       result = {
@@ -586,7 +592,7 @@ export class FeishuAdapter implements PlatformAdapter {
           })
           .catch((error) => {
             disabled = true;
-            console.error(`[feishu] 流式更新失败 message=${messageId}，停止中间更新:`, error);
+            console.error(`${this.logTag} 流式更新失败 message=${messageId}，停止中间更新:`, error);
           })
           .finally(schedule);
       }, delay);

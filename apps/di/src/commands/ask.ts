@@ -4,6 +4,7 @@ import { basename, resolve } from "node:path";
 import type { Command } from "commander";
 import { PiService, type IncomingAttachment, type OutgoingMessage } from "@di/core";
 import { CliAdapter } from "../channels/cli/cli-adapter.js";
+import { applyEnvFileToProcess } from "../config/env-file.js";
 
 const MAX_STDIN_BYTES = 10 * 1024 * 1024;
 const MAX_ATTACHMENTS = 5;
@@ -64,20 +65,28 @@ export function registerAskCommand(program: Command): void {
     .command("ask")
     .description("执行一次对话、Slash Command 或直接 Shell，输出最终结果后退出")
     .argument("[message...]", "消息内容；省略时从 stdin 读取")
+    .option("--data-dir <path>", "数据目录")
+    .option("--env-file <path>", "执行前加载的环境变量文件")
     .option("--stdin", "强制从 stdin 读取并追加到消息前")
     .option("--json", "将 OutgoingMessage 输出为单行 JSON")
     .option("--no-session", "使用内存 Session，不保存本次独立任务")
     .option("--model <provider/model>", "指定本次独立任务的模型，不修改默认模型")
     .option("--thinking <level>", "指定本次独立任务的思考等级，不修改默认值")
     .option("--file <path>", "附加本地文件；可重复指定", (value, previous?: string[]) => [...(previous ?? []), value])
-    .action(async (message: string[], options: {
+    .action(async function (this: Command, message: string[], options: {
+      dataDir?: string;
+      envFile?: string;
       stdin?: boolean;
       json?: boolean;
       session?: boolean;
       model?: string;
       thinking?: string;
       file?: string[];
-    }) => {
+    }) {
+      if (options.envFile) {
+        await applyEnvFileToProcess(options.envFile);
+      }
+      const globals = this.optsWithGlobals() as { dataDir?: string };
       const hasPipe = !stdin.isTTY;
       const shouldReadStdin = Boolean(options.stdin) || hasPipe;
       if (options.stdin && stdin.isTTY) throw new Error("--stdin 需要管道或重定向输入。");
@@ -87,7 +96,10 @@ export function registerAskCommand(program: Command): void {
       const attachments = await loadAttachments(options.file ?? []);
       if (!prompt && attachments.length === 0) throw new Error("缺少消息内容或附件。请提供参数、stdin 或 --file。");
 
-      const service = new PiService({ sessionMode: options.session === false ? "memory" : "persistent" });
+      const service = new PiService({
+        dataDir: options.dataDir ?? globals.dataDir,
+        sessionMode: options.session === false ? "memory" : "persistent",
+      });
       const cli = new CliAdapter({ message: prompt, output: options.json ? "json" : "text", attachments });
       try {
         const user = await service.getLocalUser();

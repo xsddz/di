@@ -1,8 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
 import type { Api, Credential } from "@earendil-works/pi-ai";
 import type {
   ProviderDraft,
@@ -60,6 +61,11 @@ interface PendingProtocolChoice extends ProviderProtocolChoice {
   requestedModels: string[];
 }
 
+interface PendingStateFile {
+  draft?: PendingDraft;
+  protocol?: PendingProtocolChoice;
+}
+
 async function readModels(path: string): Promise<UserModelsConfig> {
   try {
     return JSON.parse(await readFile(path, "utf-8")) as UserModelsConfig;
@@ -73,6 +79,7 @@ async function writeModels(path: string, config: UserModelsConfig): Promise<void
   await mkdir(dirname(path), { recursive: true });
   const tmp = `${path}.${randomUUID()}.tmp`;
   await writeFile(tmp, JSON.stringify(config, null, 2), { encoding: "utf-8", mode: 0o600 });
+  await chmod(tmp, 0o600).catch(() => undefined);
   await rename(tmp, path);
 }
 
@@ -180,6 +187,36 @@ export class PiProviderManagement implements ProviderManagement {
     private readonly userSpace: UserSpace,
     private readonly config: PiConfigService,
   ) {}
+
+  private pendingStatePath(userId: string): string {
+    return join(this.userSpace.agentDir(userId), ".pending-provider.json");
+  }
+
+  private readPendingState(userId: string): PendingStateFile {
+    const path = this.pendingStatePath(userId);
+    if (!existsSync(path)) return {};
+    try {
+      const parsed = JSON.parse(readFileSync(path, "utf-8")) as PendingStateFile;
+      const now = Date.now();
+      const draft = parsed.draft && parsed.draft.userId === userId && parsed.draft.expiresAt > now ? parsed.draft : undefined;
+      const protocol = parsed.protocol && parsed.protocol.userId === userId && parsed.protocol.expiresAt > now ? parsed.protocol : undefined;
+      return { draft, protocol };
+    } catch {
+      return {};
+    }
+  }
+
+  private writePendingState(userId: string, state: PendingStateFile): void {
+    const path = this.pendingStatePath(userId);
+    if (!state.draft && !state.protocol) {
+      try { unlinkSync(path); } catch { /* ignore */ }
+      return;
+    }
+    mkdirSync(dirname(path), { recursive: true });
+    const tmp = `${path}.${randomUUID()}.tmp`;
+    writeFileSync(tmp, JSON.stringify(state, null, 2), { encoding: "utf-8", mode: 0o600 });
+    renameSync(tmp, path);
+  }
 
   private sweep(): void {
     const now = Date.now();
@@ -292,16 +329,22 @@ export class PiProviderManagement implements ProviderManagement {
       if (item.userId === userId) this.pendingProtocols.delete(token);
     }
     this.pendingProtocols.set(choice.token, choice);
+    const state = this.readPendingState(userId);
+    this.writePendingState(userId, { ...state, protocol: choice });
     return choice;
   }
 
   async chooseProtocol(userId: string, token: string, apiValue: string): Promise<ProviderDraft> {
     this.sweep();
-    const choice = this.pendingProtocols.get(token);
+    const persisted = this.readPendingState(userId);
+    const choice = this.pendingProtocols.get(token) ?? (persisted.protocol?.token === token ? persisted.protocol : undefined);
     if (!choice || choice.userId !== userId) throw new Error("协议选择请求不存在或已过期。");
     const api = API_ALIASES[apiValue.toLowerCase()];
     if (!api) throw new Error("不支持的接口兼容类型。");
     this.pendingProtocols.delete(token);
+    if (persisted.protocol?.token === token) {
+      this.writePendingState(userId, { ...persisted, protocol: undefined });
+    }
     return this.prepare(
       userId,
       choice.operation,
@@ -373,14 +416,20 @@ export class PiProviderManagement implements ProviderManagement {
       if (item.userId === userId) this.pending.delete(token);
     }
     this.pending.set(draft.token, draft);
+    const state = this.readPendingState(userId);
+    this.writePendingState(userId, { ...state, draft });
     return draft;
   }
 
   async commit(userId: string, token: string): Promise<ProviderInfo> {
     this.sweep();
-    const draft = this.pending.get(token);
+    const persisted = this.readPendingState(userId);
+    const draft = this.pending.get(token) ?? (persisted.draft?.token === token ? persisted.draft : undefined);
     if (!draft || draft.userId !== userId) throw new Error("供应商配置请求不存在或已过期。");
     this.pending.delete(token);
+    if (persisted.draft?.token === token) {
+      this.writePendingState(userId, { ...persisted, draft: undefined });
+    }
     const path = this.userSpace.userModelsPath(userId);
     const original = await readModels(path);
     const providers = { ...(original.providers ?? {}) };
@@ -418,9 +467,13 @@ export class PiProviderManagement implements ProviderManagement {
 
   cancel(userId: string, token: string): boolean {
     this.sweep();
-    const draft = this.pending.get(token);
+    const persisted = this.readPendingState(userId);
+    const draft = this.pending.get(token) ?? (persisted.draft?.token === token ? persisted.draft : undefined);
     if (!draft || draft.userId !== userId) return false;
     this.pending.delete(token);
+    if (persisted.draft?.token === token) {
+      this.writePendingState(userId, { ...persisted, draft: undefined });
+    }
     return true;
   }
 

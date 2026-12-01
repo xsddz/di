@@ -1,18 +1,18 @@
 # 功能与能力矩阵
 
-本文是当前功能事实索引，只回答：**项目目标需要哪些能力、哪些已经实现、哪些尚未实现或被明确排除**。
+本文只回答三件事：**当前已经实现什么、部分实现什么、尚未实现什么**。
 
-详细架构见[平台总览](./overview.md)，稳定边界见[协议索引](./protocols/README.md)，pi 0.84.4 实现关系见 [pi 集成映射](./integrations/pi.md)。当文档冲突时，权威顺序为：代码与测试 → 协议文档 → 本文 → 集成与总览 → 历史设计。
+详细架构见[平台总览](./overview.md)，协议与接口见[协议文档](./protocols/README.md)，pi 0.84.4 的实现映射见 [pi 集成映射](./integrations/pi.md)。
 
 ## 状态说明
 
 | 状态 | 含义 |
 |------|------|
-| ✅ 已支持 | 已接入当前主流程，并有代码或自动化测试验证 |
-| 🟡 部分支持 | 主体可用，但仍有明确缺失分支或安全边界 |
-| ⏳ 待实现 | 属于目标能力，但当前没有实现 |
-| 🚫 不迁移 | pi 终端/TUI 专属，或不适合服务渠道 |
-| ◇ 待决策 | 是否纳入产品范围尚未确定 |
+| ✅ 已实现 | 已完成并接入当前实现 |
+| 🟡 部分实现 | 已完成部分能力，但仍有明确缺失或限制 |
+| ⏳ 待实现 | 已确定需要实现，但当前尚未完成 |
+| 🚫 不实现 | 明确不提供，或不适用于 DI 的产品形态 |
+| ◇ 待决策 | 是否实现尚未确定 |
 
 ## 当前产品范围
 
@@ -153,8 +153,9 @@
 
 | 能力 | 状态 | 当前边界 |
 |------|------|----------|
-|唯一 `di` 入口 | ✅ | `ask`、`daemon`、`admin`、`user` 为同一 `apps/di` 应用的子命令 |
-| Bun 单文件构建 | ✅ 验证 | `pnpm build:binary` 生成 `dist/di`；已验证 CLI、直接 Shell 和用户 Home 外部 TypeScript Extension 动态加载；跨平台产物需在对应 Runner 构建 |
+|唯一 `di` 入口 | ✅ | `init`、`doctor`、`ask`、`daemon`、`admin`、`user` 为同一 `apps/di` 应用的子命令，统一支持 `--data-dir` |
+| 独立部署初始化与自检 | ✅ | `di init` 生成数据目录、`service.json` 与 `daemon.env.example`；`di doctor` 检查目录权限、配置、全局模型/凭据与渠道环境变量；支持 `--env-file` |
+| Bun 单文件构建 | ✅ 验证 | `pnpm build:binary` 生成 `dist/di`；已验证初始化、全局模型/凭据配置、自检、CLI、直接 Shell 和用户 Home 外部 TypeScript Extension 动态加载；跨平台产物需在对应 Runner 构建 |
 
 | 能力 | 状态 | 当前边界 |
 |------|------|----------|
@@ -174,9 +175,9 @@
 
 | 能力 | 状态 | 当前边界 |
 |------|------|----------|
-| 多应用 WebSocket | ✅ | 一个 daemon 可按命名实例创建多条官方 LarkChannel 长连接；实例策略和凭据环境变量名分别配置 |
+| 多应用 WebSocket | ✅ | 一个 daemon 可按命名实例创建多条官方 LarkChannel 长连接；实例策略（含 `domain: feishu|lark`）和凭据环境变量名分别配置 |
 | 显式启停 | ✅ | 每个实例只在 `service.json` 中声明 `enabled` 和策略；凭据环境变量存在不代表启用 |
-| 单聊文本 | ✅ | 使用 replyTo 回复原消息 |
+| 单聊文本与富文本 | ✅ | 使用 replyTo 回复原消息；支持 `text` 及 `post` 富文本/图文混发（平台资源占位符在 Adapter 层剥离） |
 | Card 2.0 | ✅ | 简洁正文、picker、confirmation 和单行运行信息 |
 | 流式回复 | ✅ | 完整正文快照，1 秒节流，最终结果覆盖中间状态 |
 | 长回复分卡 | ✅ | 最终按段落分卡且不丢正文；状态和确认控件只在末卡 |
@@ -203,17 +204,16 @@
 
 | 命令/能力 | 状态 | 当前边界 |
 |-----------|------|----------|
-| `/admin ...` 命令族 | 🟡 | 鉴权与统一 AdminService 已完成；部分子命令尚未实现 |
-| `model list` | ✅ | 查看全局模型池 |
+| `/admin ...` 命令族 | ✅ | 鉴权与统一 AdminService 已完成；对话与 CLI 共享非秘密命令，全局凭据写入限定在受信任本地 CLI |
+| `model list/default` | ✅ | 查看全局模型状态与默认模型，支持设置或清除全局默认模型 |
+| `provider list/add/override/remove/add-model/remove-model` | ✅ | 支持全局自定义供应商、内置供应商 Base URL 覆盖、模型增删与原子 `ModelRuntime` 校验回滚；全局配置更新后运行中 daemon 自动热刷新 |
+| `auth list/set/remove` | ✅ | 本地 CLI 通过无回显 TTY、`--stdin` 或 `--from-env` 安全写入 `0600` 全局 `auth.json`，不通过命令行明文或聊天消息收集密钥 |
 | `user list` | ✅ | 查看内部用户、管理员和禁用状态 |
 | `user merge <from> <to>` | 🟡 | 只转移身份绑定，不合并家目录数据 |
 | `user enable/disable` | ✅ | 禁用时 abort 并 invalidate runtime |
 | `admin grant/revoke` | ✅ | 设置或撤销管理员 |
 | `runtime list` | ✅ | 查看活动操作、排队数和缓存状态，不暴露 prompt/凭据 |
 | `runtime abort/invalidate` | ✅ | 按内部 user ID 管理 runtime |
-| 全局模型增删 | ⏳ | 当前仅支持管理员直接维护全局 models.json |
-| 全局 Provider 管理 | ⏳ | 尚无 AdminService 写命令 |
-| 全局凭据管理 | ⏳ | 当前仅通过受信部署环境或全局 auth.json 维护 |
 | 删除/归档用户 | ⏳ | 尚未实现，也不会自动删除家目录 |
 
 ---

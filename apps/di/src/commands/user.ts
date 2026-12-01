@@ -5,8 +5,10 @@ export function registerUserCommand(program: Command): void {
   program
     .command("user")
     .description("显示当前本地用户信息")
-    .action(async () => {
-      const service = new PiService();
+    .option("--data-dir <path>", "数据目录")
+    .action(async function (this: Command, options: { dataDir?: string }) {
+      const globals = this.optsWithGlobals() as { dataDir?: string };
+      const service = new PiService({ dataDir: options.dataDir ?? globals.dataDir });
       try {
         const user = await service.getLocalUser();
         await service.userSpace.ensureHome(user.userId);

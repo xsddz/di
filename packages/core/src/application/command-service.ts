@@ -518,6 +518,8 @@ export class CommandService {
         confirmAction: "provider.save",
         cancelAction: "provider.cancel",
         token: draft.token,
+        confirmTitle: "确认保存供应商配置",
+        confirmText: `确认将供应商 ${draft.providerId} 的配置写入当前用户的模型配置？`,
       },
     };
   }
@@ -916,6 +918,8 @@ export class CommandService {
           token: selected.providerId,
           confirmLabel: "确认退出",
           cancelLabel: "取消",
+          confirmTitle: "确认退出登录",
+          confirmText: `确认删除已保存的 ${selected.providerName} 用户凭据？`,
         },
       };
     }
@@ -1229,7 +1233,7 @@ export class CommandService {
     if (models.length === 0) {
       return {
         title: "模型选择",
-        text: "当前没有可用模型，请联系管理员检查 models.json 与 auth.json。",
+        text: "当前没有可用模型。请联系管理员配置全局模型与凭据，或使用 /provider 添加并认证个人供应商。",
       };
     }
 

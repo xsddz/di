@@ -68,8 +68,18 @@ export type {
 } from "./ports/platform/types.js";
 export { IdentityService, type UserRecord, type IdentityRecord } from "./domain/identity/identity-service.js";
 export type { ActiveRuntimeInfo, RuntimeAbortInfo, RuntimeAdministration } from "./ports/administration/runtime-administration.js";
+export type {
+  GlobalCredentialSummary,
+  GlobalCustomProviderInput,
+  GlobalModelCatalog,
+  GlobalModelDefinitionInput,
+  GlobalModelStatus,
+  GlobalProviderSummary,
+  KnownProviderSummary,
+  SetGlobalApiKeyResult,
+} from "./ports/administration/model-catalog.js";
 export { UserSpace } from "./domain/userspace/user-space.js";
-export { PiConfigService } from "./infrastructure/pi/config/pi-config-service.js";
+export { PiConfigService, parseProviderProtocol } from "./infrastructure/pi/config/pi-config-service.js";
 export { PiCredentialStore } from "./infrastructure/pi/config/pi-credential-store.js";
 export {
   FileDeliveryService,

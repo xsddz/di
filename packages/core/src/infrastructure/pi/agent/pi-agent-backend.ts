@@ -5,7 +5,7 @@
  * 普通操作按用户串行；abort 可绕过队列立即中止当前生成，并使尚未开始的旧请求失效。
  */
 import { createHash } from "node:crypto";
-import { rm } from "node:fs/promises";
+import { access, rm } from "node:fs/promises";
 import {
   createAgentSessionFromServices,
   createAgentSessionRuntime,
@@ -124,6 +124,7 @@ interface SessionLike {
 interface CacheEntry {
   runtime: AgentSessionRuntime;
   lastAccess: number;
+  globalConfigVersion: string;
 }
 
 interface RuntimeBinding {
@@ -329,14 +330,24 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
     settingsManager: SettingsManager,
     modelRuntime: ModelRuntime,
   ): Promise<void> {
-    if (settingsManager.getDefaultModel()) return;
+    const savedProvider = settingsManager.getDefaultProvider();
+    const savedModel = settingsManager.getDefaultModel();
+    if (savedProvider && savedModel && modelRuntime.getModel(savedProvider, savedModel)) {
+      return;
+    }
+
     const configured = await this.configService.getGlobalDefaultModel();
-    let chosen: { provider: string; id: string } | undefined = configured ?? undefined;
+    let chosen: { provider: string; id: string } | undefined;
+    if (configured && modelRuntime.getModel(configured.provider, configured.id)) {
+      chosen = configured;
+    }
     if (!chosen) {
       const first = (await modelRuntime.getAvailable())[0];
       if (first) chosen = { provider: first.provider, id: first.id };
     }
-    if (!chosen) throw new Error("没有可用的模型：请配置 models.json 与 auth.json");
+    if (!chosen) {
+      throw new Error("当前没有可用的模型或凭据。请联系管理员通过 di admin 配置全局模型与 API Key，或使用 /provider 添加并认证个人供应商。");
+    }
     settingsManager.setDefaultModelAndProvider(chosen.provider, chosen.id);
     await settingsManager.flush();
   }
@@ -356,6 +367,8 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
     const modelId = settingsManager.getDefaultModel();
     const fallback = provider && modelId ? modelRuntime.getModel(provider, modelId) : undefined;
     if (!fallback) {
+      const firstAvailable = modelRuntime.getAvailableSnapshot()[0];
+      if (firstAvailable) return firstAvailable;
       throw new Error(`默认模型不存在: ${provider ?? "(未设置)"}/${modelId ?? "(未设置)"}`);
     }
     return fallback;
@@ -421,26 +434,48 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
     };
   }
 
-  private async createEntry(runtimeKey: string): Promise<CacheEntry> {
+  private async createEntry(runtimeKey: string, resumeSessionFile?: string): Promise<CacheEntry> {
     const { userId, scope } = this.binding(runtimeKey);
     const cwd = this.userSpace.workspace(userId);
     const agentDir = this.userSpace.agentDir(userId);
+    const sessionsDir = this.userSpace.sessionsDir(userId, scope);
+    let sessionManager: SessionManager;
+    if (this.sessionMode === "memory") {
+      sessionManager = SessionManager.inMemory(cwd);
+    } else if (resumeSessionFile) {
+      try {
+        await access(resumeSessionFile);
+        sessionManager = SessionManager.open(resumeSessionFile, sessionsDir, cwd);
+      } catch {
+        sessionManager = SessionManager.create(cwd, sessionsDir);
+      }
+    } else {
+      sessionManager = SessionManager.create(cwd, sessionsDir);
+    }
+    const globalConfigVersion = await this.configService.getGlobalConfigVersion();
     const runtime = await createAgentSessionRuntime(this.runtimeFactory(runtimeKey), {
       cwd,
       agentDir,
-      sessionManager: this.sessionMode === "memory"
-        ? SessionManager.inMemory(cwd)
-        : SessionManager.create(cwd, this.userSpace.sessionsDir(userId, scope)),
+      sessionManager,
     });
-    return { runtime, lastAccess: Date.now() };
+    return { runtime, lastAccess: Date.now(), globalConfigVersion };
   }
 
   private async getEntry(runtimeKey: string): Promise<CacheEntry> {
     this.startSweeper();
     const cached = this.cache.get(runtimeKey);
     if (cached) {
-      cached.lastAccess = Date.now();
-      return cached;
+      const currentVersion = await this.configService.getGlobalConfigVersion();
+      if (cached.globalConfigVersion === currentVersion || this.session(cached).isStreaming) {
+        cached.lastAccess = Date.now();
+        return cached;
+      }
+      const previousSessionFile = this.session(cached).sessionFile;
+      this.cache.delete(runtimeKey);
+      await cached.runtime.dispose();
+      const refreshed = await this.createEntry(runtimeKey, previousSessionFile);
+      this.cache.set(runtimeKey, refreshed);
+      return refreshed;
     }
     await this.userSpace.ensureHome(this.binding(runtimeKey).userId);
     const entry = await this.createEntry(runtimeKey);

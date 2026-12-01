@@ -8,8 +8,9 @@ const binary = resolve(root, process.platform === "win32" ? "dist/di.exe" : "dis
 const dataDir = mkdtempSync(join(tmpdir(), "di-binary-smoke-"));
 const env = { ...process.env, PI_SERVICE_DATA_DIR: dataDir };
 
-function run(args, expectedStatus = 0) {
-  const result = spawnSync(binary, args, { cwd: dataDir, env, encoding: "utf8" });
+function run(args, options = {}) {
+  const { expectedStatus = 0, input } = options;
+  const result = spawnSync(binary, args, { cwd: dataDir, env, encoding: "utf8", input });
   if (result.status !== expectedStatus) {
     throw new Error(`di ${args.join(" ")} failed (${result.status})\n${result.stdout}\n${result.stderr}`);
   }
@@ -17,32 +18,37 @@ function run(args, expectedStatus = 0) {
 }
 
 try {
-  if (!run(["--help"]).includes("daemon")) throw new Error("binary help does not contain daemon command");
-  const user = run(["user"]);
+  const help = run(["--help"]);
+  if (!help.includes("daemon") || !help.includes("init") || !help.includes("doctor")) {
+    throw new Error("binary help does not contain init, doctor, and daemon commands");
+  }
+
+  // 1. Standalone init + global provider/auth/default model + doctor
+  run(["init", "--data-dir", dataDir]);
+  run([
+    "--data-dir", dataDir,
+    "admin", "provider", "add", "smoke", "http://127.0.0.1:9/v1",
+    "--protocol", "openai-completions",
+    "--models", "smoke-model",
+  ]);
+  run(
+    ["--data-dir", dataDir, "admin", "auth", "set", "smoke", "--stdin"],
+    { input: "binary-smoke-only\n" },
+  );
+  run(["--data-dir", dataDir, "admin", "model", "default", "smoke/smoke-model"]);
+  const envFile = join(dataDir, "config", "daemon.env");
+  writeFileSync(envFile, "FEISHU_DEFAULT_APP_ID=cli_smoke\nFEISHU_DEFAULT_APP_SECRET=sec_smoke\n", { mode: 0o600 });
+  const doctorOut = run(["doctor", "--data-dir", dataDir, "--env-file", envFile]);
+  if (!doctorOut.includes("检查通过")) {
+    throw new Error(`binary doctor did not pass:\n${doctorOut}`);
+  }
+
+  // 2. Verify user home, external TypeScript extension loading, and direct shell
+  const user = run(["user", "--data-dir", dataDir]);
   const home = user.match(/^家目录：(.+)$/m)?.[1];
   if (!home) throw new Error("could not resolve binary smoke user home");
   const agentDir = join(home, ".pi", "agent");
   mkdirSync(join(agentDir, "extensions"), { recursive: true });
-  writeFileSync(join(agentDir, "models.json"), JSON.stringify({
-    providers: {
-      smoke: {
-        baseUrl: "http://127.0.0.1:9/v1",
-        api: "openai-completions",
-        models: [{
-          id: "smoke-model",
-          name: "Smoke Model",
-          reasoning: false,
-          input: ["text"],
-          contextWindow: 8192,
-          maxTokens: 1024,
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-        }],
-      },
-    },
-  }));
-  writeFileSync(join(agentDir, "auth.json"), JSON.stringify({
-    smoke: { type: "api_key", key: "binary-smoke-only" },
-  }));
   writeFileSync(join(agentDir, "extensions", "binary-smoke.ts"), `
 import { Type } from "typebox";
 export default function (pi) {
@@ -59,10 +65,10 @@ export default function (pi) {
   });
 }
 `);
-  if (!run(["ask", "--no-session", "/help"]).includes("binary-smoke")) {
+  if (!run(["ask", "--data-dir", dataDir, "--no-session", "/help"]).includes("binary-smoke")) {
     throw new Error("compiled executable did not load the external TypeScript extension");
   }
-  if (!run(["ask", "--no-session", "!printf binary-shell-ok"]).includes("binary-shell-ok")) {
+  if (!run(["ask", "--data-dir", dataDir, "--no-session", "!printf binary-shell-ok"]).includes("binary-shell-ok")) {
     throw new Error("compiled executable direct shell smoke failed");
   }
   const settingsPath = join(agentDir, "settings.json");

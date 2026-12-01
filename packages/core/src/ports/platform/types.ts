@@ -99,6 +99,9 @@ export interface ConfirmationInteraction {
   token: string;
   confirmLabel: string;
   cancelLabel: string;
+  /** 可选二次确认弹窗标题与文案；未提供时渠道应使用通用确认提示而非硬编码业务文案。 */
+  confirmTitle?: string;
+  confirmText?: string;
 }
 
 export type MessageInteraction = PickerInteraction | ConfirmationInteraction;

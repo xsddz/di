@@ -190,6 +190,8 @@ interface ConfirmationInteraction {
   token: string;
   confirmLabel: string;
   cancelLabel: string;
+  confirmTitle?: string;
+  confirmText?: string;
 }
 ```
 

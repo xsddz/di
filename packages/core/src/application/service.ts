@@ -516,6 +516,8 @@ export class CoreService {
               token: reply.fileDelivery.token,
               confirmLabel: "确认发送",
               cancelLabel: "取消",
+              confirmTitle: "确认发送文件",
+              confirmText: "确认将此文件发送到当前会话？",
             }
           : undefined,
         status: {

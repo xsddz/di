@@ -25,6 +25,7 @@ export function createChannelRegistry(config: ServiceConfig, env: NodeJS.Process
         appSecret,
         groupMode: instance.groupMode,
         replyInThread: instance.replyInThread,
+        domain: instance.domain,
       }),
     });
   }

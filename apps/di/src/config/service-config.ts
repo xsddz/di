@@ -7,6 +7,7 @@ export interface FeishuInstanceConfig {
   replyInThread: boolean;
   appIdEnv: string;
   appSecretEnv: string;
+  domain?: "feishu" | "lark";
 }
 
 export interface ServiceConfig {
@@ -27,6 +28,7 @@ interface FeishuFileConfig {
   replyInThread?: boolean;
   appIdEnv?: string;
   appSecretEnv?: string;
+  domain?: "feishu" | "lark";
 }
 
 interface ServiceFileShape {
@@ -38,7 +40,7 @@ const ROOT_KEYS = new Set(["agent", "channels"]);
 const AGENT_KEYS = new Set(["maxPendingOperationsPerUser"]);
 const CHANNEL_KEYS = new Set(["feishu"]);
 const FEISHU_KEYS = new Set(["instances"]);
-const FEISHU_INSTANCE_KEYS = new Set(["enabled", "groupMode", "replyInThread", "appIdEnv", "appSecretEnv"]);
+const FEISHU_INSTANCE_KEYS = new Set(["enabled", "groupMode", "replyInThread", "appIdEnv", "appSecretEnv", "domain"]);
 
 function assertObject(value: unknown, label: string): asserts value is Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${label} 必须是 JSON 对象。`);
@@ -62,6 +64,7 @@ function validateInstance(value: unknown, label: string): FeishuFileConfig {
   if (value.enabled !== undefined && typeof value.enabled !== "boolean") throw new Error(`${label}.enabled 必须是 boolean。`);
   if (value.replyInThread !== undefined && typeof value.replyInThread !== "boolean") throw new Error(`${label}.replyInThread 必须是 boolean。`);
   if (value.groupMode !== undefined && !["disabled", "mention", "open"].includes(String(value.groupMode))) throw new Error(`${label}.groupMode 无效。`);
+  if (value.domain !== undefined && !["feishu", "lark"].includes(String(value.domain))) throw new Error(`${label}.domain 无效（仅支持 feishu 或 lark）。`);
   for (const key of ["appIdEnv", "appSecretEnv"] as const) {
     if (value[key] !== undefined && (typeof value[key] !== "string" || !/^[A-Z][A-Z0-9_]*$/.test(value[key]))) {
       throw new Error(`${label}.${key} 必须是环境变量名称。`);
@@ -101,12 +104,21 @@ function resolvedInstance(id: string, value: FeishuFileConfig): FeishuInstanceCo
     replyInThread: value.replyInThread ?? true,
     appIdEnv: value.appIdEnv ?? `${prefix}_APP_ID`,
     appSecretEnv: value.appSecretEnv ?? `${prefix}_APP_SECRET`,
+    ...(value.domain ? { domain: value.domain } : {}),
   };
 }
 
-export async function loadServiceConfig(input: ServiceConfigInput = {}, env: NodeJS.ProcessEnv = process.env): Promise<ServiceConfig> {
+export function resolveServicePaths(input: ServiceConfigInput = {}, env: NodeJS.ProcessEnv = process.env): {
+  dataDir: string;
+  configPath: string;
+} {
   const dataDir = resolve(input.dataDir ?? env.PI_SERVICE_DATA_DIR ?? "./data");
   const configPath = resolve(input.configPath ?? env.PI_SERVICE_CONFIG ?? resolve(dataDir, "config/service.json"));
+  return { dataDir, configPath };
+}
+
+export async function loadServiceConfig(input: ServiceConfigInput = {}, env: NodeJS.ProcessEnv = process.env): Promise<ServiceConfig> {
+  const { dataDir, configPath } = resolveServicePaths(input, env);
   let file: ServiceFileShape = {};
   try {
     file = validateFile(JSON.parse(await readFile(configPath, "utf8")));

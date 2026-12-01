@@ -115,24 +115,35 @@ pnpm dev ask /help
 
 查看。
 
-### 飞书 daemon
+### 独立部署与飞书 daemon
 
-飞书使用官方 SDK WebSocket 长连接，不需要公网回调 URL。一个 daemon 可连接多个命名飞书应用实例；每个实例在 `service.json` 中配置策略和凭据环境变量名，秘密仍只放环境变量。先复制默认配置：
-
-```bash
-mkdir -p data/config
-cp docs/service-config.example.json data/config/service.json
-```
-
-模板中的 `default` 已默认启用，只需设置该实例的飞书凭据并启动：
+在目标机器上可直接使用单文件可执行程序 `dist/di`（或开发态 `pnpm dev`）一键初始化配置目录、配置全局模型与凭据、执行自检并启动飞书长连接：
 
 ```bash
-FEISHU_DEFAULT_APP_ID="your-app-id" \
-FEISHU_DEFAULT_APP_SECRET="your-app-secret" \
-pnpm dev daemon
+# 1. 初始化数据目录与默认 service.json / daemon.env.example
+pnpm dev init --data-dir ./data
+
+# 2. 配置全局模型与 API Key（内置供应商或自定义兼容中转二选一/并存）
+pnpm dev admin auth set anthropic
+pnpm dev admin model default anthropic/claude-sonnet-4-5
+# 或添加自定义中转：
+# pnpm dev admin provider add my-proxy https://api.example.com/v1 --models gpt-4o
+# pnpm dev admin auth set my-proxy
+# pnpm dev admin model default my-proxy/gpt-4o
+
+# 3. 准备飞书凭据并自检
+cp data/config/daemon.env.example data/config/daemon.env
+chmod 600 data/config/daemon.env
+# 填入 FEISHU_DEFAULT_APP_ID 和 FEISHU_DEFAULT_APP_SECRET 后执行：
+pnpm dev doctor --env-file data/config/daemon.env
+
+# 4. 启动飞书守护进程
+pnpm dev daemon --env-file data/config/daemon.env
 ```
 
-默认配置示例预置并启用了一个普通的 `default` 实例，安装后配置两项凭据即可完成默认对接。需要接入更多飞书应用时，再在 `instances` 下按需增加自定义实例。`default` 不是代码内置的特殊名称，可以改名、删除或与其他自定义实例并存。完整格式见 [`docs/service-config.example.json`](./docs/service-config.example.json)。每个实例必须在配置中显式声明，实例启停和策略不使用单应用环境变量或 daemon flags。飞书成员首次使用某个应用实例时发送 `/init <账号名称>` 完成初始化；同一成员在不同应用实例中默认拥有不同的内部用户和完整 Home。物理目录仍使用不可变 `userId`，账号名称不直接作为磁盘路径。
+完整的单文件独立部署、`systemd` / `launchd` 守护模板与飞书接入步骤见 [独立部署指南](./docs/guides/standalone-deployment.md)。
+
+飞书使用官方 SDK WebSocket 长连接，不需要公网回调 URL。一个 daemon 可连接多个命名飞书应用实例；每个实例在 `service.json` 中配置策略（含 `domain: "feishu" | "lark"`）和凭据环境变量名，秘密仍只放环境变量或受保护的 `--env-file`。模板中的 `default` 实例不是代码内置的特殊名称，可以改名、删除或与其他自定义实例并存，完整格式见 [`docs/service-config.example.json`](./docs/service-config.example.json)。飞书成员首次使用某个应用实例时发送 `/init <账号名称>` 完成初始化；同一成员在不同应用实例中默认拥有不同的内部用户和完整 Home。物理目录仍使用不可变 `userId`，账号名称不直接作为磁盘路径。
 
 飞书应用需要启用机器人能力、订阅 `im.message.receive_v1`，并为交互卡片启用 `card.action.trigger`。完整渠道行为与配置见：
 
@@ -222,6 +233,7 @@ pnpm test:binary
 | [docs/overview.md](./docs/overview.md) | 产品定位、架构和文档导航 |
 | [docs/feature-status.md](./docs/feature-status.md) | 权威能力、状态、边界与安全风险矩阵 |
 | [docs/concepts/conversation-scope.md](./docs/concepts/conversation-scope.md) | 私聊、群聊和话题的隔离机制 |
+| [docs/guides/standalone-deployment.md](./docs/guides/standalone-deployment.md) | 目标机器单文件部署、模型配置、飞书接入与守护进程模板 |
 | [docs/guides/cli-one-shot.md](./docs/guides/cli-one-shot.md) | CLI 一次性任务指南 |
 | [docs/protocols/](./docs/protocols/README.md) | Platform、Agent、Provider 和管理协议 |
 | [docs/integrations/pi.md](./docs/integrations/pi.md) | pi 0.84.4 公共 API 映射与差异 |

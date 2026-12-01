@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { feishuConversationScope, feishuReplyOptions, shouldHandleFeishuMessage } from "../src/channels/feishu/feishu-policy.js";
+import {
+  extractFeishuMessageText,
+  feishuConversationScope,
+  feishuReplyOptions,
+  shouldHandleFeishuMessage,
+  shouldSendFeishuPendingCard,
+} from "../src/channels/feishu/feishu-policy.js";
 
 test("Feishu group policy supports disabled, mention and open modes", () => {
   assert.equal(shouldHandleFeishuMessage({ chatType: "p2p", mentionedBot: false }, "disabled"), true);
@@ -26,4 +32,47 @@ test("Feishu replies preserve threads and honor replyInThread default", () => {
   assert.deepEqual(feishuReplyOptions({ messageId: "g", chatType: "group" }, true), { replyTo: "g", replyInThread: true });
   assert.deepEqual(feishuReplyOptions({ messageId: "g", chatType: "group" }, false), { replyTo: "g", replyInThread: false });
   assert.deepEqual(feishuReplyOptions({ messageId: "t", chatType: "group", threadId: "thread" }, false), { replyTo: "t", replyInThread: true });
+});
+
+test("Feishu extracts text from text and post messages while stripping platform resource placeholders", () => {
+  assert.equal(
+    extractFeishuMessageText({ rawContentType: "text", content: "  你好  ", resources: [] }),
+    "你好",
+  );
+  assert.equal(
+    extractFeishuMessageText({
+      rawContentType: "post",
+      content: "**标题**\n\n帮我看下这张图\n![image](img_v3_secret_key)\n补充说明",
+      resources: [{ type: "image", fileKey: "img_v3_secret_key" }],
+    }),
+    "**标题**\n\n帮我看下这张图\n\n补充说明",
+  );
+  assert.equal(
+    extractFeishuMessageText({
+      rawContentType: "post",
+      content: "![image](img_v3_only)",
+      resources: [{ type: "image", fileKey: "img_v3_only" }],
+    }),
+    "",
+  );
+  assert.equal(
+    extractFeishuMessageText({
+      rawContentType: "post",
+      content: "查看外链 ![image](https://example.com/a.png)",
+      resources: [],
+    }),
+    "查看外链 ![image](https://example.com/a.png)",
+  );
+  assert.equal(
+    extractFeishuMessageText({ rawContentType: "image", content: "[image]", resources: [{ type: "image", fileKey: "img_1" }] }),
+    "",
+  );
+});
+
+test("Feishu skips pending card for /init and instant commands", () => {
+  assert.equal(shouldSendFeishuPendingCard("/init alice", false), false);
+  assert.equal(shouldSendFeishuPendingCard("/help", false), false);
+  assert.equal(shouldSendFeishuPendingCard("/compact", false), true);
+  assert.equal(shouldSendFeishuPendingCard("你好", false), true);
+  assert.equal(shouldSendFeishuPendingCard("", true), true);
 });

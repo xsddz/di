@@ -121,8 +121,8 @@ export function buildFeishuCard(message: OutgoingMessage, elapsedMs?: number): o
             type: "primary_filled",
             width: "fill",
             confirm: {
-              title: { tag: "plain_text", content: "确认发送文件" },
-              text: { tag: "plain_text", content: "确认将此文件发送到当前会话？" },
+              title: { tag: "plain_text", content: message.interaction.confirmTitle ?? message.interaction.confirmLabel },
+              text: { tag: "plain_text", content: message.interaction.confirmText ?? "确认执行此操作？" },
             },
             behaviors: [{
               type: "callback",

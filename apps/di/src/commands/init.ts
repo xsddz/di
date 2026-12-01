@@ -1,0 +1,149 @@
+import { access, mkdir, writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
+import type { Command } from "commander";
+import { resolveServicePaths } from "../config/service-config.js";
+
+const INSTANCE_NAME_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
+
+async function exists(path: string): Promise<boolean> {
+  try {
+    await access(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export interface InitOptions {
+  dataDir?: string;
+  feishuInstance: string;
+  groupMode: "disabled" | "mention" | "open";
+  replyInThread: boolean;
+  domain: "feishu" | "lark";
+  feishu: boolean;
+  force?: boolean;
+}
+
+export function registerInitCommand(program: Command): void {
+  program
+    .command("init")
+    .description("初始化独立部署数据目录与默认服务配置模板")
+    .option("--data-dir <path>", "数据目录（默认 ./data 或 PI_SERVICE_DATA_DIR）")
+    .option("--feishu-instance <name>", "默认飞书应用实例名称", "default")
+    .option("--group-mode <mode>", "飞书群聊模式（disabled|mention|open）", "disabled")
+    .option("--no-reply-in-thread", "群聊回复不自动进入话题")
+    .option("--domain <domain>", "飞书服务区域（feishu|lark）", "feishu")
+    .option("--no-feishu", "不预置飞书实例（仅初始化数据目录）")
+    .option("--force", "覆盖已存在的 service.json 与 daemon.env.example")
+    .action(async function (this: Command, options: InitOptions) {
+      const globals = this.optsWithGlobals() as { dataDir?: string };
+      const dataDirInput = options.dataDir ?? globals.dataDir;
+      const { dataDir, configPath } = resolveServicePaths({ dataDir: dataDirInput }, process.env);
+
+      if (options.feishu) {
+        if (!INSTANCE_NAME_PATTERN.test(options.feishuInstance)) {
+          throw new Error(`飞书实例名称无效: ${options.feishuInstance}（须为 1–32 个小写字母、数字、下划线或连字符，且以小写字母开头）`);
+        }
+        if (!["disabled", "mention", "open"].includes(options.groupMode)) {
+          throw new Error(`无效的 group-mode: ${options.groupMode}（支持 disabled、mention、open）`);
+        }
+        if (!["feishu", "lark"].includes(options.domain)) {
+          throw new Error(`无效的 domain: ${options.domain}（支持 feishu、lark）`);
+        }
+      }
+
+      const configDir = resolve(dataDir, "config");
+      const homesDir = resolve(dataDir, "homes");
+      await mkdir(configDir, { recursive: true });
+      await mkdir(homesDir, { recursive: true });
+
+      const envPrefix = `FEISHU_${options.feishuInstance.replace(/-/g, "_").toUpperCase()}`;
+      const appIdEnv = `${envPrefix}_APP_ID`;
+      const appSecretEnv = `${envPrefix}_APP_SECRET`;
+
+      const serviceTemplate = options.feishu
+        ? {
+            agent: { maxPendingOperationsPerUser: 8 },
+            channels: {
+              feishu: {
+                instances: {
+                  [options.feishuInstance]: {
+                    enabled: true,
+                    groupMode: options.groupMode,
+                    replyInThread: options.replyInThread,
+                    appIdEnv,
+                    appSecretEnv,
+                    ...(options.domain !== "feishu" ? { domain: options.domain } : {}),
+                  },
+                },
+              },
+            },
+          }
+        : {
+            agent: { maxPendingOperationsPerUser: 8 },
+            channels: {
+              feishu: {
+                instances: {},
+              },
+            },
+          };
+
+      const envExamplePath = resolve(configDir, "daemon.env.example");
+      const envExampleContent = [
+        "# DI 守护进程环境变量模板（请复制为 daemon.env 并执行 chmod 600，切勿提交到版本库）",
+        `PI_SERVICE_DATA_DIR=${dataDir}`,
+        "",
+        ...(options.feishu
+          ? [
+              `# 飞书应用实例 "${options.feishuInstance}" 凭据`,
+              `${appIdEnv}=`,
+              `${appSecretEnv}=`,
+              "",
+            ]
+          : []),
+        "# 可选：若直接通过环境变量向 pi 内置供应商提供凭据，可取消注释",
+        "# OPENAI_API_KEY=",
+        "# ANTHROPIC_API_KEY=",
+        "# GEMINI_API_KEY=",
+        "",
+      ].join("\n");
+
+      const created: string[] = [];
+      const skipped: string[] = [];
+
+      if (options.force || !(await exists(configPath))) {
+        await writeFile(configPath, `${JSON.stringify(serviceTemplate, null, 2)}\n`, "utf-8");
+        created.push(configPath);
+      } else {
+        skipped.push(configPath);
+      }
+
+      if (options.force || !(await exists(envExamplePath))) {
+        await writeFile(envExamplePath, envExampleContent, "utf-8");
+        created.push(envExamplePath);
+      } else {
+        skipped.push(envExamplePath);
+      }
+
+      const dirFlag = dataDirInput ? ` --data-dir ${dataDir}` : "";
+      console.log(`初始化完成，数据目录：${dataDir}`);
+      for (const path of created) console.log(`  [已写入] ${path}`);
+      for (const path of skipped) console.log(`  [已跳过] ${path}（已存在，如需覆盖请使用 --force）`);
+      console.log("");
+      console.log("下一步：");
+      console.log("  1. 配置全局模型与凭据（二选一或同时配置）：");
+      console.log(`     - 内置供应商：di${dirFlag} admin auth set anthropic && di${dirFlag} admin model default anthropic/claude-sonnet-4-5`);
+      console.log(`     - 自定义中转：di${dirFlag} admin provider add my-proxy https://api.example.com/v1 --models gpt-4o && di${dirFlag} admin auth set my-proxy && di${dirFlag} admin model default my-proxy/gpt-4o`);
+      if (options.feishu) {
+        console.log("  2. 准备飞书凭据：");
+        console.log(`     cp ${envExamplePath} ${resolve(configDir, "daemon.env")} && chmod 600 ${resolve(configDir, "daemon.env")}`);
+        console.log(`     在 daemon.env 中填入 ${appIdEnv} 与 ${appSecretEnv}`);
+        console.log(`  3. 执行部署自检：di${dirFlag} doctor --env-file ${resolve(configDir, "daemon.env")}`);
+        console.log(`  4. 本地冒烟测试：di${dirFlag} ask --no-session "你好"`);
+        console.log(`  5. 启动飞书守护进程：di${dirFlag} daemon --env-file ${resolve(configDir, "daemon.env")}`);
+      } else {
+        console.log(`  2. 执行部署自检：di${dirFlag} doctor`);
+        console.log(`  3. 本地冒烟测试：di${dirFlag} ask --no-session "你好"`);
+      }
+    });
+}

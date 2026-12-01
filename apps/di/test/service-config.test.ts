@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { loadServiceConfig } from "../src/config/service-config.js";
+import { loadEnvFile, parseEnvFile } from "../src/config/env-file.js";
 import { createChannelRegistry } from "../src/channels/channel-registry.js";
 
 async function dataDirWithConfig(config: unknown): Promise<string> {
@@ -97,4 +98,36 @@ test("channel registry requires explicit instance enablement and instance secret
     FEISHU_RESEARCH_APP_SECRET: "secret",
   });
   assert.deepEqual(registry.map((item) => item.name), ["feishu:research"]);
+});
+
+test("service config validates optional Feishu domain and env-file loader preserves explicit process env", async () => {
+  const dataDir = await dataDirWithConfig({
+    channels: { feishu: { instances: { intl: { enabled: true, domain: "lark" } } } },
+  });
+  const config = await loadServiceConfig({ dataDir }, {});
+  assert.equal(config.channels.feishu.instances.intl?.domain, "lark");
+
+  await assert.rejects(
+    loadServiceConfig({ dataDir: await dataDirWithConfig({ channels: { feishu: { instances: { bad: { domain: "other" } } } } }) }, {}),
+    /domain 无效/,
+  );
+
+  const parsed = parseEnvFile([
+    "# comment",
+    "export FEISHU_DEFAULT_APP_ID='cli_123'",
+    'FEISHU_DEFAULT_APP_SECRET="sec_456"',
+    "PLAIN=hello # trailing comment",
+  ].join("\n"));
+  assert.deepEqual(parsed, {
+    FEISHU_DEFAULT_APP_ID: "cli_123",
+    FEISHU_DEFAULT_APP_SECRET: "sec_456",
+    PLAIN: "hello",
+  });
+
+  const envPath = resolve(dataDir, "config/daemon.env");
+  await writeFile(envPath, "FEISHU_DEFAULT_APP_ID=from_file\nFEISHU_DEFAULT_APP_SECRET=sec_file\n");
+  const loaded = await loadEnvFile(envPath, { FEISHU_DEFAULT_APP_ID: "from_process" });
+  assert.equal(loaded.env.FEISHU_DEFAULT_APP_ID, "from_process");
+  assert.equal(loaded.env.FEISHU_DEFAULT_APP_SECRET, "sec_file");
+  assert.deepEqual(loaded.loadedKeys, ["FEISHU_DEFAULT_APP_SECRET"]);
 });

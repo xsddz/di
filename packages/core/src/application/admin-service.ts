@@ -1,7 +1,35 @@
 /** AdminService：所有管理入口共享的唯一用例实现。 */
-import type { GlobalModelCatalog } from "../ports/administration/model-catalog.js";
+import type {
+  GlobalCredentialSummary,
+  GlobalCustomProviderInput,
+  GlobalModelCatalog,
+  GlobalModelDefinitionInput,
+  GlobalModelStatus,
+  GlobalProviderSummary,
+  SetGlobalApiKeyResult,
+} from "../ports/administration/model-catalog.js";
 import type { RuntimeAdministration } from "../ports/administration/runtime-administration.js";
 import type { IdentityService } from "../domain/identity/identity-service.js";
+import type { ProviderProtocol } from "../ports/provider/provider-management.js";
+
+const PROTOCOL_ALIASES: Record<string, ProviderProtocol> = {
+  "openai-chat": "openai-completions",
+  "openai-completions": "openai-completions",
+  "openai-responses": "openai-responses",
+  anthropic: "anthropic-messages",
+  "anthropic-messages": "anthropic-messages",
+  gemini: "google-generative-ai",
+  google: "google-generative-ai",
+  "google-generative-ai": "google-generative-ai",
+};
+
+function parseProtocol(value: string): ProviderProtocol {
+  const protocol = PROTOCOL_ALIASES[value.trim().toLowerCase()];
+  if (!protocol) {
+    throw new Error(`不支持的协议类型: ${value}。支持: openai-completions, openai-responses, anthropic-messages, google-generative-ai`);
+  }
+  return protocol;
+}
 
 export class AdminService {
   constructor(
@@ -14,7 +42,24 @@ export class AdminService {
     const parts = args.trim().split(/\s+/).filter(Boolean);
     const [group, action, ...rest] = parts;
     if (!group) return this.usage();
-    if (group === "model") return action === "list" ? this.modelList() : "用法: model list";
+    if (group === "model") {
+      if (action === "list") return this.modelList();
+      if (action === "default") return this.modelDefault(rest);
+      return "用法: model list | model default [provider/modelId | --clear]";
+    }
+    if (group === "provider") {
+      if (!action || action === "list") return this.providerList(rest.includes("--all"));
+      if (action === "override" && rest.length === 2) return this.providerOverrideText(rest[0]!, rest[1]!);
+      if (action === "remove" && rest.length === 1) return this.providerRemoveText(rest[0]!);
+      if (action === "add-model" && rest.length === 2) return this.providerAddModelText(rest[0]!, rest[1]!);
+      if (action === "remove-model" && rest.length === 2) return this.providerRemoveModelText(rest[0]!, rest[1]!);
+      return "用法: provider list [--all] | provider override <id> <baseUrl> | provider remove <id> | provider add-model|remove-model <providerId> <modelId>";
+    }
+    if (group === "auth") {
+      if (!action || action === "list") return this.authList();
+      if (action === "remove" && rest.length === 1) return this.authRemoveText(rest[0]!);
+      return "用法: auth list | auth remove <providerId>（设置全局 API Key 请在受信任本地终端执行 di admin auth set <providerId>）";
+    }
     if (group === "user") {
       if (action === "list") return this.userList();
       if (action === "merge" && rest.length === 2) return this.userMerge(rest[0]!, rest[1]!);
@@ -38,6 +83,12 @@ export class AdminService {
     return [
       "可用管理命令：",
       "  model list",
+      "  model default [provider/modelId | --clear]",
+      "  provider list [--all]",
+      "  provider override <providerId> <baseUrl>",
+      "  provider remove <providerId>",
+      "  provider add-model|remove-model <providerId> <modelId>",
+      "  auth list | auth remove <providerId>",
       "  user list",
       "  user merge <from> <to>",
       "  user enable|disable <userId>",
@@ -47,10 +98,231 @@ export class AdminService {
     ].join("\n");
   }
 
+  async getModelStatus(): Promise<GlobalModelStatus> {
+    if (!this.config.getGlobalModelStatus) {
+      throw new Error("当前配置后端不支持全局模型状态查询。");
+    }
+    return this.config.getGlobalModelStatus();
+  }
+
+  async setDefaultModel(modelRef: string | null): Promise<{ defaultModel?: string; authenticated: boolean }> {
+    if (!this.config.setGlobalDefaultModel) {
+      throw new Error("当前配置后端不支持修改全局默认模型。");
+    }
+    return this.config.setGlobalDefaultModel(modelRef);
+  }
+
+  async setCustomProvider(input: Omit<GlobalCustomProviderInput, "protocol"> & { protocol: string }): Promise<GlobalProviderSummary> {
+    if (!this.config.setGlobalCustomProvider) {
+      throw new Error("当前配置后端不支持配置全局自定义供应商。");
+    }
+    return this.config.setGlobalCustomProvider({
+      ...input,
+      protocol: parseProtocol(input.protocol),
+    });
+  }
+
+  async setBuiltInOverride(providerId: string, baseUrl: string): Promise<GlobalProviderSummary> {
+    if (!this.config.setGlobalBuiltInOverride) {
+      throw new Error("当前配置后端不支持覆盖内置供应商。");
+    }
+    return this.config.setGlobalBuiltInOverride(providerId, baseUrl);
+  }
+
+  async removeProvider(providerId: string): Promise<{ removed: boolean; referencedByDefault: boolean }> {
+    if (!this.config.removeGlobalProvider) {
+      throw new Error("当前配置后端不支持删除全局供应商。");
+    }
+    return this.config.removeGlobalProvider(providerId);
+  }
+
+  async addProviderModel(providerId: string, model: GlobalModelDefinitionInput): Promise<GlobalProviderSummary> {
+    if (!this.config.addGlobalProviderModel) {
+      throw new Error("当前配置后端不支持添加全局模型。");
+    }
+    return this.config.addGlobalProviderModel(providerId, model);
+  }
+
+  async removeProviderModel(providerId: string, modelId: string): Promise<GlobalProviderSummary> {
+    if (!this.config.removeGlobalProviderModel) {
+      throw new Error("当前配置后端不支持移除全局模型。");
+    }
+    return this.config.removeGlobalProviderModel(providerId, modelId);
+  }
+
+  async discoverProviderModels(input: {
+    baseUrl: string;
+    protocol: string;
+    providerId?: string;
+    allowPrivate?: boolean;
+  }): Promise<Array<{ id: string; name?: string }>> {
+    if (!this.config.discoverModels) {
+      throw new Error("当前配置后端不支持模型自动发现。");
+    }
+    return this.config.discoverModels({
+      ...input,
+      protocol: parseProtocol(input.protocol),
+    });
+  }
+
+  async listCredentials(): Promise<GlobalCredentialSummary[]> {
+    if (!this.config.listGlobalCredentials) {
+      throw new Error("当前配置后端不支持查询全局凭据。");
+    }
+    return this.config.listGlobalCredentials();
+  }
+
+  async setApiKey(providerId: string, apiKey: string): Promise<SetGlobalApiKeyResult> {
+    if (!this.config.setGlobalApiKey) {
+      throw new Error("当前配置后端不支持写入全局凭据。");
+    }
+    return this.config.setGlobalApiKey(providerId, apiKey);
+  }
+
+  async removeCredential(providerId: string): Promise<boolean> {
+    if (!this.config.removeGlobalCredential) {
+      throw new Error("当前配置后端不支持删除全局凭据。");
+    }
+    return this.config.removeGlobalCredential(providerId);
+  }
+
   private async modelList(): Promise<string> {
-    const providers = await this.config.listGlobalModels();
-    if (providers.length === 0) return "全局模型池为空（仅内置模型可用）。";
-    return ["全局模型池：", ...providers.map((p) => `  ${p.provider}\n${p.models.map((m) => `    - ${m}`).join("\n") || "    (无模型)"}`)].join("\n");
+    if (!this.config.getGlobalModelStatus) {
+      const providers = await this.config.listGlobalModels();
+      if (providers.length === 0) return "全局模型池为空（仅内置模型可用）。";
+      return ["全局模型池：", ...providers.map((p) => `  ${p.provider}\n${p.models.map((m) => `    - ${m}`).join("\n") || "    (无模型)"}`)].join("\n");
+    }
+    const status = await this.config.getGlobalModelStatus();
+    if (status.configError) {
+      return `全局模型配置异常：${status.configError}`;
+    }
+    const lines: string[] = [];
+    if (status.defaultModel) {
+      const badge = !status.defaultModelValid
+        ? "[模型不存在]"
+        : status.defaultModelAuthenticated
+          ? "[已就绪]"
+          : "[未配置凭据]";
+      lines.push(`全局默认模型：${status.defaultModel} ${badge}`);
+    } else {
+      lines.push("全局默认模型：未设置（自动选用首个可用模型）");
+    }
+
+    if (status.customProviders.length > 0) {
+      lines.push("", "全局自定义/覆盖供应商：");
+      for (const provider of status.customProviders) {
+        const tag = provider.builtInOverride ? "内置覆盖" : provider.protocol ?? "custom";
+        const auth = provider.authConfigured ? "已认证" : "未认证";
+        lines.push(`  ${provider.id} [${tag} · ${auth}]${provider.baseUrl ? `  ${provider.baseUrl}` : ""}`);
+        if (provider.builtInOverride) {
+          lines.push("    (沿用 pi 内置模型目录)");
+        } else if (provider.models.length === 0) {
+          lines.push("    (无模型)");
+        } else {
+          for (const model of provider.models) lines.push(`    - ${model}`);
+        }
+      }
+    }
+
+    if (status.availableProviders.length > 0) {
+      lines.push("", `当前可用模型（已具备凭据，共 ${status.availableModelsCount} 个）：`);
+      for (const provider of status.availableProviders) {
+        lines.push(`  - ${provider.id}（${provider.name}，${provider.modelCount} 个模型）`);
+      }
+    } else {
+      lines.push("", "当前暂无可用模型：请配置全局 API Key（di admin auth set <provider>）或设置供应商环境变量。");
+    }
+    return lines.join("\n");
+  }
+
+  private async modelDefault(rest: string[]): Promise<string> {
+    if (rest.length === 0) {
+      const status = await this.getModelStatus();
+      if (!status.defaultModel) return "当前未设置全局默认模型（将自动选用首个可用模型）。";
+      const note = !status.defaultModelValid
+        ? " [警告：模型不存在]"
+        : status.defaultModelAuthenticated
+          ? " [已就绪]"
+          : " [提示：尚未配置凭据]";
+      return `当前全局默认模型：${status.defaultModel}${note}`;
+    }
+    if (rest.length === 1 && rest[0] === "--clear") {
+      await this.setDefaultModel(null);
+      return "已清除全局默认模型（将自动选用首个可用模型）。";
+    }
+    if (rest.length !== 1) return "用法: model default [provider/modelId | --clear]";
+    const result = await this.setDefaultModel(rest[0]!);
+    return result.authenticated
+      ? `全局默认模型已设置为：${result.defaultModel}（凭据已就绪）。`
+      : `全局默认模型已设置为：${result.defaultModel}。\n提示：该供应商尚未配置全局凭据，请执行 di admin auth set ${result.defaultModel!.split("/")[0]} 或配置对应环境变量。`;
+  }
+
+  private async providerList(showAll: boolean): Promise<string> {
+    if (!this.config.listKnownProviders) {
+      return this.modelList();
+    }
+    const providers = await this.config.listKnownProviders();
+    const visible = showAll
+      ? providers
+      : providers.filter((item) => item.custom || item.builtInOverride || item.authConfigured);
+    if (visible.length === 0) {
+      return "当前尚未配置任何全局自定义供应商或已认证内置供应商。\n提示：运行 provider list --all 查看全部内置供应商 ID。";
+    }
+    return [
+      showAll ? `全部供应商（共 ${visible.length} 个）：` : `已配置/已认证供应商（共 ${visible.length} 个，运行 provider list --all 查看全部内置供应商）：`,
+      ...visible.map((item) => {
+        const kind = item.custom ? "自定义" : item.builtInOverride ? "内置覆盖" : "内置";
+        const auth = item.authConfigured ? "已认证" : "未认证";
+        return `  ${item.id.padEnd(22)} ${item.name}  [${kind} · ${auth} · ${item.modelCount} 个模型]`;
+      }),
+    ].join("\n");
+  }
+
+  private async providerOverrideText(providerId: string, baseUrl: string): Promise<string> {
+    const saved = await this.setBuiltInOverride(providerId, baseUrl);
+    return [
+      `已更新内置供应商覆盖：${saved.id}`,
+      `Base URL：${saved.baseUrl}`,
+      saved.authConfigured
+        ? "认证状态：已配置"
+        : `认证状态：未配置（请执行 di admin auth set ${saved.id} 或设置对应环境变量）`,
+    ].join("\n");
+  }
+
+  private async providerRemoveText(providerId: string): Promise<string> {
+    const result = await this.removeProvider(providerId);
+    if (!result.removed) return `全局 models.json 中不存在供应商：${providerId}`;
+    return result.referencedByDefault
+      ? `已删除全局供应商：${providerId}。\n提示：全局默认模型仍指向该供应商，请重新执行 model default 更新或清除。`
+      : `已删除全局供应商：${providerId}。`;
+  }
+
+  private async providerAddModelText(providerId: string, modelId: string): Promise<string> {
+    const saved = await this.addProviderModel(providerId, { id: modelId });
+    return `已为全局供应商 ${saved.id} 保存模型 ${modelId}（当前共 ${saved.models.length} 个模型）。`;
+  }
+
+  private async providerRemoveModelText(providerId: string, modelId: string): Promise<string> {
+    const saved = await this.removeProviderModel(providerId, modelId);
+    return `已从全局供应商 ${saved.id} 移除模型 ${modelId}（剩余 ${saved.models.length} 个模型）。`;
+  }
+
+  private async authList(): Promise<string> {
+    const credentials = await this.listCredentials();
+    if (credentials.length === 0) {
+      return "全局 auth.json 中暂未保存任何凭据（环境变量中的凭据仍可自动生效）。";
+    }
+    return [
+      `全局已保存凭据（共 ${credentials.length} 个）：`,
+      ...credentials.map((item) => `  - ${item.providerId} (${item.type})`),
+    ].join("\n");
+  }
+
+  private async authRemoveText(providerId: string): Promise<string> {
+    const removed = await this.removeCredential(providerId);
+    return removed
+      ? `已删除全局凭据：${providerId}（环境变量或用户个人凭据不受影响）。`
+      : `全局 auth.json 中不存在凭据：${providerId}`;
   }
 
   private async userList(): Promise<string> {

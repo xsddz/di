@@ -1,5 +1,6 @@
 import { stderr, stdin, stdout } from "node:process";
 import { createInterface } from "node:readline/promises";
+import { readSecretFromTty } from "./secret-prompt.js";
 import type {
   IncomingAttachment,
   IncomingMessage,
@@ -114,42 +115,12 @@ export class CliAdapter implements PlatformAdapter {
     if (!stdin.isTTY || !stdout.isTTY || typeof stdin.setRawMode !== "function") {
       throw new Error("当前 CLI 输入不是交互终端，不能安全读取认证秘密。");
     }
-    stdout.write(`${request.title}\n${request.message}\n> `);
-    stdin.setRawMode(true);
-    stdin.resume();
-    stdin.setEncoding("utf8");
     try {
-      return await new Promise<string>((resolve, reject) => {
-        let value = "";
-        const maxLength = Math.min(Math.max(request.maxLength ?? 1000, 1), 1000);
-        const onData = (chunk: string) => {
-          for (const char of chunk) {
-            if (char === "\u0003" || char === "\u001b") {
-              cleanup();
-              stdout.write("\n");
-              reject(new Error("已取消认证。"));
-              return;
-            }
-            if (char === "\r" || char === "\n") {
-              cleanup();
-              stdout.write("\n");
-              if (!value) reject(new Error("认证信息不能为空。"));
-              else resolve(value);
-              return;
-            }
-            if (char === "\u007f" || char === "\b") {
-              value = value.slice(0, -1);
-              continue;
-            }
-            if (char >= " " && value.length < maxLength) value += char;
-          }
-        };
-        const cleanup = () => stdin.off("data", onData);
-        stdin.on("data", onData);
-      });
-    } finally {
-      stdin.setRawMode(false);
-      stdin.pause();
+      return await readSecretFromTty(`${request.title}\n${request.message}`, request.maxLength ?? 1000);
+    } catch (error) {
+      if (error instanceof Error && error.message === "已取消输入。") throw new Error("已取消认证。");
+      if (error instanceof Error && error.message === "输入内容不能为空。") throw new Error("认证信息不能为空。");
+      throw error;
     }
   }
 }

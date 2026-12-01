@@ -11,21 +11,26 @@ import type {
   CredentialInfo,
   CredentialStore,
 } from "@earendil-works/pi-ai";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
 async function readAuthFile(path: string): Promise<Record<string, Credential>> {
   try {
-    return JSON.parse(await readFile(path, "utf-8")) as Record<string, Credential>;
-  } catch {
-    return {};
+    const parsed = JSON.parse(await readFile(path, "utf-8")) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    return parsed as Record<string, Credential>;
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return {};
+    throw new Error(`凭据文件解析失败 (${path}): ${error instanceof Error ? error.message : String(error)}`);
   }
 }
 
 async function writeAuthFileAtomic(path: string, data: Record<string, Credential>): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
-  const tmp = `${path}.tmp`;
-  await writeFile(tmp, JSON.stringify(data, null, 2), "utf-8");
+  const tmp = `${path}.${randomUUID()}.tmp`;
+  await writeFile(tmp, JSON.stringify(data, null, 2), { encoding: "utf-8", mode: 0o600 });
+  await chmod(tmp, 0o600).catch(() => undefined);
   await rename(tmp, path);
 }
 

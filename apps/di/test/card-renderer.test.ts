@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildRequestInputCard, buildSecretInputCard, MAX_CARD_MARKDOWN_CHARS, splitOutgoingMessage } from "../src/channels/feishu/card-renderer.js";
+import { buildFeishuCard, buildRequestInputCard, buildSecretInputCard, MAX_CARD_MARKDOWN_CHARS, splitOutgoingMessage } from "../src/channels/feishu/card-renderer.js";
 
 test("Feishu final replies split without losing text and keep controls on the last card", () => {
   const text = `${"a".repeat(MAX_CARD_MARKDOWN_CHARS - 100)}\n\n${"b".repeat(500)}`;
@@ -48,4 +48,37 @@ test("Feishu auth cards do not embed submitted credentials", () => {
   }));
   assert.match(manual, /auth_input/);
   assert.doesNotMatch(manual, /actual-auth-code/);
+});
+
+test("Feishu confirmation cards use semantic dialog text instead of hardcoded file-delivery copy", () => {
+  const providerSave = JSON.stringify(buildFeishuCard({
+    title: "确认供应商配置",
+    text: "确认保存",
+    interaction: {
+      type: "confirmation",
+      confirmAction: "provider.save",
+      cancelAction: "provider.cancel",
+      token: "pv_1",
+      confirmLabel: "确认保存",
+      cancelLabel: "取消",
+      confirmTitle: "确认保存供应商配置",
+      confirmText: "确认将供应商 my-proxy 写入配置？",
+    },
+  }));
+  assert.match(providerSave, /确认保存供应商配置/);
+  assert.doesNotMatch(providerSave, /确认发送文件/);
+
+  const generic = JSON.stringify(buildFeishuCard({
+    text: "操作确认",
+    interaction: {
+      type: "confirmation",
+      confirmAction: "custom.ok",
+      cancelAction: "custom.cancel",
+      token: "t_1",
+      confirmLabel: "继续",
+      cancelLabel: "取消",
+    },
+  }));
+  assert.match(generic, /确认执行此操作？/);
+  assert.doesNotMatch(generic, /确认发送文件/);
 });
