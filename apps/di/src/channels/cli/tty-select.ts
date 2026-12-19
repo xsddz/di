@@ -13,7 +13,6 @@ export interface TtySelectOptions {
   searchable?: boolean;
   pageSize?: number;
   allowCustomInput?: boolean;
-  customPromptHint?: string;
 }
 
 const NON_CHAT_MODEL_PATTERN = /(?:^|[-_/])(tts|image|img|audio|whisper|embedding|embed|moderation|realtime|speech|transcribe|dall-e|banana|sora|veo|imagen)(?:$|[-_/0-9])/i;
@@ -42,18 +41,19 @@ export function filterSelectOptions(
   });
 }
 
-function truncateLine(text: string, maxCols: number): string {
-  if (maxCols <= 8) return text;
-  // 粗略按中文宽字符占 2 列估算，避免终端自动折行破坏 ANSI 重绘行数
+function charWidth(ch: string): number {
+  const code = ch.codePointAt(0) ?? 0;
+  return code > 0xff ? 2 : 1;
+}
+
+function truncatePlain(text: string, maxCols: number): string {
+  if (maxCols <= 6) return text;
   let width = 0;
   let result = "";
   for (const ch of text) {
-    const code = ch.codePointAt(0) ?? 0;
-    const chWidth = code > 0xff ? 2 : 1;
-    if (width + chWidth > maxCols - 1) {
-      return `${result}…`;
-    }
-    width += chWidth;
+    const w = charWidth(ch);
+    if (width + w > maxCols - 1) return `${result}…`;
+    width += w;
     result += ch;
   }
   return result;
@@ -74,8 +74,11 @@ export async function runTtySelect(config: TtySelectOptions): Promise<string> {
     throw new Error("选项列表为空。");
   }
 
+  const useColor = !process.env.NO_COLOR;
+  const c = (code: string, text: string) => (useColor ? `\x1b[${code}m${text}\x1b[0m` : text);
+
   const searchable = Boolean(config.searchable);
-  const pageSize = Math.max(4, Math.min(config.pageSize ?? 12, 20));
+  const pageSize = Math.max(4, Math.min(config.pageSize ?? 10, 18));
   let query = "";
   let filtered = filterSelectOptions(config.options, query);
   let selectedIndex = Math.max(
@@ -84,36 +87,42 @@ export async function runTtySelect(config: TtySelectOptions): Promise<string> {
   );
   let renderedLines = 0;
 
-  const render = (finalized?: string) => {
+  const render = (finalized?: { label: string; cancelled?: boolean }) => {
     const cols = Math.max(40, stdout.columns || 80);
     if (renderedLines > 0) {
-      // 上移到上次渲染起点并清除到底部
       stdout.write(`\x1b[${renderedLines}A\x1b[J`);
     }
     if (finalized !== undefined) {
-      stdout.write(`${config.title}: \x1b[32m${finalized}\x1b[0m\n`);
+      const icon = finalized.cancelled ? c("33", "×") : c("32", "✔");
+      const val = finalized.cancelled ? c("2", finalized.label) : c("36", finalized.label);
+      stdout.write(`${icon} ${c("1", config.title)} ${c("2", "·")} ${val}\n`);
       renderedLines = 0;
       return;
     }
 
     const lines: string[] = [];
     const hint = searchable
-      ? "↑/↓ 选择 · ←/→ 翻页 · 直接输入关键词过滤 · Enter 确认"
+      ? "↑/↓ 选择 · ←/→ 翻页 · 直接输入过滤 · Enter 确认"
       : "↑/↓ 选择 · Enter 确认";
-    lines.push(truncateLine(`\x1b[1m${config.title}\x1b[0m \x1b[2m(${hint})\x1b[0m`, cols + 16));
+    const headerPlain = truncatePlain(`${config.title} (${hint})`, cols - 3);
+    const splitAt = headerPlain.indexOf(" (");
+    const headerFormatted = splitAt > 0
+      ? `${c("36", "?")} ${c("1", headerPlain.slice(0, splitAt))}${c("2", headerPlain.slice(splitAt))}`
+      : `${c("36", "?")} ${c("1", headerPlain)}`;
+    lines.push(headerFormatted);
 
     if (searchable) {
-      const searchHint = query
-        ? `搜索: ${query}（匹配 ${filtered.length}/${config.options.length}）`
-        : `搜索: （输入关键词过滤，共 ${config.options.length} 项）`;
-      lines.push(truncateLine(`  \x1b[36m${searchHint}\x1b[0m`, cols + 12));
+      const searchPlain = query
+        ? `搜索：${query}（${filtered.length}/${config.options.length}）`
+        : `搜索：直接输入关键词过滤（共 ${config.options.length} 项）`;
+      lines.push(`  ${c("36", truncatePlain(searchPlain, cols - 4))}`);
     }
 
     if (filtered.length === 0) {
-      const emptyMsg = config.allowCustomInput && query.trim()
-        ? `  未匹配现有项；按 Enter 将直接使用输入值 "${query.trim()}"`
-        : "  （无匹配项，按 Backspace 修改搜索词）";
-      lines.push(truncateLine(`\x1b[33m${emptyMsg}\x1b[0m`, cols + 12));
+      const emptyPlain = config.allowCustomInput && query.trim()
+        ? `未匹配列表项，按 Enter 将直接使用 "${query.trim()}"`
+        : "无匹配项，按 Backspace 修改关键词";
+      lines.push(`  ${c("33", truncatePlain(emptyPlain, cols - 4))}`);
     } else {
       const clampedIndex = Math.min(selectedIndex, filtered.length - 1);
       selectedIndex = clampedIndex;
@@ -123,20 +132,26 @@ export async function runTtySelect(config: TtySelectOptions): Promise<string> {
       const end = Math.min(filtered.length, start + pageSize);
 
       if (start > 0) {
-        lines.push(`  \x1b[2m↑ 还有 ${start} 项…\x1b[0m`);
+        lines.push(`  ${c("2", `↑ 上方还有 ${start} 项`)}`);
       }
       for (let i = start; i < end; i++) {
         const opt = filtered[i]!;
         const active = i === clampedIndex;
-        const prefix = active ? "\x1b[36m❯\x1b[0m" : " ";
-        const desc = opt.description ? ` — ${opt.description}` : "";
-        const rawText = `${opt.label}${desc}`;
-        const truncated = truncateLine(rawText, cols - 4);
-        lines.push(active ? `  ${prefix} \x1b[36;1m${truncated}\x1b[0m` : `  ${prefix} ${truncated}`);
+        const labelPlain = truncatePlain(opt.label, cols - 6);
+        const labelW = [...labelPlain].reduce((sum, ch) => sum + charWidth(ch), 0);
+        const descSpace = cols - 8 - labelW;
+        const descPlain = opt.description && descSpace >= 8
+          ? `  ${truncatePlain(opt.description, descSpace)}`
+          : "";
+        if (active) {
+          lines.push(`  ${c("36", "❯")} ${c("36;1", labelPlain)}${descPlain ? c("2", descPlain) : ""}`);
+        } else {
+          lines.push(`    ${labelPlain}${descPlain ? c("2", descPlain) : ""}`);
+        }
       }
       const remaining = filtered.length - end;
       if (remaining > 0) {
-        lines.push(`  \x1b[2m↓ 还有 ${remaining} 项…\x1b[0m`);
+        lines.push(`  ${c("2", `↓ 下方还有 ${remaining} 项`)}`);
       }
     }
 
@@ -144,7 +159,7 @@ export async function runTtySelect(config: TtySelectOptions): Promise<string> {
     renderedLines = lines.length;
   };
 
-  stdout.write("\x1b[?25l"); // 隐藏光标
+  stdout.write("\x1b[?25l");
   stdin.setRawMode(true);
   stdin.resume();
   stdin.setEncoding("utf8");
@@ -172,60 +187,55 @@ export async function runTtySelect(config: TtySelectOptions): Promise<string> {
       };
 
       const onData = (chunk: string) => {
-        // Ctrl+C
         if (chunk === "\u0003") {
           cleanup();
-          render("已取消");
+          render({ label: "已取消", cancelled: true });
           reject(new Error("已取消选择。"));
           return;
         }
-        // Enter
         if (chunk === "\r" || chunk === "\n") {
           if (filtered.length > 0) {
             const picked = filtered[selectedIndex]!;
             cleanup();
-            render(picked.label);
+            render({ label: picked.label });
             resolve(picked.value);
             return;
           }
           if (config.allowCustomInput && query.trim()) {
             const custom = query.trim();
             cleanup();
-            render(custom);
+            render({ label: custom });
             resolve(custom);
             return;
           }
           return;
         }
-        // Escape (lone Esc clears query first when searching, otherwise cancels)
         if (chunk === "\u001b") {
           if (searchable && query) {
             updateQuery("");
             return;
           }
           cleanup();
-          render("已取消");
+          render({ label: "已取消", cancelled: true });
           reject(new Error("已取消选择。"));
           return;
         }
-        // ANSI arrow & paging keys
-        if (chunk === "\x1b[A" || chunk === "\x1bOA" || chunk === "\u0010") { // Up / Ctrl+P
+        if (chunk === "\x1b[A" || chunk === "\x1bOA" || chunk === "\u0010") {
           move(-1);
           return;
         }
-        if (chunk === "\x1b[B" || chunk === "\x1bOB" || chunk === "\u000e") { // Down / Ctrl+N
+        if (chunk === "\x1b[B" || chunk === "\x1bOB" || chunk === "\u000e") {
           move(1);
           return;
         }
-        if (chunk === "\x1b[5~" || chunk === "\x1b[D" || chunk === "\x1bOD") { // PageUp / Left
+        if (chunk === "\x1b[5~" || chunk === "\x1b[D" || chunk === "\x1bOD") {
           pageMove(-pageSize);
           return;
         }
-        if (chunk === "\x1b[6~" || chunk === "\x1b[C" || chunk === "\x1bOC") { // PageDown / Right
+        if (chunk === "\x1b[6~" || chunk === "\x1b[C" || chunk === "\x1bOC") {
           pageMove(pageSize);
           return;
         }
-        // Ignore other escape sequences
         if (chunk.startsWith("\x1b")) return;
 
         if (!searchable) {
@@ -236,14 +246,13 @@ export async function runTtySelect(config: TtySelectOptions): Promise<string> {
             selectedIndex = num - 1;
             const picked = filtered[selectedIndex]!;
             cleanup();
-            render(picked.label);
+            render({ label: picked.label });
             resolve(picked.value);
           }
           return;
         }
 
-        // Searchable input handling
-        if (chunk === "\u0015") { // Ctrl+U clear search
+        if (chunk === "\u0015") {
           updateQuery("");
           return;
         }
@@ -251,7 +260,6 @@ export async function runTtySelect(config: TtySelectOptions): Promise<string> {
           if (query.length > 0) updateQuery(query.slice(0, -1));
           return;
         }
-        // Printable text (supports paste & UTF-8)
         let added = "";
         for (const ch of chunk) {
           if (ch >= " " && ch !== "\u007f") added += ch;
@@ -269,6 +277,6 @@ export async function runTtySelect(config: TtySelectOptions): Promise<string> {
   } finally {
     stdin.setRawMode(false);
     stdin.pause();
-    stdout.write("\x1b[?25h"); // 恢复光标
+    stdout.write("\x1b[?25h");
   }
 }

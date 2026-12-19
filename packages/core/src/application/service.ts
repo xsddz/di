@@ -159,6 +159,17 @@ export class CoreService {
         };
       }
     }
+    if (
+      message.platform === "feishu" &&
+      resolved.identity.accountName &&
+      message.type === "text" &&
+      /^\/init(?:\s|$)/iu.test(message.text.trim())
+    ) {
+      return {
+        title: "账号已初始化",
+        text: `当前账号已完成初始化（账号名称：${resolved.identity.accountName}），无需重复执行 /init，直接发送消息即可使用。`,
+      };
+    }
     await this.userSpace.ensureHome(user.userId);
     if (profile || this.resolveInstanceProfile) {
       await this.userSpace.applyInstanceProfile(user.userId, profile);

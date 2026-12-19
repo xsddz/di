@@ -213,6 +213,9 @@ test("Feishu application instances initialize isolated application-local account
     const initialized = await service.handleChannelMessage(feishu("finance", "ou_same", "/init alice"));
     assert.match(initialized.text, /alice.*已创建/);
     await access(userSpace.home(before.user.userId));
+    const reinit = await service.handleChannelMessage(feishu("finance", "ou_same", "/init bob"));
+    assert.equal(reinit.title, "账号已初始化");
+    assert.match(reinit.text, /alice.*无需重复执行 \/init/);
     const reply = await service.handleChannelMessage(feishu("finance", "ou_same", "hello"));
     assert.equal(reply.text, "fake-ok");
 

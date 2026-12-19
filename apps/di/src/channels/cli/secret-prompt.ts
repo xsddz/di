@@ -4,12 +4,12 @@ import { stdin, stdout } from "node:process";
 export async function readSecretFromTty(
   header: string,
   maxLength = 1000,
-  options: { allowEmpty?: boolean } = {},
+  options: { allowEmpty?: boolean; inline?: boolean } = {},
 ): Promise<string> {
   if (!stdin.isTTY || !stdout.isTTY || typeof stdin.setRawMode !== "function") {
     throw new Error("当前输入不是交互终端，不能安全读取认证秘密。请改用 --stdin 或 --from-env。");
   }
-  stdout.write(`${header}\n> `);
+  stdout.write(options.inline ? header : `${header}\n> `);
   stdin.setRawMode(true);
   stdin.resume();
   stdin.setEncoding("utf8");
