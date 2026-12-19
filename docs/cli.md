@@ -1,6 +1,6 @@
 # CLI 使用指南
 
-`di` 是唯一可执行入口，既包含服务运维子命令，也内置进程内 `CliAdapter`（`di ask`）——无需启动 `di daemon`，执行一次任务后即退出。
+`di` 是唯一可执行入口，既包含服务运维子命令，也内置 `CliAdapter`（`di ask`）。控制面服务运行时，`di ask` 自动通过本地 Unix Socket 复用同一套隔离 Worker 与全局模型代理；服务未运行时则按 `service.json` 隔离模式执行。
 
 ## 一、`di ask` 一次性任务
 
@@ -16,10 +16,11 @@ di ask /help
 
 | 参数 | 说明 |
 |---|---|
+| `--user <ref>` | 指定执行用户（支持 `userId`、账号名、Linux 用户名或 `platform:instance:id`；`os-user` 模式下普通用户仅限本人） |
 | `--no-session` | 使用内存 Session（`SessionManager.inMemory()`），本次任务不落盘 JSONL |
 | `--json` | stdout 输出单行结构化 `OutgoingMessage` JSON，进度日志写入 stderr |
-| `--model <provider/modelId>` | 仅覆盖本次任务的模型，不修改用户默认模型 |
-| `--thinking <level>` | 仅覆盖本次任务的思考等级，不修改默认值 |
+| `--model <provider/modelId>` | 仅覆盖本次任务的模型（严格校验，模糊多匹配时直接报错），不修改用户默认模型 |
+| `--thinking <level>` | 仅覆盖本次任务的思考等级（严格校验），不修改默认值 |
 | `--file <path>` | 附加本地文件或图片（可重复指定，校验后写入用户 `workspace/inbox/`） |
 | `--data-dir <path>` | 显式覆盖本机默认数据目录 |
 
@@ -40,7 +41,7 @@ di ask /help
 | `di setup` | 一站式交互部署与重配向导（推荐首次使用） |
 | `di service <action>` | 系统后台服务托管（`install / status / logs / reload / restart / stop / uninstall`） |
 | `di channel feishu <action>` | 多飞书机器人管理（`list / add / update / auth / enable / disable / remove / test`） |
-| `di admin <group>` | 全局模型、供应商、凭据、用户（`list/rename/unbind/merge/bind-os/enable/disable`）与 `grant/revoke` |
+| `di admin <group>` | 全局模型、供应商、凭据、用户（`list/rename/unbind/merge/bind-os/add-os/enable/disable`）与 `grant/revoke` |
 | `di ask [prompt]` | 进程内一次性对话、斜杠命令或直接 Shell 执行 |
 | `di doctor [--probe]` | 部署配置自检与飞书凭据连通实测 |
 | `di info [--json]` | 盘点本机安装的二进制、配置文件、后台服务与托管 Linux 账号 |

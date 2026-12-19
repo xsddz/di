@@ -2,10 +2,13 @@ import { stdin } from "node:process";
 import { readFile, stat } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import type { Command } from "commander";
-import { PiService, type IncomingAttachment, type OutgoingMessage } from "@di/core";
+import { LinuxUserProvisioner, PiService, type IncomingAttachment, type OutgoingMessage } from "@di/core";
 import { CliAdapter } from "../channels/cli/cli-adapter.js";
 import { applyEffectiveEnvToProcess } from "../config/env-file.js";
 import { resolveEffectiveDataDir } from "../config/cli-defaults.js";
+import { loadServiceConfig } from "../config/service-config.js";
+import { tryAskViaLocalControl } from "../service/local-control.js";
+import { resolveDaemonExecArgs } from "../service/service-manager.js";
 
 const MAX_STDIN_BYTES = 10 * 1024 * 1024;
 const MAX_ATTACHMENTS = 5;
@@ -58,7 +61,12 @@ async function loadAttachments(paths: string[]): Promise<IncomingAttachment[]> {
 }
 
 function failed(message: OutgoingMessage): boolean {
-  return message.status?.state === "error" || /失败|错误/.test(message.title ?? "");
+  return message.status?.state === "error" || /失败|错误|无权限|已禁用/.test(message.title ?? "");
+}
+
+function isPermissionError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return code === "EACCES" || code === "EPERM";
 }
 
 export function registerAskCommand(program: Command): void {
@@ -68,6 +76,7 @@ export function registerAskCommand(program: Command): void {
     .argument("[message...]", "消息内容；省略时从 stdin 读取")
     .option("--data-dir <path>", "数据目录")
     .option("--env-file <path>", "执行前加载的环境变量文件")
+    .option("--user <ref>", "指定执行用户（userId、账号名、Linux 用户名或 platform:instance:id；os-user 下普通用户仅限本人）")
     .option("--stdin", "强制从 stdin 读取并追加到消息前")
     .option("--json", "将 OutgoingMessage 输出为单行 JSON")
     .option("--no-session", "使用内存 Session，不保存本次独立任务")
@@ -77,6 +86,7 @@ export function registerAskCommand(program: Command): void {
     .action(async function (this: Command, message: string[], options: {
       dataDir?: string;
       envFile?: string;
+      user?: string;
       stdin?: boolean;
       json?: boolean;
       session?: boolean;
@@ -86,31 +96,95 @@ export function registerAskCommand(program: Command): void {
     }) {
       const globals = this.optsWithGlobals() as { dataDir?: string };
       const dataDir = resolveEffectiveDataDir(options.dataDir ?? globals.dataDir, process.env);
-      await applyEffectiveEnvToProcess({ dataDir, envFile: options.envFile });
       const hasPipe = !stdin.isTTY;
       const shouldReadStdin = Boolean(options.stdin) || hasPipe;
       if (options.stdin && stdin.isTTY) throw new Error("--stdin 需要管道或重定向输入。");
       const piped = shouldReadStdin ? await readStdin() : "";
       const argument = message.join(" ").trim();
       const prompt = [piped, argument].filter(Boolean).join("\n\n");
+      // 附件严格在调用者自身进程与权限下读取，避免控制面代读任意路径
       const attachments = await loadAttachments(options.file ?? []);
       if (!prompt && attachments.length === 0) throw new Error("缺少消息内容或附件。请提供参数、stdin 或 --file。");
 
+      const cli = new CliAdapter({ message: prompt, output: options.json ? "json" : "text", attachments });
+      const requestContext = cli.createRequestContext();
+      const ephemeral = options.session === false;
+
+      // 1. 优先复用运行中的控制面（di daemon 本地 Unix Socket）：
+      //    普通 Linux 用户经每用户 0600 令牌认证锁定为本人角色，root 可选 --user 降权执行，
+      //    与飞书等渠道共用同一套 os-user 隔离 Worker 与零密钥代理。
+      if (!options.envFile) {
+        const viaControl = await tryAskViaLocalControl({
+          dataDir,
+          targetUser: options.user,
+          text: prompt,
+          attachments,
+          model: options.model,
+          thinking: options.thinking,
+          ephemeral,
+          context: requestContext,
+        });
+        if (viaControl.handled) {
+          cli.render(viaControl.message);
+          if (failed(viaControl.message)) process.exitCode = 1;
+          return;
+        }
+      }
+
+      // 2. 控制面未运行时的统一降级：同样遵守 service.json 中的 isolation.mode。
+      let serviceConfig;
+      try {
+        await applyEffectiveEnvToProcess({ dataDir, envFile: options.envFile });
+        serviceConfig = await loadServiceConfig({ dataDir }, process.env);
+      } catch (error) {
+        if (isPermissionError(error)) {
+          throw new Error(
+            `无法直接读取数据目录配置 (${dataDir})，且本地控制面服务未运行。\n若当前服务器启用了 os-user 隔离模式，请让管理员先启动服务（di service start）。`,
+          );
+        }
+        throw error;
+      }
+
+      let osUserIsolation;
+      if (serviceConfig.isolation.mode === "os-user") {
+        const provisioner = new LinuxUserProvisioner({ settings: serviceConfig.isolation });
+        const prereq = provisioner.checkPrerequisites();
+        if (!prereq.ok) {
+          const isNonRoot = typeof process.getuid === "function" && process.getuid() !== 0;
+          if (isNonRoot) {
+            throw new Error(
+              "当前服务启用了 os-user 隔离模式，但控制面服务未运行；普通 Linux 用户无法直接读取全局配置，请让管理员先启动服务（di service start）。",
+            );
+          }
+          throw new Error(`无法以 Linux 系统用户隔离模式 (os-user) 执行 di ask：\n- ${prereq.errors.join("\n- ")}`);
+        }
+        osUserIsolation = {
+          settings: serviceConfig.isolation,
+          execArgs: resolveDaemonExecArgs(),
+          idleWorkerTimeoutMs: serviceConfig.isolation.idleWorkerTimeoutMs,
+          provisioner,
+          onWorkerLog: (uid: string, line: string) => console.error(`[worker:${uid}] ${line}`),
+        };
+      }
+
       const service = new PiService({
         dataDir,
-        sessionMode: options.session === false ? "memory" : "persistent",
+        sessionMode: ephemeral ? "memory" : "persistent",
+        ...(osUserIsolation ? { osUserIsolation } : {}),
       });
-      const cli = new CliAdapter({ message: prompt, output: options.json ? "json" : "text", attachments });
       try {
-        const user = await service.getLocalUser();
-        for (const command of [
-          options.model ? `/model ${options.model}` : undefined,
-          options.thinking ? `/thinking ${options.thinking}` : undefined,
-        ].filter((value): value is string => Boolean(value))) {
-          const configured = await service.handleUserMessage(user, command);
-          if (failed(configured)) throw new Error(configured.text);
-        }
-        const result = await cli.run((incoming, context) => service.handleChannelMessage(incoming, context));
+        const user = options.user?.trim()
+          ? await service.identity.resolveUserReference(options.user)
+          : await service.getLocalUser();
+        const result = await service.executeAsk({
+          user,
+          text: prompt,
+          attachments,
+          model: options.model,
+          thinking: options.thinking,
+          ephemeral,
+          context: requestContext,
+        });
         cli.render(result);
         if (failed(result)) process.exitCode = 1;
       } finally {

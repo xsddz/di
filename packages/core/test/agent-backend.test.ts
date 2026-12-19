@@ -15,6 +15,7 @@ import {
   PiService,
   UserSpace,
   runBasicBackendConformance,
+  treeEntryLabel,
 } from "../src/index.js";
 import type {
   AgentBackendCapabilities,
@@ -568,6 +569,149 @@ test("CommandService upgrades /scoped-models, /export, /import, and /provider in
     });
     assert.equal(removed.title, "供应商已删除");
     assert.equal(await service.provider.get(user.userId, "my-custom"), undefined);
+  } finally {
+    await service.shutdown();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("treeEntryLabel formats bashExecution, tool calls, tool results, and images without falling back to 无文本", () => {
+  const base = { id: "e1", parentId: null, timestamp: "2026-12-19T00:00:00.000Z" };
+  assert.equal(
+    treeEntryLabel({
+      ...base,
+      type: "message",
+      message: {
+        role: "bashExecution",
+        command: "ls -a ~",
+        output: ".",
+        exitCode: 0,
+        cancelled: false,
+        truncated: false,
+        timestamp: 1,
+      },
+    } as Parameters<typeof treeEntryLabel>[0]),
+    "命令：$ ls -a ~",
+  );
+  assert.equal(
+    treeEntryLabel({
+      ...base,
+      type: "message",
+      message: {
+        role: "bashExecution",
+        command: "pwd",
+        output: "/tmp",
+        exitCode: 0,
+        cancelled: false,
+        truncated: false,
+        excludeFromContext: true,
+        timestamp: 2,
+      },
+    } as Parameters<typeof treeEntryLabel>[0]),
+    "命令：$ pwd（仅展示）",
+  );
+  assert.equal(
+    treeEntryLabel({
+      ...base,
+      type: "message",
+      message: {
+        role: "assistant",
+        content: [{ type: "toolCall", id: "c1", name: "bash", arguments: {} }],
+      },
+    } as Parameters<typeof treeEntryLabel>[0]),
+    "助手调用：bash",
+  );
+  assert.equal(
+    treeEntryLabel({
+      ...base,
+      type: "message",
+      message: {
+        role: "toolResult",
+        toolName: "read",
+        content: [{ type: "text", text: "README content" }],
+      },
+    } as Parameters<typeof treeEntryLabel>[0]),
+    "工具结果（read）：README content",
+  );
+  assert.equal(
+    treeEntryLabel({
+      ...base,
+      type: "message",
+      message: {
+        role: "user",
+        content: [{ type: "image", data: "AA==", mimeType: "image/png" }],
+      },
+    } as Parameters<typeof treeEntryLabel>[0]),
+    "用户：[图片]",
+  );
+});
+
+test("IdentityService.resolveUserReference and CoreService.executeAsk enforce strict user, model, and thinking resolution", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "di-execute-ask-test-"));
+  const service = new PiService({ dataDir });
+  try {
+    await service.admin.setCustomProvider({
+      id: "gw",
+      baseUrl: "https://gw.example.com/v1",
+      protocol: "openai-completions",
+      models: [
+        { id: "gpt-6-luna", reasoning: false },
+        { id: "gpt-5-mini", reasoning: false },
+        { id: "claude-sonnet-4-5", reasoning: true },
+      ],
+    });
+    await service.admin.setApiKey("gw", "sk-test");
+    await service.admin.setDefaultModel("gw/gpt-6-luna");
+
+    const alice = (await service.identity.initializeAccount("feishu", "finance", "ou_a", "alice")).user;
+    const alice2 = (await service.identity.initializeAccount("feishu", "ops", "ou_b", "alice")).user;
+    await service.identity.setOsUser(alice.userId, {
+      username: "alice_fin",
+      uid: 2001,
+      gid: 2001,
+      homeDir: "/home/alice_fin",
+      managed: false,
+    });
+
+    assert.equal((await service.identity.resolveUserReference(alice.userId)).userId, alice.userId);
+    assert.equal((await service.identity.resolveUserReference("alice_fin")).userId, alice.userId);
+    assert.equal((await service.identity.resolveUserReference("feishu:ops:ou_b")).userId, alice2.userId);
+    assert.equal((await service.identity.resolveUserReference("finance:alice")).userId, alice.userId);
+    await assert.rejects(() => service.identity.resolveUserReference("alice"), /在多个实例中重名/);
+
+    const terminalUser = await service.identity.createUserWithOsBinding({
+      username: "bob_cli",
+      uid: 2002,
+      gid: 2002,
+      homeDir: "/home/bob_cli",
+      managed: false,
+    });
+    assert.equal((await service.identity.findUserByOsUid(2002))?.userId, terminalUser.userId);
+    assert.equal((await service.identity.resolveUserReference("bob_cli")).userId, terminalUser.userId);
+
+    // Ambiguous --model fails strictly instead of silently falling back to default model
+    const localUser = await service.getLocalUser();
+    await assert.rejects(
+      () => service.executeAsk({ user: localUser, text: "/session", model: "gpt", ephemeral: true }),
+      /匹配到多个模型[\s\S]*gw\/gpt-6-luna[\s\S]*gw\/gpt-5-mini/,
+    );
+
+    // Invalid --thinking fails strictly instead of silently proceeding
+    await assert.rejects(
+      () => service.executeAsk({ user: localUser, text: "/session", model: "gw/claude-sonnet-4-5", thinking: "ultra", ephemeral: true }),
+      /可用/,
+    );
+
+    // Valid exact --model + --thinking succeeds cleanly without persisting default model
+    const ok = await service.executeAsk({
+      user: localUser,
+      text: "/session",
+      model: "gw/claude-sonnet-4-5",
+      thinking: "high",
+      ephemeral: true,
+    });
+    assert.equal(ok.title, "会话信息");
+    assert.match(ok.text, /内存会话/);
   } finally {
     await service.shutdown();
     await rm(dataDir, { recursive: true, force: true });

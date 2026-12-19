@@ -40,6 +40,19 @@ export class CliAdapter implements PlatformAdapter {
 
   constructor(private readonly options: CliAdapterOptions) {}
 
+  createRequestContext(): import("@di/core").PlatformRequestContext {
+    return {
+      onProgress: async (progress) => {
+        // CLI 仍只在 stdout 输出最终结果；这里只把认证 URL/device code 写到 stderr。
+        if (progress.status?.label === "等待认证" && progress.text.trim()) {
+          stderr.write(`${progress.text.trim()}\n`);
+        }
+      },
+      requestSecret: (request) => this.readSecret(request),
+      requestInput: (request) => this.readInput(request),
+    };
+  }
+
   async run(handler: PlatformMessageHandler): Promise<OutgoingMessage> {
     const base = {
       platform: this.platform,
@@ -50,16 +63,7 @@ export class CliAdapter implements PlatformAdapter {
     const incoming: IncomingMessage = this.options.attachments?.length
       ? { ...base, type: "attachment", text: this.options.message || undefined, attachments: this.options.attachments }
       : { ...base, type: "text", text: this.options.message };
-    return handler(incoming, {
-      onProgress: async (progress) => {
-        // CLI 仍只在 stdout 输出最终结果；这里只把认证 URL/device code 写到 stderr。
-        if (progress.status?.label === "等待认证" && progress.text.trim()) {
-          stderr.write(`${progress.text.trim()}\n`);
-        }
-      },
-      requestSecret: (request) => this.readSecret(request),
-      requestInput: (request) => this.readInput(request),
-    });
+    return handler(incoming, this.createRequestContext());
   }
 
   async initialize(handler: PlatformMessageHandler): Promise<void> {

@@ -86,14 +86,20 @@ isolation.mode = "none"              isolation.mode = "os-user"
 | `shell` | `"/bin/bash"` | 用户默认 Shell（启动前校验可执行） |
 | `idleWorkerTimeoutMs` | `1800000` | 空闲 Worker 自动回收时长（默认 30 分钟，范围 60s–24h） |
 
-### 宿主机已有账号绑定
+### 宿主机已有账号绑定与终端 `di ask` 角色执行
 
-如果团队成员在服务器上已有自己的 Linux 账号，可直接将 DI 用户绑定过去（不会覆盖其既有账号属性）：
+如果团队成员在服务器上已有自己的 Linux 账号，既可以绑定已有渠道账号（终端与飞书共享同一家目录和配置），也可以为纯终端用户直接新建绑定：
 
 ```bash
 di admin user list
-di admin user bind-os <userId> <linuxUsername>
+di admin user bind-os <userId> <linuxUsername>   # 绑定已有渠道用户
+di admin user add-os <linuxUsername>             # 为纯终端 Linux 用户创建 DI 账号
 ```
+
+`di daemon` 启动后会在 `{DATA_DIR}/run/control.sock` 监听本地控制面，并在 `{DATA_DIR}/run/tokens/<uid>/token`（目录 `0700`、文件 `0600`、属主为该 `uid`）按用户签发隔离令牌：
+
+- **普通 Linux 用户直接执行 `di ask`**：自动使用本人令牌连接控制面，强制锁定为当前 Linux 用户对应的 DI 角色（不可通过 `--user` 冒充他人），在本人 UID 的 Worker 中运行且不接触全局 `auth.json`；
+- **`root` 执行 `di ask`**：可传 `--user <userId|账号名|Linux用户名|feishu:实例:openId>` 降权到目标用户的隔离 Worker 执行；不传 `--user` 时同样降权到专用非 root 的本地 CLI Linux 账号执行，绝不以 UID 0 运行 Agent 或 Shell。
 
 ### 运行前提
 

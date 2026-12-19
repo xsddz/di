@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import type { IdentityService, OsUserBinding } from "../../domain/identity/identity-service.js";
+import type { IdentityService, OsUserBinding, UserRecord } from "../../domain/identity/identity-service.js";
 
 export interface LinuxIsolationSettings {
   userPrefix: string;
@@ -253,5 +253,31 @@ export class LinuxUserProvisioner {
     const binding: OsUserBinding = { ...found, managed: false };
     await identity.setOsUser(userId, binding);
     return binding;
+  }
+
+  /** 为宿主机已有的普通 Linux 用户创建新的 DI 用户并完成绑定（适合纯终端用户接入）。 */
+  async createUserForExistingOsUser(
+    username: string,
+    identity: IdentityService,
+    options: { allowSystemUid?: boolean; displayName?: string } = {},
+  ): Promise<{ user: UserRecord; osUser: OsUserBinding }> {
+    if (!POSIX_USERNAME_PATTERN.test(username)) {
+      throw new Error(`Linux 用户名格式无效: ${username}`);
+    }
+    const found = this.lookupUser(username);
+    if (!found) {
+      throw new Error(`宿主机不存在 Linux 用户: ${username}`);
+    }
+    if (found.uid === 0) {
+      throw new Error("安全拒绝：禁止为 root (uid=0) 创建 DI 绑定用户。");
+    }
+    if (!options.allowSystemUid && found.uid < 1000) {
+      throw new Error(
+        `安全拒绝：${username} 的 UID 为 ${found.uid}（< 1000 系统账号）。如确需绑定请显式传入 --allow-system-uid。`,
+      );
+    }
+    const osUser: OsUserBinding = { ...found, managed: false };
+    const user = await identity.createUserWithOsBinding(osUser, options.displayName);
+    return { user, osUser };
   }
 }

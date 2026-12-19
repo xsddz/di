@@ -10,6 +10,7 @@ import {
   type ServiceConfigInput,
 } from "../config/service-config.js";
 import { resolveDaemonExecArgs } from "../service/service-manager.js";
+import { LocalControlServer } from "../service/local-control.js";
 
 interface DaemonOptions {
   dataDir?: string;
@@ -54,6 +55,7 @@ async function runDaemon(input: ServiceConfigInput & { envFile?: string }): Prom
   const { configPath } = resolveServicePaths(input, initialEnv.env);
   let currentConfig: ServiceConfig = await loadServiceConfig(input, initialEnv.env);
 
+  let localControl: LocalControlServer | null = null;
   let osUserIsolation;
   if (currentConfig.isolation.mode === "os-user") {
     const provisioner = new LinuxUserProvisioner({ settings: currentConfig.isolation });
@@ -70,6 +72,9 @@ async function runDaemon(input: ServiceConfigInput & { envFile?: string }): Prom
       idleWorkerTimeoutMs: currentConfig.isolation.idleWorkerTimeoutMs,
       provisioner,
       onWorkerLog: (uid: string, line: string) => console.error(`[worker:${uid}] ${line}`),
+      onProvisioned: () => {
+        void localControl?.syncTokens();
+      },
     };
   }
 
@@ -123,6 +128,21 @@ async function runDaemon(input: ServiceConfigInput & { envFile?: string }): Prom
     throw new Error(`没有启用的远程渠道。请先运行 di init --data-dir ${currentConfig.dataDir} 或 di channel feishu add <名称>。`);
   }
 
+  localControl = new LocalControlServer({
+    dataDir: currentConfig.dataDir,
+    service,
+    isolationMode: currentConfig.isolation.mode,
+    onLog: (line) => console.warn(`[daemon] ${line}`),
+  });
+  try {
+    await localControl.start();
+    console.log(`[daemon] 本地控制面已就绪: ${localControl.paths.socketPath}`);
+  } catch (error) {
+    await manager.shutdownAll();
+    await service.shutdown();
+    throw error;
+  }
+
   for (const channel of started) {
     console.log(`[daemon] 渠道已启动: ${channel.name}`);
   }
@@ -142,6 +162,7 @@ async function runDaemon(input: ServiceConfigInput & { envFile?: string }): Prom
         const result = await manager.reconcile(nextConfig, nextEnvLoaded.env);
         appliedEnvKeys = syncLoadedEnvToProcess(baseEnv, appliedEnvKeys, nextEnvLoaded.env, nextEnvLoaded.loadedKeys);
         currentConfig = nextConfig;
+        await localControl?.syncTokens();
         const summary = [
           result.added.length ? `新增 ${result.added.join(",")}` : "",
           result.updated.length ? `重建 ${result.updated.join(",")}` : "",
@@ -169,6 +190,7 @@ async function runDaemon(input: ServiceConfigInput & { envFile?: string }): Prom
     if (process.platform !== "win32") process.off("SIGHUP", reload);
     console.log(`[daemon] 收到 ${signal}，正在退出…`);
     await reloadChain.catch(() => undefined);
+    await localControl?.stop().catch(() => undefined);
     await manager.shutdownAll();
     await service.shutdown();
   };

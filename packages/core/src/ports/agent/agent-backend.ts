@@ -80,6 +80,8 @@ export interface OpenUserRuntimeInput {
   conversationScope?: ConversationScope;
   /** 可选：接入实例级默认模型（"provider/modelId"）；仅在用户尚未持久化有效默认模型时生效。 */
   preferredDefaultModel?: string;
+  /** 可选：仅在本次独立任务使用内存 Session，不落盘 JSONL。 */
+  ephemeral?: boolean;
 }
 
 /** Core 依赖的稳定 Agent 引擎端口；不暴露 pi SDK 类型。 */

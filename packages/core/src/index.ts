@@ -118,7 +118,7 @@ export type {
   UserModelDefinition,
   UserProviderConfig,
 } from "./ports/provider/provider-management.js";
-export { extractAssistantText } from "./infrastructure/pi/agent/pi-agent-backend.js";
+export { extractAssistantText, treeEntryLabel } from "./infrastructure/pi/agent/pi-agent-backend.js";
 export type {
   ChatReply,
   ContextUsageInfo,
@@ -136,7 +136,7 @@ export type {
 export { requestAuthenticationInput } from "./application/auth-input.js";
 export { CommandService, type CommandContext, type CommandResult } from "./application/command-service.js";
 export { AdminService } from "./application/admin-service.js";
-export { CoreService, type CoreServiceOptions } from "./application/service.js";
+export { CoreService, type CoreServiceOptions, type DirectAskInput } from "./application/service.js";
 export {
   PiService,
   type PiServiceOptions,

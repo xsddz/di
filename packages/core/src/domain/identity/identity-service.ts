@@ -286,7 +286,120 @@ export class IdentityService {
 
   async findUser(userId: string): Promise<UserRecord | undefined> {
     const found = (await this.load()).users.find((user) => user.userId === userId);
-    return found ? { ...found } : undefined;
+    return found ? { ...found, ...(found.osUser ? { osUser: { ...found.osUser } } : {}) } : undefined;
+  }
+
+  async findUserByOsUid(uid: number): Promise<UserRecord | undefined> {
+    if (!Number.isInteger(uid) || uid <= 0) return undefined;
+    const found = (await this.load()).users.find((user) => user.osUser?.uid === uid);
+    return found ? { ...found, ...(found.osUser ? { osUser: { ...found.osUser } } : {}) } : undefined;
+  }
+
+  async findUserByOsUsername(username: string): Promise<UserRecord | undefined> {
+    const target = username.trim();
+    if (!target) return undefined;
+    const found = (await this.load()).users.find((user) => user.osUser?.username === target);
+    return found ? { ...found, ...(found.osUser ? { osUser: { ...found.osUser } } : {}) } : undefined;
+  }
+
+  /**
+   * 统一解析用户引用，支持：
+   * 1) 内部 userId（如 u_a8b0bc）
+   * 2) 绑定的 Linux 用户名（如 di_a8b0bc / alice）
+   * 3) 完整渠道身份（platform:instance:platformUserId，如 feishu:abc:ou_xxx）
+   * 4) 实例限定账号名（instance:accountName，如 abc:alice）
+   * 5) 账号名（accountName，不区分大小写；跨实例重名时返回消歧提示）
+   */
+  async resolveUserReference(reference: string): Promise<UserRecord> {
+    const ref = reference.trim();
+    if (!ref) throw new Error("用户标识不能为空。");
+    const store = await this.load();
+    const byId = new Map(store.users.map((u) => [u.userId, u]));
+    const clone = (u: UserRecord): UserRecord => ({ ...u, ...(u.osUser ? { osUser: { ...u.osUser } } : {}) });
+
+    const exactId = byId.get(ref);
+    if (exactId) return clone(exactId);
+
+    const exactOs = store.users.find((u) => u.osUser?.username === ref);
+    if (exactOs) return clone(exactOs);
+
+    const parts = ref.split(":");
+    if (parts.length >= 3) {
+      const [platform, instance, ...rest] = parts;
+      const platformUserId = rest.join(":");
+      const foundIdentity = store.identities.find(
+        (id) => id.platform === platform && id.channelInstanceId === instance && id.platformUserId === platformUserId,
+      );
+      if (foundIdentity) {
+        const user = byId.get(foundIdentity.userId);
+        if (user) return clone(user);
+      }
+    }
+
+    if (parts.length === 2) {
+      const [instance, account] = parts;
+      const lowerAccount = account!.toLowerCase();
+      const matched = store.identities.filter(
+        (id) => id.channelInstanceId === instance && id.accountName?.toLowerCase() === lowerAccount,
+      );
+      const uniqueUsers = [...new Set(matched.map((id) => id.userId))]
+        .map((id) => byId.get(id))
+        .filter((u): u is UserRecord => Boolean(u));
+      if (uniqueUsers.length === 1) return clone(uniqueUsers[0]!);
+      if (uniqueUsers.length > 1) {
+        throw new Error(
+          `用户标识 "${ref}" 匹配到多个用户，请使用具体 userId：\n${uniqueUsers.map((u) => `- ${u.userId} (${u.displayName})`).join("\n")}`,
+        );
+      }
+    }
+
+    const lowerRef = ref.toLowerCase();
+    const accountMatches = store.identities.filter((id) => id.accountName?.toLowerCase() === lowerRef);
+    const uniqueAccountUsers = [...new Set(accountMatches.map((id) => id.userId))]
+      .map((id) => byId.get(id))
+      .filter((u): u is UserRecord => Boolean(u));
+    if (uniqueAccountUsers.length === 1) return clone(uniqueAccountUsers[0]!);
+    if (uniqueAccountUsers.length > 1) {
+      const candidates = accountMatches.map(
+        (id) => `- ${id.userId} (${id.platform}:${id.channelInstanceId}:${id.accountName})`,
+      );
+      throw new Error(`账号名 "${ref}" 在多个实例中重名，请改用 userId 或 <实例>:<账号名>：\n${candidates.join("\n")}`);
+    }
+
+    throw new Error(`找不到用户 "${ref}"。可使用 di admin user list 查看可用 userId、账号名与 Linux 用户名。`);
+  }
+
+  /** 为宿主机已存在的普通 Linux 用户创建新的 DI 内部用户并绑定。 */
+  async createUserWithOsBinding(osUser: OsUserBinding, displayName?: string): Promise<UserRecord> {
+    if (!Number.isInteger(osUser.uid) || osUser.uid <= 0) {
+      throw new Error(`不允许绑定 root 或无效 UID: ${osUser.uid}`);
+    }
+    if (!Number.isInteger(osUser.gid) || osUser.gid < 0) {
+      throw new Error(`无效 GID: ${osUser.gid}`);
+    }
+    if (!osUser.username.trim() || !osUser.homeDir.trim()) {
+      throw new Error("Linux 用户名与家目录不能为空。");
+    }
+    return this.exclusive(async () => {
+      const store = await this.load();
+      const conflict = store.users.find(
+        (other) => other.osUser?.username === osUser.username || other.osUser?.uid === osUser.uid,
+      );
+      if (conflict) {
+        throw new Error(`Linux 用户 ${osUser.username} (uid=${osUser.uid}) 已绑定到 DI 用户 (${conflict.userId})。`);
+      }
+      const user: UserRecord = {
+        userId: newUserId(),
+        displayName: displayName?.trim() || osUser.username,
+        isAdmin: false,
+        status: "active",
+        createdAt: Date.now(),
+        osUser: { ...osUser },
+      };
+      store.users.push(user);
+      await this.persist(store);
+      return { ...user, osUser: { ...osUser } };
+    });
   }
 
   async setAdmin(userId: string, isAdmin: boolean): Promise<void> {
@@ -324,10 +437,10 @@ export class IdentityService {
       const user = store.users.find((item) => item.userId === userId);
       if (!user) throw new Error(`用户不存在: ${userId}`);
       const conflict = store.users.find(
-        (other) => other.userId !== userId && other.osUser?.username === osUser.username,
+        (other) => other.userId !== userId && (other.osUser?.username === osUser.username || other.osUser?.uid === osUser.uid),
       );
       if (conflict) {
-        throw new Error(`Linux 用户 ${osUser.username} 已绑定到其他 DI 用户 (${conflict.userId})。`);
+        throw new Error(`Linux 用户 ${osUser.username} (uid=${osUser.uid}) 已绑定到其他 DI 用户 (${conflict.userId})。`);
       }
       user.osUser = { ...osUser };
       await this.persist(store);

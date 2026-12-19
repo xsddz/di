@@ -1194,13 +1194,13 @@ export class CommandService {
       `${String(index + 1).padStart(2, " ")}. ${point.text.replace(/\s+/g, " ").trim().slice(0, 100)}`,
     );
     return {
-      title: "分叉会话",
-      text: "请选择从哪条历史用户消息之前创建独立会话。也可发送 `/fork 2`。",
+      title: "从历史消息分叉",
+      text: "选择要从哪条历史用户消息之前创建独立新会话。",
       fallbackText: ["可分叉位置（发送 `/fork 序号`）：", ...lines].join("\n"),
       interaction: {
         type: "picker",
         action: "session.fork",
-        placeholder: "选择分叉位置",
+        placeholder: "选择分叉起点",
         options: points.map((point, index) => ({
           label: `${String(index + 1).padStart(2, "0")} · ${point.text.replace(/\s+/g, " ").trim().slice(0, 88)}`,
           value: point.entryId,
@@ -1212,7 +1212,7 @@ export class CommandService {
   private async handleTreeCommand(ctx: CommandContext): Promise<CommandResult> {
     const points = await ctx.chat.listTreePoints();
     if (points.length === 0) {
-      return { title: "会话树", text: "当前会话还没有可浏览的节点。" };
+      return { title: "对话历史节点", text: "当前会话还没有可切换的历史节点。" };
     }
 
     const arg = ctx.args.trim();
@@ -1221,14 +1221,14 @@ export class CommandService {
       const selected = /^\d+$/.test(reference)
         ? points[Number(reference) - 1]
         : points.find((point) => point.entryId === reference || point.entryId.startsWith(reference));
-      if (!selected) throw new Error(`会话树节点不存在或序号超出范围: ${reference}`);
-      if (selected.current) return { title: "会话树", text: "当前已经位于该节点。" };
+      if (!selected) throw new Error(`对话节点不存在或序号超出范围: ${reference}`);
+      if (selected.current) return { title: "对话历史节点", text: "当前已经位于该节点。" };
       if (mode === "ask") {
         const skipPrompt = await ctx.chat.getBranchSummarySkipPrompt();
         if (!skipPrompt) {
           return {
-            title: "切换会话树",
-            text: `目标节点：${selected.label}\n请选择是否为被放弃的当前分支生成摘要。`,
+            title: "确认切换对话节点",
+            text: `目标节点：${selected.label}\n请选择是否为被离开的当前分支生成摘要。`,
             fallbackText: [
               `目标节点：${selected.label}`,
               `发送 \`/tree ${selected.entryId} no-summary\` 直接切换。`,
@@ -1261,7 +1261,7 @@ export class CommandService {
       const summarize = mode === "summarize";
       if (summarize) {
         await ctx.requestContext?.onProgress?.({
-          text: "正在生成分支摘要并切换会话树…",
+          text: "正在生成分支摘要并切换对话节点…",
           status: { state: "processing", label: "处理中" },
         }).catch(() => undefined);
       }
@@ -1271,12 +1271,12 @@ export class CommandService {
         customInstructions,
       });
       return {
-        title: "会话树已切换",
+        title: "已切换对话节点",
         text: [
-          `节点：${selected.label}`,
-          `分支摘要：${summarize ? customInstructions ? "已按自定义指令生成" : "已生成" : "未生成"}`,
-          `模型：${modelValue(navigated.model)}`,
-          `上下文：${contextValue(navigated.context)}`,
+          `- 当前节点：${selected.label}`,
+          `- 分支摘要：${summarize ? customInstructions ? "已按自定义指令生成" : "已生成" : "未生成"}`,
+          `- 模型：\`${modelValue(navigated.model)}\``,
+          `- 上下文：${contextValue(navigated.context)}`,
           ...(navigated.editorText ? ["", "待编辑消息：", navigated.editorText] : []),
         ].join("\n"),
       };
@@ -1287,16 +1287,16 @@ export class CommandService {
     );
     const current = points.find((point) => point.current);
     return {
-      title: "会话树",
+      title: "对话历史节点",
       text: [
-        current ? `当前节点：${current.label}` : "当前节点未找到。",
-        "请选择要切换到的节点。也可发送 `/tree 2`。",
+        current ? `当前位置：${current.label}` : "当前节点未找到。",
+        "选择下方任意节点可切回当时进度继续对话，原分支仍会保留。",
       ].join("\n"),
-      fallbackText: ["会话树（发送 `/tree 序号` 切换）：", ...lines].join("\n"),
+      fallbackText: ["对话历史节点（发送 `/tree 序号` 切换）：", ...lines].join("\n"),
       interaction: {
         type: "picker",
         action: "session.tree",
-        placeholder: "选择会话树节点",
+        placeholder: "选择要切回的对话节点",
         selectedValue: current?.entryId,
         options: points.map((point, index) => ({
           label: `${String(index + 1).padStart(2, "0")} · ${"· ".repeat(Math.min(point.depth, 5))}${point.label}`,
@@ -1611,6 +1611,7 @@ export class CommandService {
     requestContext?: PlatformRequestContext,
     conversationScope?: ConversationScope,
     preferredDefaultModel?: string,
+    ephemeral?: boolean,
   ): Promise<CommandResult> {
     const trimmed = text.trim();
     if (!this.isCommand(trimmed)) throw new Error("not a command");
@@ -1641,6 +1642,7 @@ export class CommandService {
       agentDir: this.userSpace.agentDir(user.userId),
       conversationScope,
       preferredDefaultModel,
+      ephemeral,
     });
     return def.run({ user, args, chat: runtime, userSpace: this.userSpace, requestContext });
   }

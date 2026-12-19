@@ -323,6 +323,24 @@ export function registerAdminCommand(program: Command): void {
         console.log(`已将用户 ${userId} 绑定至 Linux 系统用户 ${binding.username}（uid=${binding.uid}, gid=${binding.gid}, home=${binding.homeDir}）。`);
       });
     });
+  user.command("add-os")
+    .description("为宿主机已有普通 Linux 用户新建 DI 账号并授权使用 di ask（os-user 隔离模式）")
+    .argument("<linuxUser>", "宿主机已存在的普通 Linux 用户名")
+    .option("--name <displayName>", "显示名称（默认使用 Linux 用户名）")
+    .option("--allow-system-uid", "允许绑定 UID < 1000 的非 root 系统账号")
+    .action(async function (this: Command, linuxUser: string, options: { name?: string; allowSystemUid?: boolean }) {
+      const { dataDir: rawDataDir } = resolveAdminOptions(this);
+      const dataDir = resolveEffectiveDataDir(rawDataDir, process.env);
+      const serviceConfig = await loadServiceConfig({ dataDir }, process.env);
+      const provisioner = new LinuxUserProvisioner({ settings: serviceConfig.isolation });
+      await withService(this, async (service) => {
+        const created = await provisioner.createUserForExistingOsUser(linuxUser, service.identity, {
+          allowSystemUid: options.allowSystemUid,
+          displayName: options.name,
+        });
+        console.log(`已创建 DI 用户 ${created.user.userId} 并绑定至 Linux 用户 ${created.osUser.username}（uid=${created.osUser.uid}, home=${created.osUser.homeDir}）。`);
+      });
+    });
 
   admin.command("grant")
     .description("授予用户管理员权限")

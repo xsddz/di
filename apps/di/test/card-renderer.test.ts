@@ -158,11 +158,39 @@ test("Feishu picker cards render footer action buttons and shell cards format st
     900,
   ) as {
     config: { summary: { content: string } };
-    body: { elements: Array<{ tag: string; text?: { content: string } }> };
+    body: { elements: Array<{ tag: string; content?: string; text?: { content: string; text_size?: string; text_color?: string } }> };
   };
 
   assert.doesNotMatch(shellCard.config.summary.content, /```/);
   assert.match(shellCard.config.summary.content, /^Shell：\$ ls -a ~/);
+  // Self-explanatory Shell card omits the noisy bold "**Shell**" heading in body
+  assert.equal(shellCard.body.elements[0]?.tag, "markdown");
+  assert.doesNotMatch(shellCard.body.elements[0]?.content ?? "", /\*\*Shell\*\*/);
   const footer = shellCard.body.elements.find((el) => el.tag === "div");
   assert.equal(footer?.text?.content, "退出 0 · 已入上下文 · 0.9s");
+
+  // Command cards render a subtle grey eyebrow; error cards render a red heading-4 title
+  const commandCard = buildFeishuCard({
+    title: "对话历史节点",
+    text: "当前位置：命令：$ ls -a ~",
+  }) as {
+    body: { elements: Array<{ tag: string; content?: string; text?: { content: string; text_size?: string; text_color?: string } }> };
+  };
+  assert.equal(commandCard.body.elements[0]?.tag, "div");
+  assert.equal(commandCard.body.elements[0]?.text?.content, "对话历史节点");
+  assert.equal(commandCard.body.elements[0]?.text?.text_size, "notation");
+  assert.equal(commandCard.body.elements[0]?.text?.text_color, "grey");
+  assert.equal(commandCard.body.elements[1]?.tag, "markdown");
+  assert.equal(commandCard.body.elements[1]?.content, "当前位置：命令：$ ls -a ~");
+
+  const errorCard = buildFeishuCard({
+    title: "命令执行失败",
+    text: "参数无效",
+    status: { state: "error", label: "失败" },
+  }) as {
+    body: { elements: Array<{ tag: string; text?: { content: string; text_size?: string; text_color?: string } }> };
+  };
+  assert.equal(errorCard.body.elements[0]?.tag, "div");
+  assert.equal(errorCard.body.elements[0]?.text?.text_size, "heading-4");
+  assert.equal(errorCard.body.elements[0]?.text?.text_color, "red");
 });

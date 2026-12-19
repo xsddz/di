@@ -42,11 +42,30 @@ export function splitOutgoingMessage(message: OutgoingMessage): OutgoingMessage[
   }));
 }
 
+const HIDDEN_CARD_TITLES = new Set([
+  "AI 助手",
+  "Shell",
+  "Shell（不进入模型上下文）",
+  "管理命令",
+]);
+
+function buildTitleElement(message: OutgoingMessage): object | undefined {
+  const title = message.title?.trim();
+  if (!title || HIDDEN_CARD_TITLES.has(title)) return undefined;
+  const isError = message.status?.state === "error" || /失败|错误|无权限|已禁用/.test(title);
+  return {
+    tag: "div",
+    text: {
+      tag: "plain_text",
+      content: title,
+      text_size: isError ? "heading-4" : "notation",
+      text_color: isError ? "red" : "grey",
+    },
+  };
+}
+
 function buildMainContent(message: OutgoingMessage): string {
-  const text = truncateMarkdown(message.text);
-  // 普通 AI 对话不重复展示“AI 助手”；命令结果保留简短标题
-  if (!message.title || message.title === "AI 助手") return text;
-  return `**${escapeInline(message.title)}**\n\n${text}`;
+  return truncateMarkdown(message.text);
 }
 
 /** 状态压缩为一行小号灰色备注，不与正文争夺视觉焦点 */
@@ -121,13 +140,14 @@ function buildCardSummary(message: OutgoingMessage): string {
  * 不使用 header、彩色状态块或冗余的处理中/已完成文案。
  */
 export function buildFeishuCard(message: OutgoingMessage, elapsedMs?: number): object {
-  const elements: object[] = [
-    {
-      tag: "markdown",
-      content: buildMainContent(message),
-      text_size: "normal",
-    },
-  ];
+  const elements: object[] = [];
+  const titleElement = buildTitleElement(message);
+  if (titleElement) elements.push(titleElement);
+  elements.push({
+    tag: "markdown",
+    content: buildMainContent(message),
+    text_size: "normal",
+  });
 
   if (message.interaction?.type === "picker") {
     elements.push({

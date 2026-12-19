@@ -45,6 +45,7 @@ export interface WorkerInitParams {
 interface ScopedRuntimeKey {
   scope?: ConversationScope;
   preferredDefaultModel?: string;
+  ephemeral?: boolean;
 }
 
 function assertPrivilegesDropped(options: RunPiWorkerOptions): void {
@@ -127,6 +128,7 @@ export async function runPiWorker(options: RunPiWorkerOptions = {}): Promise<voi
       agentDir: userSpace.agentDir(userId),
       conversationScope: params.scope,
       preferredDefaultModel: params.preferredDefaultModel,
+      ephemeral: params.ephemeral,
     });
   };
 
@@ -248,6 +250,7 @@ export async function runPiWorker(options: RunPiWorkerOptions = {}): Promise<voi
     const runtimeKey: ScopedRuntimeKey = {
       scope: p.scope as ConversationScope | undefined,
       preferredDefaultModel: p.preferredDefaultModel as string | undefined,
+      ephemeral: p.ephemeral ? true : undefined,
     };
     const runtime = await openRuntime(runtimeKey);
 

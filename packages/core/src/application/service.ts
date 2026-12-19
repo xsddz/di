@@ -25,6 +25,19 @@ import { UserSpace } from "../domain/userspace/user-space.js";
 import { basename, extname } from "node:path";
 import { randomUUID } from "node:crypto";
 
+export interface DirectAskInput {
+  user: UserRecord;
+  text: string;
+  attachments?: IncomingAttachment[];
+  model?: string;
+  thinking?: string;
+  /** true 时仅使用内存 Session，不落盘 JSONL。 */
+  ephemeral?: boolean;
+  /** 可选覆盖隔离作用域；默认使用独立 CLI 作用域，不干扰飞书等渠道会话。 */
+  conversationScope?: ConversationScope;
+  context?: PlatformRequestContext;
+}
+
 export interface CoreServiceOptions {
   userSpace: UserSpace;
   identity: IdentityService;
@@ -212,6 +225,7 @@ export class CoreService {
     context?: PlatformRequestContext,
     conversationScope?: ConversationScope,
     preferredDefaultModel?: string,
+    ephemeral?: boolean,
   ): Promise<OutgoingMessage> {
     if (attachments.length === 0) return { title: "附件处理失败", text: "消息中没有可用附件。" };
     if (attachments.length > MAX_ATTACHMENTS) {
@@ -268,7 +282,7 @@ export class CoreService {
         mimeType: item.attachment.mimeType,
       }));
 
-    return this.handleChat(user, prompt, context, images, false, conversationScope, preferredDefaultModel);
+    return this.handleChat(user, prompt, context, images, false, conversationScope, preferredDefaultModel, ephemeral);
   }
 
   private safeAttachmentName(name: string, type: "image" | "file"): string {
@@ -406,6 +420,7 @@ export class CoreService {
     context?: PlatformRequestContext,
     conversationScope?: ConversationScope,
     preferredDefaultModel?: string,
+    ephemeral?: boolean,
   ): Promise<OutgoingMessage> {
     const trimmed = text.trim();
     if (!trimmed) {
@@ -414,7 +429,7 @@ export class CoreService {
 
     // pi 直接 Shell：! 把结果加入后续模型上下文，!! 记录但从模型上下文排除。
     if (trimmed.startsWith("!") && (trimmed.startsWith("!!") ? trimmed.slice(2) : trimmed.slice(1)).trim()) {
-      return this.handleDirectShell(user, trimmed, context, conversationScope, preferredDefaultModel);
+      return this.handleDirectShell(user, trimmed, context, conversationScope, preferredDefaultModel, ephemeral);
     }
 
     // 管理命令：需要管理员身份
@@ -438,7 +453,7 @@ export class CoreService {
     if (this.command.isCommand(trimmed)) {
       try {
         if (this.command.hasCommand(trimmed)) {
-          return await this.command.execute(user, trimmed, context, conversationScope, preferredDefaultModel);
+          return await this.command.execute(user, trimmed, context, conversationScope, preferredDefaultModel, ephemeral);
         }
         const body = trimmed.slice(1);
         const commandName = (body.includes(" ") ? body.slice(0, body.indexOf(" ")) : body).toLowerCase();
@@ -448,9 +463,10 @@ export class CoreService {
           agentDir: this.userSpace.agentDir(user.userId),
           conversationScope,
           preferredDefaultModel,
+          ephemeral,
         });
         if (await runtime.hasResourceCommand(commandName)) {
-          return this.handleChat(user, trimmed, context, undefined, true, conversationScope, preferredDefaultModel);
+          return this.handleChat(user, trimmed, context, undefined, true, conversationScope, preferredDefaultModel, ephemeral);
         }
         return {
           title: "未知命令",
@@ -465,7 +481,86 @@ export class CoreService {
       }
     }
 
-    return this.handleChat(user, trimmed, context, undefined, false, conversationScope, preferredDefaultModel);
+    return this.handleChat(user, trimmed, context, undefined, false, conversationScope, preferredDefaultModel, ephemeral);
+  }
+
+  /**
+   * 统一的独立任务执行入口（供 `di ask` 经本地控制面或独立进程复用）：
+   * - 遵守目标用户的隔离边界（含 os-user 降权 Worker 与零密钥代理）；
+   * - 严格校验 --model 与 --thinking，不静默回退默认模型；
+   * - 使用独立 CLI 会话作用域并在结束时释放 scope handle，既不污染飞书会话，
+   *   也保证每次独立 ask 拥有干净的新会话，同时保留热 Worker 进程。
+   */
+  async executeAsk(input: DirectAskInput): Promise<OutgoingMessage> {
+    const { user } = input;
+    if (user.status === "disabled") {
+      return {
+        title: "账号已禁用",
+        text: "当前账号已被管理员禁用。如有疑问，请联系服务管理员。",
+        status: { state: "error", label: "账号已禁用" },
+      };
+    }
+
+    await this.userSpace.ensureHome(user.userId);
+    const scope: ConversationScope =
+      input.conversationScope ??
+      (input.ephemeral
+        ? { kind: "direct", id: `cli-ephemeral:${randomUUID()}` }
+        : { kind: "direct", id: "cli" });
+    let openedScope = false;
+
+    try {
+      if (input.model?.trim()) {
+        openedScope = true;
+        const requested = input.model.trim();
+        const configured = await this.command.execute(user, `/model ${requested}`, undefined, scope, undefined, input.ephemeral);
+        if (configured.title !== "模型已切换") {
+          if (configured.interaction?.type === "picker" && configured.interaction.options.length > 0) {
+            const candidates = configured.interaction.options.slice(0, 10).map((opt) => `- ${opt.value}`).join("\n");
+            const suffix = configured.interaction.options.length > 10
+              ? `\n…共匹配 ${configured.interaction.options.length} 个模型`
+              : "";
+            throw new Error(`模型关键词 “${requested}” 匹配到多个模型，请指定完整 provider/model：\n${candidates}${suffix}`);
+          }
+          throw new Error(configured.text);
+        }
+      }
+
+      if (input.thinking?.trim()) {
+        openedScope = true;
+        const requested = input.thinking.trim();
+        const configured = await this.command.execute(user, `/thinking ${requested}`, undefined, scope, undefined, input.ephemeral);
+        if (configured.title !== "思考等级已切换") {
+          throw new Error(configured.text);
+        }
+      }
+
+      if (input.attachments && input.attachments.length > 0) {
+        openedScope = true;
+        return await this.handleAttachments(user, input.attachments, input.text, input.context, scope, undefined, input.ephemeral);
+      }
+
+      const trimmed = input.text.trim();
+      if (trimmed && !trimmed.startsWith("/admin")) {
+        openedScope = true;
+      }
+      return await this.handleUserMessage(user, input.text, input.context, scope, undefined, input.ephemeral);
+    } finally {
+      if (openedScope) {
+        try {
+          const runtime = await this.chat.openUserRuntime({
+            userId: user.userId,
+            workspaceDir: this.userSpace.workspace(user.userId),
+            agentDir: this.userSpace.agentDir(user.userId),
+            conversationScope: scope,
+            ephemeral: input.ephemeral,
+          });
+          await runtime.dispose();
+        } catch {
+          // 释放独立任务 scope handle 失败不影响主结果
+        }
+      }
+    }
   }
 
   private async handleDirectShell(
@@ -474,6 +569,7 @@ export class CoreService {
     context?: PlatformRequestContext,
     conversationScope?: ConversationScope,
     preferredDefaultModel?: string,
+    ephemeral?: boolean,
   ): Promise<OutgoingMessage> {
     const excludeFromContext = input.startsWith("!!");
     const command = input.slice(excludeFromContext ? 2 : 1).trim();
@@ -484,6 +580,7 @@ export class CoreService {
         agentDir: this.userSpace.agentDir(user.userId),
         conversationScope,
         preferredDefaultModel,
+        ephemeral,
       });
       if (!runtime.capabilities.conversation.directShell) {
         return { title: "能力不支持", text: `当前 Agent Backend（${runtime.backendId}）不支持直接 Shell。` };
@@ -528,6 +625,7 @@ export class CoreService {
     expandPromptTemplates = false,
     conversationScope?: ConversationScope,
     preferredDefaultModel?: string,
+    ephemeral?: boolean,
   ): Promise<OutgoingMessage> {
     try {
       const runtime = await this.chat.openUserRuntime({
@@ -536,6 +634,7 @@ export class CoreService {
         agentDir: this.userSpace.agentDir(user.userId),
         conversationScope,
         preferredDefaultModel,
+        ephemeral,
       });
       const reply = await runtime.chat(
         prompt,

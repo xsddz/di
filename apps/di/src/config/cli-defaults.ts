@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { mkdir, rename, writeFile } from "node:fs/promises";
+import { chmod, mkdir, rename, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 
 export interface CliDefaults {
@@ -92,6 +92,10 @@ export async function saveDefaultDataDir(
   const tmp = `${targetPath}.${randomUUID()}.tmp`;
   const payload: CliDefaults = { dataDir: resolvedDataDir };
   await writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+  if (options.system) {
+    await chmod(dirname(targetPath), 0o755).catch(() => undefined);
+    await chmod(tmp, 0o644).catch(() => undefined);
+  }
   await rename(tmp, targetPath);
   return targetPath;
 }

@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { CoreService, type CoreServiceOptions } from "../../application/service.js";
 import { FileDeliveryService } from "../../domain/delivery/file-delivery-service.js";
-import { IdentityService } from "../../domain/identity/identity-service.js";
+import { IdentityService, type OsUserBinding } from "../../domain/identity/identity-service.js";
 import { UserSpace } from "../../domain/userspace/user-space.js";
 import type { AgentBackend } from "../../ports/agent/agent-backend.js";
 import type { ChannelInstanceProfile } from "../../ports/platform/types.js";
@@ -25,6 +25,7 @@ export interface PiServiceOsUserIsolationOptions {
   provisioner?: LinuxUserProvisioner;
   customSpawnResolver?: WorkerSpawnResolver;
   onWorkerLog?: (userId: string, line: string) => void;
+  onProvisioned?: (userId: string, binding: OsUserBinding) => void;
 }
 
 export interface PiServiceOptions {
@@ -66,6 +67,7 @@ export class PiService extends CoreService {
           identity,
           execArgs: iso.execArgs,
           shell: iso.settings.shell,
+          onProvisioned: iso.onProvisioned,
         });
       const isolatedBackend = new OsUserAgentBackend({
         userSpace,

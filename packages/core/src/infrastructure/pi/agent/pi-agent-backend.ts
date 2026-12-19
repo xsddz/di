@@ -84,6 +84,7 @@ interface RuntimeBinding {
   userId: string;
   scope?: ConversationScope;
   preferredDefaultModel?: string;
+  ephemeral?: boolean;
 }
 
 class QueueCancelledError extends BackendError {
@@ -97,7 +98,7 @@ class QueueCancelledError extends BackendError {
 
 /** 从消息列表提取最后一条 assistant 消息的文本 */
 function entryText(value: unknown): string {
-  if (typeof value === "string") return value;
+  if (typeof value === "string") return value.replace(/\s+/g, " ").trim();
   if (!Array.isArray(value)) return "";
   return value
     .filter((item): item is { type?: string; text?: string } => typeof item === "object" && item !== null)
@@ -134,14 +135,85 @@ function normalizePiError(error: unknown): BackendError {
   return backendError("backend.unknown", message, error);
 }
 
-function treeEntryLabel(entry: SessionEntry, fallback?: string): string {
+function extractContentBlockSummary(content: unknown): {
+  toolCalls: string[];
+  hasImages: boolean;
+  hasThinking: boolean;
+} {
+  if (!Array.isArray(content)) return { toolCalls: [], hasImages: false, hasThinking: false };
+  const toolCalls: string[] = [];
+  let hasImages = false;
+  let hasThinking = false;
+  for (const item of content) {
+    if (!item || typeof item !== "object") continue;
+    const block = item as { type?: string; name?: string };
+    if (block.type === "toolCall" && typeof block.name === "string" && block.name.trim()) {
+      toolCalls.push(block.name.trim());
+    } else if (block.type === "image") {
+      hasImages = true;
+    } else if (block.type === "thinking") {
+      hasThinking = true;
+    }
+  }
+  return { toolCalls, hasImages, hasThinking };
+}
+
+export function treeEntryLabel(entry: SessionEntry, fallback?: string): string {
   if (fallback?.trim()) return fallback.trim();
   if (entry.type === "message") {
-    const message = entry.message as { role?: string; content?: unknown } | undefined;
-    const role = message?.role === "user" ? "用户" : message?.role === "assistant" ? "助手" : "消息";
-    return `${role}：${entryText(message?.content) || "（无文本）"}`;
+    const message = entry.message as {
+      role?: string;
+      content?: unknown;
+      command?: string;
+      excludeFromContext?: boolean;
+      toolName?: string;
+      customType?: string;
+      summary?: string;
+    } | undefined;
+    const role = message?.role;
+    if (role === "bashExecution") {
+      const cmd = (message?.command ?? "").replace(/\s+/g, " ").trim();
+      const suffix = message?.excludeFromContext ? "（仅展示）" : "";
+      return cmd ? `命令：$ ${cmd}${suffix}` : `命令执行${suffix}`;
+    }
+    if (role === "toolResult") {
+      const toolTag = message?.toolName ? `（${message.toolName}）` : "";
+      const text = entryText(message?.content);
+      return text ? `工具结果${toolTag}：${text}` : `工具完成${toolTag}`;
+    }
+    if (role === "branchSummary") {
+      const summary = (message?.summary ?? "").replace(/\s+/g, " ").trim();
+      return summary ? `分支摘要：${summary}` : "分支摘要";
+    }
+    if (role === "compactionSummary") {
+      const summary = (message?.summary ?? "").replace(/\s+/g, " ").trim();
+      return summary ? `压缩摘要：${summary}` : "上下文压缩摘要";
+    }
+    if (role === "custom") {
+      const text = entryText(message?.content);
+      return text ? `扩展消息：${text}` : `扩展消息（${message?.customType || "custom"}）`;
+    }
+    const text = entryText(message?.content);
+    const blocks = extractContentBlockSummary(message?.content);
+    if (role === "user") {
+      if (text) return `用户：${text}`;
+      if (blocks.hasImages) return "用户：[图片]";
+      return "用户消息";
+    }
+    if (role === "assistant") {
+      if (text) return `助手：${text}`;
+      if (blocks.toolCalls.length > 0) return `助手调用：${blocks.toolCalls.join("、")}`;
+      if (blocks.hasThinking) return "助手思考";
+      return "助手回复";
+    }
+    return text ? `消息：${text}` : "消息记录";
   }
-  if (entry.type === "model_change") return `模型：${entry.provider}/${entry.modelId}`;
+  if (entry.type === "custom_message") {
+    const customEntry = entry as { customType?: string; content?: unknown };
+    const text = entryText(customEntry.content);
+    return text ? `扩展消息：${text}` : `扩展消息（${customEntry.customType || "custom"}）`;
+  }
+  if (entry.type === "model_change") return `切换模型：${entry.provider}/${entry.modelId}`;
   if (entry.type === "thinking_level_change") return `思考等级：${entry.thinkingLevel}`;
   if (entry.type === "compaction") return "上下文压缩";
   if (entry.type === "branch_summary") return "分支摘要";
@@ -238,7 +310,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
   }
 
   async openUserRuntime(input: OpenUserRuntimeInput): Promise<UserAgentRuntime> {
-    const { userId, workspaceDir, agentDir, conversationScope, preferredDefaultModel } = input;
+    const { userId, workspaceDir, agentDir, conversationScope, preferredDefaultModel, ephemeral } = input;
     if (conversationScope && (!conversationScope.id.trim() || conversationScope.id.length > 512)) {
       throw backendError("runtime.invalidated", "Conversation scope ID 必须是 1 到 512 个字符。");
     }
@@ -255,7 +327,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
       }
       return current;
     }
-    this.runtimeBindings.set(key, { userId, scope: conversationScope, preferredDefaultModel });
+    this.runtimeBindings.set(key, { userId, scope: conversationScope, preferredDefaultModel, ephemeral });
     const runtime = new PiUserAgentRuntime(this, userId, key, conversationScope);
     this.userRuntimes.set(key, runtime);
     return runtime;
@@ -425,12 +497,12 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
   }
 
   private async createEntry(runtimeKey: string, resumeSessionFile?: string): Promise<CacheEntry> {
-    const { userId, scope } = this.binding(runtimeKey);
+    const { userId, scope, ephemeral } = this.binding(runtimeKey);
     const cwd = this.userSpace.workspace(userId);
     const agentDir = this.userSpace.agentDir(userId);
     const sessionsDir = this.userSpace.sessionsDir(userId, scope);
     let sessionManager: SessionManager;
-    if (this.sessionMode === "memory") {
+    if (this.sessionMode === "memory" || ephemeral) {
       sessionManager = SessionManager.inMemory(cwd);
     } else if (resumeSessionFile) {
       try {
