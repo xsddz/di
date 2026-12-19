@@ -28,8 +28,10 @@ di service logs -f         # 实时查看日志
 di service reload          # 增删飞书机器人后 SIGHUP 增量热重载（不断线）
 di channel feishu add      # 添加更多飞书机器人（支持角色提示词、专属模型与工具集）
 di admin user list         # 查看用户、Linux 账号与飞书绑定
+di info                    # 查看本机安装位置、写入文件与托管账号清单
 di doctor --probe          # 配置自检与飞书凭据实测
 di setup                   # 随时重跑向导调整配置
+di uninstall               # 安全卸载（默认保留数据目录，可加 --dry-run / --purge-data）
 ```
 
 ### 本地 CLI 一次性调用
@@ -76,7 +78,7 @@ di ask '!pwd'
 | `os-user`（Linux 推荐） | 多人共用单台 Linux 服务器 | Linux 内核级 `0700` 家目录与 UID/GID 隔离 + 全局 API Key 零暴露代理；仍共享宿主机内核、网络与 `/tmp` |
 | `none`（默认轻量 / macOS） | 个人或受信小团队 | `read/edit/write` 限制在用户 Home 内；Shell 与 Extension 继承 daemon 宿主权限 |
 
-详见 [SECURITY.md](./SECURITY.md) 与 [Linux 系统用户隔离](./docs/concepts/os-user-isolation.md)。
+详见 [功能与安全边界矩阵](./docs/feature-status.md#五安全边界与长期演进) 与 [Linux 系统用户隔离](./docs/concepts/os-user-isolation.md)。
 
 ## 源码开发与构建
 
@@ -102,5 +104,4 @@ pnpm test:binary        # 编译并运行单文件烟雾测试
 | [Conversation Scope](./docs/concepts/conversation-scope.md) | 私聊、群聊与话题隔离机制 |
 | [协议文档](./docs/protocols/README.md) | PlatformAdapter、AgentBackend、Provider 与运维稳定契约 |
 | [pi 1.10.0 集成映射](./docs/integrations/pi.md) | pi SDK 映射、防腐蚀层与升级清单 |
-| [安全策略](./SECURITY.md) | 信任边界、凭据保护与漏洞报告方式 |
 | [配置样例](./docs/service-config.example.json) | `service.json` 字段参考 |

@@ -41,7 +41,7 @@
 
 | 能力 | 状态 | 说明 |
 |---|---|---|
-| 唯一 `di` 入口与单文件分发 | ✅ | 含 `setup`、`init`、`doctor`、`daemon`、`service`、`channel`、`admin`、`ask`、`user`；Bun 单文件构建 + GitHub Actions CI & 三平台自动 Release + `scripts/install.sh` 一键安装升级 |
+| 唯一 `di` 入口与单文件分发 | ✅ | 含 `setup`、`init`、`doctor`、`daemon`、`service`、`channel`、`admin`、`ask`、`user`、`info`、`uninstall`；Bun 单文件构建 + GitHub Actions CI & 三平台自动 Release + `scripts/install.sh` 一键安装升级 |
 | 后台服务托管 | ✅ | `di service install/status/logs/reload/restart/stop/uninstall`（Linux 默认系统级 `systemd`，macOS 默认 `launchd`）与本机默认 `dataDir` 记忆 |
 | 一次性 CLI（`di ask`） | ✅ | 进程内直连 Core、独立 Session（支持 `--no-session`、`--json`、`--model`、`--thinking`、`--file`、stdin、TTY 认证续接）；出站附件写出 ⏳ |
 | 飞书多机器人 | ✅ | 多实例 WebSocket（`feishu` / `lark`）、`SIGHUP` 增量热重载、角色画像、重复 `App ID` 全链路拦截、Card 2.0 流式回复与长文分卡、群聊/话题隔离、图片/文件收发与外发确认 |

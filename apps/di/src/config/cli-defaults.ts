@@ -7,7 +7,7 @@ export interface CliDefaults {
   dataDir?: string;
 }
 
-const SYSTEM_CLI_CONFIG_PATH = "/etc/di/cli.json";
+export const SYSTEM_CLI_CONFIG_PATH = "/etc/di/cli.json";
 
 /** 解析当前用户的 CLI 默认配置文件路径（用于记住默认 dataDir）。 */
 export function resolveUserCliConfigPath(env: NodeJS.ProcessEnv = process.env): string | undefined {

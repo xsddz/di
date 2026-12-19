@@ -46,6 +46,8 @@ di ask /help
 | `di admin <group>` | 全局模型、供应商、凭据、用户（`list/rename/unbind/merge/bind-os/enable/disable`）、权限与 runtime 管理 |
 | `di ask [prompt]` | 进程内一次性对话、斜杠命令或直接 Shell 执行 |
 | `di user` | 查看当前本地 CLI 用户的 `userId`、目录路径与配置位置 |
+| `di info [--json]` | 盘点本机安装的二进制、配置文件、后台服务与托管 Linux 账号 |
+| `di uninstall` | 安全卸载服务、配置与二进制（支持 `--dry-run` / `--purge-data` / `-y`） |
 
 ## 三、与原生 `pi` CLI 的关系
 

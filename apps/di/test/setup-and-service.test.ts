@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
@@ -25,6 +25,11 @@ import {
   runSetupWizard,
   type SetupPrompter,
 } from "../src/commands/setup.js";
+import {
+  collectInstallInventory,
+  formatInstallInventory,
+  runUninstall,
+} from "../src/commands/manage-install.js";
 import {
   filterSelectOptions,
   sortDiscoveredModels,
@@ -459,6 +464,136 @@ test("di setup wizard configures custom provider, avoids orphan default bot, ver
     delete process.env.FEISHU_BOT2_APP_SECRET;
     if (savedDataDirEnv === undefined) delete process.env.PI_SERVICE_DATA_DIR;
     else process.env.PI_SERVICE_DATA_DIR = savedDataDirEnv;
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("di info inventories written files and di uninstall safely handles dry-run, conservative mode and --purge-data", async () => {
+  const root = await mkdtemp(join(tmpdir(), "di-info-uninstall-"));
+  const homeDir = join(root, "home");
+  const configDir = join(root, "xdg-di");
+  const dataDir = join(root, "data");
+  const fakeBin = join(root, "bin", "di");
+  const fakeUserHome = join(root, "os-homes", "di_abc123");
+  const fakeUnitDir = join(homeDir, ".config", "systemd", "user");
+  const fakeUnitPath = join(fakeUnitDir, "di.service");
+
+  const env: NodeJS.ProcessEnv = {
+    HOME: homeDir,
+    XDG_CONFIG_HOME: join(homeDir, ".config"),
+    DI_CONFIG_DIR: configDir,
+    DI_NO_SYSTEM_CLI_CONFIG: "1",
+    PI_SERVICE_DATA_DIR: undefined,
+  };
+
+  try {
+    await mkdir(join(root, "bin"), { recursive: true });
+    await writeFile(fakeBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    await mkdir(fakeUnitDir, { recursive: true });
+    await writeFile(fakeUnitPath, "[Unit]\nDescription=DI\n");
+    await mkdir(join(dataDir, "config"), { recursive: true });
+    await mkdir(fakeUserHome, { recursive: true });
+    await writeFile(join(dataDir, "config", "service.json"), JSON.stringify({ isolation: { mode: "os-user", group: "di-users" } }));
+    await writeFile(join(dataDir, "config", "daemon.env"), "FEISHU_DEFAULT_APP_ID=cli_1\n", { mode: 0o600 });
+    await writeFile(
+      join(dataDir, "users.json"),
+      JSON.stringify({
+        users: [
+          {
+            userId: "u_abc123",
+            displayName: "Alice",
+            isAdmin: false,
+            status: "active",
+            createdAt: Date.now(),
+            osUser: { username: "di_abc123", uid: 1001, gid: 988, homeDir: fakeUserHome, managed: true },
+          },
+          {
+            userId: "u_ext999",
+            displayName: "Ops",
+            isAdmin: false,
+            status: "active",
+            createdAt: Date.now(),
+            osUser: { username: "ops", uid: 1002, gid: 1002, homeDir: "/home/ops", managed: false },
+          },
+        ],
+        identities: [],
+      }),
+    );
+    await saveDefaultDataDir(dataDir, { env });
+
+    const standaloneProc = { execPath: fakeBin, argv: [fakeBin, "/$bunfs/root/main.js"] };
+    const inv = await collectInstallInventory({ platform: "linux", env, proc: standaloneProc });
+    assert.equal(inv.dataDir, resolve(dataDir));
+    assert.equal(inv.isolationMode, "os-user");
+    assert.equal(inv.binary.standalone, true);
+    assert.equal(inv.binary.exists, true);
+    assert.equal(inv.cliConfigs.some((c) => c.exists && c.savedDataDir === resolve(dataDir)), true);
+    assert.equal(inv.services.some((s) => s.scope === "user" && s.exists), true);
+    assert.equal(inv.dataFiles.find((f) => f.path.endsWith("daemon.env"))?.exists, true);
+    assert.equal(inv.osUsers.length, 2);
+
+    const formatted = formatInstallInventory(inv);
+    assert.match(formatted, /di_abc123.*DI 自动创建/);
+    assert.match(formatted, /ops.*外部 bind-os/);
+
+    // 1. --dry-run modifies nothing
+    const dryLogs: string[] = [];
+    const dry = await runUninstall(
+      { platform: "linux", env, proc: standaloneProc, dryRun: true },
+      { log: (l) => dryLogs.push(l) },
+    );
+    assert.equal(dry.dryRun, true);
+    assert.ok(await stat(fakeBin));
+    assert.ok(await stat(join(configDir, "cli.json")));
+    assert.ok(await stat(dataDir));
+
+    // 2. Conservative uninstall removes service, cli.json and standalone binary, preserves dataDir and OS users
+    const uninstalledTargets: string[] = [];
+    const conservativeLogs: string[] = [];
+    const res1 = await runUninstall(
+      { platform: "linux", env, proc: standaloneProc, yes: true },
+      {
+        uninstallServiceFn: async (target) => {
+          uninstalledTargets.push(target.unitPath);
+          await rm(target.unitPath, { force: true });
+          return "ok";
+        },
+        log: (l) => conservativeLogs.push(l),
+      },
+    );
+    assert.equal(res1.cancelled, false);
+    assert.deepEqual(uninstalledTargets, [fakeUnitPath]);
+    assert.equal(res1.removedBinary, true);
+    assert.equal(res1.removedDataDir, false);
+    assert.equal(res1.removedFiles.length, 1);
+    assert.ok(await stat(dataDir));
+    assert.ok(await stat(fakeUserHome));
+    assert.ok(conservativeLogs.some((l) => l.includes("sudo userdel -r di_abc123")));
+    assert.ok(!conservativeLogs.some((l) => l.includes("userdel -r ops")));
+    await assert.rejects(() => stat(fakeBin));
+
+    // 3. --purge-data removes dataDir; dev/Node process must NEVER remove node binary
+    const devProc = { execPath: process.execPath, argv: [process.execPath, "apps/di/dist/main.js"] };
+    const res2 = await runUninstall(
+      { dataDir, platform: "linux", env, proc: devProc, purgeData: true, yes: true },
+      { log: () => undefined },
+    );
+    assert.equal(res2.removedBinary, false);
+    assert.equal(res2.removedDataDir, true);
+    await assert.rejects(() => stat(dataDir));
+    assert.ok(await stat(process.execPath));
+
+    // 4. End-to-end CLI `di info --json` succeeds
+    const cliInfo = await runCli(["info", "--json", "--data-dir", dataDir], {
+      DI_CONFIG_DIR: configDir,
+      DI_NO_SYSTEM_CLI_CONFIG: "1",
+      PI_SERVICE_DATA_DIR: undefined,
+    });
+    assert.equal(cliInfo.exitCode, 0, cliInfo.stderr);
+    const parsedInfo = JSON.parse(cliInfo.stdout) as { dataDir: string; binary: { standalone: boolean } };
+    assert.equal(parsedInfo.dataDir, resolve(dataDir));
+    assert.equal(parsedInfo.binary.standalone, false);
+  } finally {
     await rm(root, { recursive: true, force: true });
   }
 });

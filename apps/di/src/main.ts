@@ -6,6 +6,7 @@ import { registerChannelCommand } from "./commands/channel.js";
 import { registerDaemonCommand } from "./commands/daemon.js";
 import { registerDoctorCommand } from "./commands/doctor.js";
 import { registerInitCommand } from "./commands/init.js";
+import { registerInstallManagementCommands } from "./commands/manage-install.js";
 import { registerServiceCommand } from "./commands/service.js";
 import { registerSetupCommand } from "./commands/setup.js";
 import { registerUserCommand } from "./commands/user.js";
@@ -30,6 +31,7 @@ registerAskCommand(program);
 registerDaemonCommand(program);
 registerAdminCommand(program);
 registerUserCommand(program);
+registerInstallManagementCommands(program);
 registerWorkerCommand(program);
 program.action(() => program.outputHelp());
 

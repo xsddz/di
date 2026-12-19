@@ -22,7 +22,7 @@ DI 是基于 `pi coding agent` 的**多用户 AI 助手服务平台**，核心�
 
 ```text
 di（apps/di · 唯一应用与单文件入口）
-├── commands/   setup / init / doctor / daemon / service / channel / admin / ask / user / _worker
+├── commands/   setup / init / doctor / daemon / service / channel / admin / ask / user / info / uninstall / _worker
 ├── channels/   CliAdapter（进程内）· FeishuAdapter（WS 多实例 + Card 2.0）· ChannelLifecycleManager
 ├── config/     service.json · 0600 daemon.env · 本机默认 dataDir (~/.config/di/cli.json)
 └── service/    Linux systemd · macOS launchd
@@ -95,5 +95,5 @@ DI 始终保持「家目录即用户的世界边界」（`.pi/agent/` + `workspa
 
 1. 代码与自动化测试（`packages/core/test/`、`apps/di/test/`）
 2. 稳定契约（[docs/protocols/](./protocols/README.md)）
-3. 权威状态与安全边界（[docs/feature-status.md](./feature-status.md)、[SECURITY.md](../SECURITY.md)）
+3. 权威状态与安全边界（[docs/feature-status.md](./feature-status.md)）
 4. 架构、概念与操作指南（本文、[docs/deployment.md](./deployment.md)、[docs/cli.md](./cli.md)、[docs/integrations/pi.md](./integrations/pi.md)）

@@ -121,7 +121,9 @@ di service logs -f         # 实时日志（Linux 同步支持 journalctl -u di 
 di service reload          # 增删机器人后 SIGHUP 增量热重载（未变更机器人不断线）
 di service restart         # 重启服务（切换 isolation.mode 后必需）
 di service stop
-di service uninstall       # 仅卸载服务注册，保留全部数据目录
+di service uninstall       # 仅卸载后台服务注册，保留二进制与数据目录
+di info                    # 盘点本机写入的全部文件、服务与托管账号
+di uninstall --dry-run     # 预览卸载清单（默认保留数据目录，加 --purge-data 一并删除）
 ```
 
 ### 多机器人管理
