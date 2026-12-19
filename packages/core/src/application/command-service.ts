@@ -62,6 +62,28 @@ function modelValue(model: Pick<ModelInfo, "provider" | "id">): string {
   return `${model.provider}/${model.id}`;
 }
 
+const NON_CHAT_MODEL_RE = /(?:^|[-_/.])(?:tts|image|img|imagen|dall-e|embedding|embed|rerank|whisper|transcribe|audio|speech|realtime|moderation|video|veo|sora|banana)(?:$|[-_/.])/i;
+
+/** 对话模型优先排在前面，tts/image/embedding 等非对话模型靠后（保持各自相对顺序）。 */
+function sortModelsForDisplay(models: ModelInfo[]): ModelInfo[] {
+  const chat: ModelInfo[] = [];
+  const other: ModelInfo[] = [];
+  for (const model of models) {
+    if (NON_CHAT_MODEL_RE.test(model.id)) other.push(model);
+    else chat.push(model);
+  }
+  return [...chat, ...other];
+}
+
+function filterModelsByQuery(models: ModelInfo[], query: string): ModelInfo[] {
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  if (terms.length === 0) return models;
+  return models.filter((model) => {
+    const haystack = `${model.provider}/${model.id} ${model.name ?? ""}`.toLowerCase();
+    return terms.every((term) => haystack.includes(term));
+  });
+}
+
 function compactTokens(value: number): string {
   if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1).replace(/\.0$/, "")}m`;
   if (value >= 1_000) return `${(value / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
@@ -718,19 +740,19 @@ export class CommandService {
       title: "用户设置",
       text: [
         ...items.map((item) => `${item.label}：${item.value ? "开启" : "关闭"}`),
-        "选择一项可立即切换并写入 pi settings.json。模型、思考等级、作用域和认证使用各自命令管理。",
+        "点击下方按钮可立即切换并写入 settings.json。",
       ].join("\n"),
       fallbackText: [
         "用户设置：",
         ...items.map((item, index) => `${index + 1}. ${item.label}: ${item.value ? "on" : "off"} — /settings ${item.key} ${item.value ? "off" : "on"}`),
       ].join("\n"),
       interaction: {
-        type: "picker",
-        action: "settings.toggle",
-        placeholder: "选择要切换的设置",
-        options: items.map((item) => ({
+        type: "actions",
+        buttons: items.map((item) => ({
           label: `${item.value ? "✓" : "○"} ${item.label}`,
+          action: "settings.toggle",
           value: `${item.key}|${item.value ? "off" : "on"}`,
+          style: item.value ? "primary" : "default",
         })),
       },
     };
@@ -1025,6 +1047,27 @@ export class CommandService {
             ? "已保存为个人默认思考等级。"
             : `仅当前会话生效（设为个人默认请发 /thinking ${changed.current} --default）。`,
         ].join("\n"),
+        ...(!persist
+          ? {
+              interaction: {
+                type: "actions" as const,
+                buttons: [
+                  {
+                    label: "设为个人默认",
+                    action: "thinking.select.default",
+                    value: changed.current,
+                    style: "primary" as const,
+                  },
+                  {
+                    label: "重新选择",
+                    action: "thinking.picker",
+                    value: "open",
+                    style: "default" as const,
+                  },
+                ],
+              },
+            }
+          : {}),
       };
     }
 
@@ -1131,12 +1174,20 @@ export class CommandService {
               `发送 \`/tree ${selected.entryId} summarize <自定义指令>\` 使用自定义摘要要求。`,
             ].join("\n"),
             interaction: {
-              type: "picker",
-              action: "session.tree.confirm",
-              placeholder: "选择分支处理方式",
-              options: [
-                { label: "不生成摘要，直接切换", value: `${selected.entryId}|no-summary` },
-                { label: "生成摘要后切换", value: `${selected.entryId}|summarize` },
+              type: "actions",
+              buttons: [
+                {
+                  label: "生成摘要后切换",
+                  action: "session.tree.confirm",
+                  value: `${selected.entryId}|summarize`,
+                  style: "primary",
+                },
+                {
+                  label: "不生成摘要，直接切换",
+                  action: "session.tree.confirm",
+                  value: `${selected.entryId}|no-summary`,
+                  style: "default",
+                },
               ],
             },
           };
@@ -1146,6 +1197,12 @@ export class CommandService {
         throw new Error("用法：/tree <序号|entryId> [no-summary|summarize [自定义指令]]");
       }
       const summarize = mode === "summarize";
+      if (summarize) {
+        await ctx.requestContext?.onProgress?.({
+          text: "正在生成分支摘要并切换会话树…",
+          status: { state: "processing", label: "处理中" },
+        }).catch(() => undefined);
+      }
       const customInstructions = summarize ? arg.split(/\s+/).slice(2).join(" ").trim() || undefined : undefined;
       const navigated = await ctx.chat.navigateTree(selected.entryId, {
         summarize,
@@ -1286,17 +1343,21 @@ export class CommandService {
   }
 
   private async handleModelCommand(ctx: CommandContext): Promise<CommandResult> {
-    const models = await ctx.chat.listModels();
-    if (models.length === 0) {
+    const rawModels = await ctx.chat.listModels();
+    if (rawModels.length === 0) {
       return {
         title: "模型选择",
         text: "当前没有可用模型。请联系管理员配置全局模型与凭据，或使用 /provider 添加并认证个人供应商。",
       };
     }
 
+    const models = sortModelsForDisplay(rawModels);
     const rawArgs = ctx.args.trim().split(/\s+/).filter(Boolean);
     const persist = rawArgs.includes("--default");
     const arg = rawArgs.filter((item) => item !== "--default").join(" ");
+    let displayModels = models;
+    let filterKeyword: string | undefined;
+
     if (arg && arg !== "list" && arg !== "current") {
       let selected: ModelInfo | undefined;
       if (/^\d+$/.test(arg)) {
@@ -1308,61 +1369,94 @@ export class CommandService {
           (model) => modelValue(model).toLowerCase() === normalized,
         );
         const byId = models.filter((model) => model.id.toLowerCase() === normalized);
-        selected = canonical.length === 1
-          ? canonical[0]
-          : canonical.length === 0 && byId.length === 1
-            ? byId[0]
-            : undefined;
-        if (!selected) {
-          throw new Error(`模型不存在或标识不唯一: ${arg}`);
+        if (canonical.length === 1) {
+          selected = canonical[0];
+        } else if (canonical.length === 0 && byId.length === 1) {
+          selected = byId[0];
+        } else {
+          const matched = filterModelsByQuery(models, arg);
+          if (matched.length === 1) {
+            selected = matched[0];
+          } else if (matched.length > 1) {
+            displayModels = matched;
+            filterKeyword = arg;
+          } else {
+            throw new Error(`未找到匹配 “${arg}” 的模型。请发送 /model 查看可用模型。`);
+          }
         }
-        selected = await ctx.chat.switchModel(
-          selected.provider,
-          selected.id,
-          persist,
-        );
       }
 
-      if (!selected.current || persist) {
-        selected = await ctx.chat.switchModel(selected.provider, selected.id, persist);
+      if (selected) {
+        if (!selected.current || persist) {
+          selected = await ctx.chat.switchModel(selected.provider, selected.id, persist);
+        }
+        return {
+          title: "模型已切换",
+          text: [
+            `当前模型：${modelValue(selected)}`,
+            selected.name && selected.name !== selected.id ? selected.name : undefined,
+            persist
+              ? "已保存为个人默认模型。"
+              : `仅当前会话生效（设为个人默认请发 /model ${modelValue(selected)} --default）。`,
+          ].filter(Boolean).join("\n"),
+          ...(!persist
+            ? {
+                interaction: {
+                  type: "actions" as const,
+                  buttons: [
+                    {
+                      label: "设为个人默认",
+                      action: "model.select.default",
+                      value: modelValue(selected),
+                      style: "primary" as const,
+                    },
+                    {
+                      label: "再换一个模型",
+                      action: "model.picker",
+                      value: "open",
+                      style: "default" as const,
+                    },
+                  ],
+                },
+              }
+            : {}),
+        };
       }
-      return {
-        title: "模型已切换",
-        text: [
-          `当前模型：${modelValue(selected)}`,
-          selected.name && selected.name !== selected.id ? selected.name : undefined,
-          persist
-            ? "已保存为个人默认模型。"
-            : `仅当前会话生效（设为个人默认请发 /model ${modelValue(selected)} --default）。`,
-        ].filter(Boolean).join("\n"),
-      };
     }
 
-    const current = models.find((m) => m.current) ?? models[0];
-    const lines = models.map(
+    const current = models.find((m) => m.current) ?? models[0]!;
+    const selectedInDisplay = displayModels.find((m) => m.current);
+    const lines = displayModels.map(
       (model, index) =>
         `${String(index + 1).padStart(2, " ")}. ${model.current ? "* " : "  "}${modelValue(model)}${model.name && model.name !== model.id ? ` — ${model.name}` : ""}`,
     );
+    const overflowHint = displayModels.length > 100
+      ? `共 ${displayModels.length} 个模型，下拉框展示前 100 个；可发送 \`/model <关键词>\` 快速筛选。`
+      : undefined;
     return {
-      title: "模型选择",
+      title: filterKeyword ? `模型选择（筛选：${filterKeyword}）` : "模型选择",
       text: [
         `当前模型：${modelValue(current)}`,
+        filterKeyword ? `匹配到 ${displayModels.length} 个模型：` : undefined,
         persist
           ? "请选择下方模型并保存为个人默认模型。"
-          : "请选择下方模型（仅当前会话生效；设为默认请发 `/model --default`）。",
-      ].join("\n"),
+          : "请选择下方模型（仅当前会话生效；也可发 `/model <关键词>` 筛选，或 `/model --default` 设为默认）。",
+        overflowHint,
+      ].filter(Boolean).join("\n"),
       fallbackText: [
         `当前模型：${modelValue(current)}`,
         "",
-        "可用模型（发送 `/model 序号` 切换）：",
+        filterKeyword
+          ? `匹配 “${filterKeyword}” 的模型（共 ${displayModels.length} 个）：`
+          : "可用模型（发送 `/model 序号` 或 `/model <关键词>` 切换）：",
         ...lines,
       ].join("\n"),
       interaction: {
         type: "picker",
         action: persist ? "model.select.default" : "model.select",
-        placeholder: "选择要使用的模型",
-        selectedValue: modelValue(current),
-        options: models.map((model, index) => ({
+        placeholder: filterKeyword ? `从 ${displayModels.length} 个匹配模型中选择` : "选择要使用的模型",
+        selectedValue: selectedInDisplay ? modelValue(selectedInDisplay) : undefined,
+        options: displayModels.map((model, index) => ({
           label: `${String(index + 1).padStart(2, "0")} · [${model.provider}] ${model.name || model.id}`,
           value: modelValue(model),
         })),

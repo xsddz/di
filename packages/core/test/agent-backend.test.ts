@@ -373,3 +373,79 @@ test("CommandService routes /login and /logout aliases to /provider auth and log
     await rm(dataDir, { recursive: true, force: true });
   }
 });
+
+test("CommandService supports /model fuzzy filter, chat-first sorting, quick-default actions, and /settings action buttons", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "di-model-actions-test-"));
+  const service = new PiService({ dataDir, sessionMode: "memory" });
+  try {
+    await service.admin.setCustomProvider({
+      id: "gw",
+      baseUrl: "https://gw.example.com/v1",
+      protocol: "openai-completions",
+      models: [
+        { id: "gemini-tts-preview" },
+        { id: "gpt-image-2" },
+        { id: "gpt-6-luna" },
+        { id: "gpt-5-mini" },
+        { id: "claude-sonnet-4-5" },
+      ],
+    });
+    await service.admin.setApiKey("gw", "sk-test");
+    await service.admin.setDefaultModel("gw/claude-sonnet-4-5");
+
+    // 1. /model sorts chat models ahead of tts/image models
+    const picker = await service.handleChannelMessage(message("m-1", "/model"));
+    assert.equal(picker.interaction?.type, "picker");
+    const values = picker.interaction.options.map((o) => o.value);
+    assert.ok(values.indexOf("gw/gpt-6-luna") < values.indexOf("gw/gemini-tts-preview"));
+    assert.ok(values.indexOf("gw/claude-sonnet-4-5") < values.indexOf("gw/gpt-image-2"));
+
+    // 2. Multi-match fuzzy query returns filtered picker
+    const filtered = await service.handleChannelMessage(message("m-2", "/model gpt"));
+    assert.match(filtered.title ?? "", /筛选：gpt/);
+    assert.equal(filtered.interaction?.type, "picker");
+    assert.equal(filtered.interaction.options.length, 3);
+
+    // 3. Unique fuzzy match switches immediately and offers quick-default + re-pick action buttons
+    const switched = await service.handleChannelMessage(message("m-3", "/model luna"));
+    assert.equal(switched.title, "模型已切换");
+    assert.match(switched.text, /gw\/gpt-6-luna/);
+    assert.equal(switched.interaction?.type, "actions");
+    assert.deepEqual(
+      switched.interaction.buttons.map((b) => b.action),
+      ["model.select.default", "model.picker"],
+    );
+
+    // 4. Clicking quick-default persists default and clears follow-up buttons; clicking model.picker re-opens picker
+    const persisted = await service.handleChannelMessage({
+      type: "interaction",
+      platform: "local",
+      channelInstanceId: "test",
+      platformUserId: "backend-test",
+      action: "model.select.default",
+      value: "gw/gpt-6-luna",
+    });
+    assert.match(persisted.text, /已保存为个人默认模型/);
+    assert.equal(persisted.interaction, undefined);
+
+    const reopened = await service.handleChannelMessage({
+      type: "interaction",
+      platform: "local",
+      channelInstanceId: "test",
+      platformUserId: "backend-test",
+      action: "model.picker",
+      value: "open",
+    });
+    assert.equal(reopened.interaction?.type, "picker");
+    assert.equal(reopened.interaction.selectedValue, "gw/gpt-6-luna");
+
+    // 5. /settings exposes single-click ActionsInteraction toggle buttons
+    const settingsReply = await service.handleChannelMessage(message("s-1", "/settings"));
+    assert.equal(settingsReply.interaction?.type, "actions");
+    assert.equal(settingsReply.interaction.buttons.length, 4);
+    assert.ok(settingsReply.interaction.buttons.every((b) => b.action === "settings.toggle"));
+  } finally {
+    await service.shutdown();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});

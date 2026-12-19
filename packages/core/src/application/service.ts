@@ -277,6 +277,8 @@ export class CoreService {
     const execute = (command: string, commandContext?: PlatformRequestContext) =>
       this.command.execute(user, command, commandContext, conversationScope, preferredDefaultModel);
     switch (action) {
+      case "model.picker":
+        return execute("/model");
       case "model.select":
         return execute(`/model ${value}`);
       case "model.select.default":
@@ -292,7 +294,7 @@ export class CoreService {
         if (separator <= 0) return { title: "不支持的操作", text: "会话树选择参数无效。" };
         const entryId = value.slice(0, separator);
         const mode = value.slice(separator + 1);
-        return execute(`/tree ${entryId} ${mode}`);
+        return execute(`/tree ${entryId} ${mode}`, context);
       }
       case "file.delivery.confirm": {
         try {
@@ -316,6 +318,8 @@ export class CoreService {
             ? "已取消发送。"
             : "文件发送请求不存在或已过期。",
         };
+      case "thinking.picker":
+        return execute("/thinking");
       case "thinking.select":
         return execute(`/thinking ${value}`);
       case "thinking.select.default":

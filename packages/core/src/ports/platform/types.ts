@@ -116,7 +116,22 @@ export interface ConfirmationInteraction {
   confirmText?: string;
 }
 
-export type MessageInteraction = PickerInteraction | ConfirmationInteraction;
+export interface ActionButton {
+  label: string;
+  /** 核心定义的稳定动作名，如 model.select.default、settings.toggle */
+  action: string;
+  /** 动作参数值 */
+  value: string;
+  style?: "primary" | "default" | "danger";
+}
+
+/** 一组轻量直达按钮（如布尔开关或快捷后续操作）；纯文本渠道降级使用 fallbackText。 */
+export interface ActionsInteraction {
+  type: "actions";
+  buttons: ActionButton[];
+}
+
+export type MessageInteraction = PickerInteraction | ConfirmationInteraction | ActionsInteraction;
 
 /** core 已完成权限和大小校验、可由渠道直接上传的出站附件 */
 export interface OutgoingAttachment {

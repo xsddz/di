@@ -82,3 +82,30 @@ test("Feishu confirmation cards use semantic dialog text instead of hardcoded fi
   assert.match(generic, /确认执行此操作？/);
   assert.doesNotMatch(generic, /确认发送文件/);
 });
+
+test("Feishu actions cards render 2-column button rows with styles and action/value callback payloads", () => {
+  const card = buildFeishuCard({
+    title: "模型已切换",
+    text: "当前模型：my-proxy/gpt-6-luna",
+    interaction: {
+      type: "actions",
+      buttons: [
+        { label: "设为个人默认", action: "model.select.default", value: "my-proxy/gpt-6-luna", style: "primary" },
+        { label: "再换一个模型", action: "model.picker", value: "open", style: "default" },
+        { label: "危险操作", action: "custom.danger", value: "x", style: "danger" },
+      ],
+    },
+  }) as { body: { elements: Array<{ tag: string; columns?: Array<{ elements: Array<{ type: string; behaviors: Array<{ value: { action: string; value: string } }> }> }> }> } };
+
+  const rows = card.body.elements.filter((el) => el.tag === "column_set");
+  assert.equal(rows.length, 2);
+  assert.equal(rows[0]?.columns?.length, 2);
+  assert.equal(rows[1]?.columns?.length, 1);
+  assert.equal(rows[0]?.columns?.[0]?.elements[0]?.type, "primary_filled");
+  assert.deepEqual(rows[0]?.columns?.[0]?.elements[0]?.behaviors[0]?.value, {
+    action: "model.select.default",
+    value: "my-proxy/gpt-6-luna",
+  });
+  assert.equal(rows[0]?.columns?.[1]?.elements[0]?.type, "default");
+  assert.equal(rows[1]?.columns?.[0]?.elements[0]?.type, "danger_filled");
+});

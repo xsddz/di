@@ -65,6 +65,8 @@ export type {
   MessageInteraction,
   PickerInteraction,
   ConfirmationInteraction,
+  ActionsInteraction,
+  ActionButton,
   PickerOption,
 } from "./ports/platform/types.js";
 export { IdentityService, type UserRecord, type IdentityRecord, type OsUserBinding } from "./domain/identity/identity-service.js";

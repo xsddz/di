@@ -150,6 +150,35 @@ export function buildFeishuCard(message: OutgoingMessage, elapsedMs?: number): o
     });
   }
 
+  if (message.interaction?.type === "actions" && message.interaction.buttons.length > 0) {
+    const buttons = message.interaction.buttons.slice(0, 12);
+    const mapButtonType = (style?: "primary" | "default" | "danger") =>
+      style === "primary" ? "primary_filled" : style === "danger" ? "danger_filled" : "default";
+    for (let i = 0; i < buttons.length; i += 2) {
+      const row = buttons.slice(i, i + 2);
+      elements.push({
+        tag: "column_set",
+        horizontal_spacing: "8px",
+        columns: row.map((btn, colIdx) => ({
+          tag: "column",
+          width: "weighted",
+          weight: 1,
+          elements: [{
+            tag: "button",
+            element_id: `di_act_${i + colIdx}`,
+            text: { tag: "plain_text", content: btn.label.slice(0, 60) },
+            type: mapButtonType(btn.style),
+            width: "fill",
+            behaviors: [{
+              type: "callback",
+              value: { action: btn.action, value: btn.value },
+            }],
+          }],
+        })),
+      });
+    }
+  }
+
   const statusLine = buildStatusLine(message, elapsedMs);
   if (statusLine) {
     elements.push(

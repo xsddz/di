@@ -23,7 +23,7 @@ interface IncomingInteraction {
 ```
 
 ```ts
-type MessageInteraction = PickerInteraction | ConfirmationInteraction;
+type MessageInteraction = PickerInteraction | ConfirmationInteraction | ActionsInteraction;
 
 interface PickerInteraction {
   type: "picker";
@@ -40,6 +40,16 @@ interface ConfirmationInteraction {
   token: string;
   confirmLabel: string;
   cancelLabel: string;
+}
+
+interface ActionsInteraction {
+  type: "actions";
+  buttons: Array<{
+    label: string;
+    action: string;
+    value: string;
+    style?: "primary" | "default" | "danger";
+  }>;
 }
 ```
 
@@ -60,10 +70,12 @@ interface ConfirmationInteraction {
 
 | action | value | 副作用 | 说明 |
 |--------|-------|--------|------|
-| `model.select` | `provider/modelId` | 当前 session | 切换当前模型，不保存默认值 |
+| `model.picker` | `"open"` | 无 | 重新展开 `/model` 选择卡片 |
+| `model.select` | `provider/modelId` | 当前 session | 切换当前模型，不保存默认值；附带快捷设为默认按钮 |
 | `model.select.default` | `provider/modelId` | 持久化设置 | 切换并保存默认模型 |
-| `thinking.select` | backend 支持的 level | 当前 session | 切换当前思考等级 |
-| `thinking.select.default` | backend 支持的 level | 持久化设置 | 切换并保存全局默认思考等级 |
+| `thinking.picker` | `"open"` | 无 | 重新展开 `/thinking` 选择卡片 |
+| `thinking.select` | backend 支持的 level | 当前 session | 切换当前思考等级；附带快捷设为默认按钮 |
+| `thinking.select.default` | backend 支持的 level | 持久化设置 | 切换并保存个人默认思考等级 |
 | `models.scope.toggle` | `provider/modelId`、`__page__:N`、`__save__`、`__reset_save__` | runtime / 持久化设置 | 切换、翻页、保存或恢复模型作用域 |
 
 ### 3.2 Session

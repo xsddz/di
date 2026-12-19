@@ -84,8 +84,11 @@ interface PendingAuthInput {
   kind: "secret" | "input";
   resolve(value: string): void;
   reject(error: Error): void;
+  onSubmitted?: (messageId: string) => void;
   timer: ReturnType<typeof setTimeout>;
 }
+
+const VALID_INTERACTION_ACTION = /^[a-z][a-z0-9._-]{1,63}$/;
 
 export class FeishuAdapter implements PlatformAdapter {
   readonly platform = "feishu";
@@ -95,14 +98,14 @@ export class FeishuAdapter implements PlatformAdapter {
     reply: true,
     update: true,
     richMessage: true,
-    interactions: ["picker", "confirmation"],
+    interactions: ["picker", "confirmation", "actions"],
     streaming: true,
     files: { receive: true, send: true },
     images: { receive: true, send: true },
   };
   private readonly channel: ReturnType<typeof lark.createLarkChannel>;
   private readonly pendingAuthInputs = new Map<string, PendingAuthInput>();
-  private readonly messageScopes = new Map<string, { scope: ConversationScope; expiresAt: number }>();
+  private readonly messageScopes = new Map<string, { scope: ConversationScope; ownerOpenId?: string; expiresAt: number }>();
 
   constructor(private readonly options: FeishuAdapterOptions) {
     this.channel = lark.createLarkChannel({
@@ -167,7 +170,7 @@ export class FeishuAdapter implements PlatformAdapter {
     return feishuReplyOptions(message, this.options.replyInThread !== false);
   }
 
-  private rememberScope(messageId: string, scope: ConversationScope): void {
+  private rememberScope(messageId: string, scope: ConversationScope, ownerOpenId?: string): void {
     const now = Date.now();
     for (const [id, item] of this.messageScopes) if (item.expiresAt <= now) this.messageScopes.delete(id);
     while (this.messageScopes.size >= MAX_MESSAGE_SCOPES) {
@@ -175,13 +178,22 @@ export class FeishuAdapter implements PlatformAdapter {
       if (!oldest) break;
       this.messageScopes.delete(oldest);
     }
-    this.messageScopes.set(messageId, { scope, expiresAt: now + 24 * 60 * 60 * 1000 });
+    this.messageScopes.set(messageId, { scope, ownerOpenId, expiresAt: now + 24 * 60 * 60 * 1000 });
+  }
+
+  private async closeSubmittedAuthCards(cardIds: string[]): Promise<void> {
+    for (const cardId of cardIds) {
+      await this.channel.updateCard(cardId, buildFeishuCard({
+        title: "认证表单已关闭",
+        text: "本次认证流程已结束，结果已更新到原消息。",
+      })).catch(() => undefined);
+    }
   }
 
   private async onMessage(message: NormalizedMessage, handler: PlatformMessageHandler): Promise<void> {
     if (!shouldHandleFeishuMessage(message, this.options.groupMode ?? "disabled")) return;
     const conversationScope = feishuConversationScope(message, this.options.instanceId);
-    this.rememberScope(message.messageId, conversationScope);
+    this.rememberScope(message.messageId, conversationScope, message.senderId);
     const unsupportedResources = message.resources.filter(
       (resource) => resource.type !== "image" && resource.type !== "file",
     );
@@ -216,7 +228,7 @@ export class FeishuAdapter implements PlatformAdapter {
           this.replyOptions(message),
         );
         cardMessageId = sent.messageId;
-        this.rememberScope(sent.messageId, conversationScope);
+        this.rememberScope(sent.messageId, conversationScope, message.senderId);
       } catch (error) {
         console.error(`${this.logTag} 发送占位卡片失败，将在完成后直接回复:`, error);
       }
@@ -226,6 +238,8 @@ export class FeishuAdapter implements PlatformAdapter {
       ? this.createProgressUpdater(cardMessageId, startedAt)
       : undefined;
 
+    const submittedAuthCardIds: string[] = [];
+    const onSubmittedCard = (id: string) => { submittedAuthCardIds.push(id); };
     let result: OutgoingMessage;
     try {
       const incoming: IncomingMessage = mediaResources.length > 0
@@ -250,8 +264,8 @@ export class FeishuAdapter implements PlatformAdapter {
           };
       result = await handler(incoming, {
         onProgress: progressUpdater ? (progress) => progressUpdater.push(progress) : undefined,
-        requestSecret: message.chatType === "p2p" ? (request) => this.requestSecret(message, request) : undefined,
-        requestInput: message.chatType === "p2p" ? (request) => this.requestInput(message, request) : undefined,
+        requestSecret: message.chatType === "p2p" ? (request) => this.requestSecret(message, request, onSubmittedCard) : undefined,
+        requestInput: message.chatType === "p2p" ? (request) => this.requestInput(message, request, onSubmittedCard) : undefined,
       });
     } catch (error) {
       result = {
@@ -259,6 +273,10 @@ export class FeishuAdapter implements PlatformAdapter {
         text: error instanceof Error ? error.message : String(error),
         status: { state: "error", label: "处理失败" },
       };
+    } finally {
+      if (submittedAuthCardIds.length > 0) {
+        await this.closeSubmittedAuthCards(submittedAuthCardIds);
+      }
     }
 
     await progressUpdater?.flush();
@@ -283,70 +301,52 @@ export class FeishuAdapter implements PlatformAdapter {
     }
     for (let index = startIndex; index < cards.length; index++) {
       const sent = await this.channel.send(message.chatId, { card: cards[index]! }, this.replyOptions(message));
-      this.rememberScope(sent.messageId, conversationScope);
+      this.rememberScope(sent.messageId, conversationScope, message.senderId);
     }
   }
 
   private async onCardAction(event: CardActionEvent, handler: PlatformMessageHandler): Promise<void> {
     if (this.handleSecretCardAction(event)) return;
 
-    const conversationScope = this.messageScopes.get(event.messageId)?.scope;
-    if (!conversationScope) {
+    const scopeEntry = this.messageScopes.get(event.messageId);
+    if (!scopeEntry) {
       await this.channel.updateCard(event.messageId, buildFeishuCard({
         title: "操作已过期",
         text: "服务重启或卡片超过有效期，请重新执行对应命令。",
       })).catch(() => undefined);
       return;
     }
+    const { scope: conversationScope, ownerOpenId } = scopeEntry;
+    if (conversationScope.kind !== "direct" && ownerOpenId && event.operator.openId !== ownerOpenId) {
+      await this.channel.send(
+        event.chatId,
+        {
+          card: buildFeishuCard({
+            title: "仅限原发起人操作",
+            text: "该交互卡片归属原发起人，不会修改原卡片；如需调整你自己的设置，请自行发送对应命令。",
+          }),
+        },
+        { replyTo: event.messageId },
+      ).catch(() => undefined);
+      return;
+    }
+
     const value =
       event.action.value && typeof event.action.value === "object"
         ? (event.action.value as Record<string, unknown>)
         : {};
     const action = typeof value.action === "string" ? value.action : event.action.name;
-    const interactionValue = event.action.option ?? (typeof value.token === "string" ? value.token : undefined);
-    if (!interactionValue) return;
-
-    if (
-      action !== "model.select" &&
-      action !== "model.select.default" &&
-      action !== "session.select" &&
-      action !== "session.fork" &&
-      action !== "session.tree" &&
-      action !== "session.tree.confirm" &&
-      action !== "file.delivery.confirm" &&
-      action !== "file.delivery.cancel" &&
-      action !== "thinking.select" &&
-      action !== "thinking.select.default" &&
-      action !== "settings.toggle" &&
-      action !== "models.scope.toggle" &&
-      action !== "provider.auth.select" &&
-      action !== "provider.logout.select" &&
-      action !== "provider.logout.confirm" &&
-      action !== "provider.logout.cancel" &&
-      action !== "provider.protocol" &&
-      action !== "provider.save" &&
-      action !== "provider.cancel"
-    ) return;
+    const interactionValue =
+      event.action.option ??
+      (typeof value.value === "string" ? value.value : undefined) ??
+      (typeof value.token === "string" ? value.token : undefined);
+    if (!action || !VALID_INTERACTION_ACTION.test(action) || !interactionValue) return;
 
     const startedAt = Date.now();
-    if (action === "session.tree.confirm" && interactionValue.endsWith("|summarize")) {
-      try {
-        await this.channel.updateCard(
-          event.messageId,
-          buildFeishuCard({
-            text: "正在生成分支摘要并切换会话树…",
-            status: { state: "processing", label: "处理中" },
-          }),
-        );
-      } catch (error) {
-        console.error(`${this.logTag} 更新分支摘要占位卡片失败 message=${event.messageId}:`, error);
-      }
-    }
-
-    const progressUpdater = action === "provider.auth.select" || action === "provider.save"
-      ? this.createProgressUpdater(event.messageId, startedAt)
-      : undefined;
+    const progressUpdater = this.createProgressUpdater(event.messageId, startedAt);
     const isDirectChat = conversationScope.kind === "direct";
+    const submittedAuthCardIds: string[] = [];
+    const onSubmittedCard = (id: string) => { submittedAuthCardIds.push(id); };
     let result: OutgoingMessage;
     try {
       result = await handler({
@@ -359,18 +359,22 @@ export class FeishuAdapter implements PlatformAdapter {
         action,
         value: interactionValue,
       }, {
-        onProgress: progressUpdater ? (progress) => progressUpdater.push(progress) : undefined,
-        requestSecret: isDirectChat ? (request) => this.requestSecretFromCardAction(event, request) : undefined,
-        requestInput: isDirectChat ? (request) => this.requestInputFromCardAction(event, request) : undefined,
+        onProgress: (progress) => progressUpdater.push(progress),
+        requestSecret: isDirectChat ? (request) => this.requestSecretFromCardAction(event, request, onSubmittedCard) : undefined,
+        requestInput: isDirectChat ? (request) => this.requestInputFromCardAction(event, request, onSubmittedCard) : undefined,
       });
     } catch (error) {
       result = {
         title: "命令执行失败",
         text: error instanceof Error ? error.message : String(error),
       };
+    } finally {
+      if (submittedAuthCardIds.length > 0) {
+        await this.closeSubmittedAuthCards(submittedAuthCardIds);
+      }
     }
 
-    await progressUpdater?.flush();
+    await progressUpdater.flush();
     try {
       await this.sendOutgoingAttachments(event.chatId, result, { replyTo: event.messageId });
     } catch (error) {
@@ -384,32 +388,49 @@ export class FeishuAdapter implements PlatformAdapter {
     let startIndex = 0;
     try {
       await this.channel.updateCard(event.messageId, cards[0]!);
+      this.rememberScope(event.messageId, conversationScope, ownerOpenId ?? event.operator.openId);
       startIndex = 1;
     } catch (error) {
       console.error(`${this.logTag} 更新交互卡片失败 message=${event.messageId}，降级为新回复:`, error);
     }
     for (let index = startIndex; index < cards.length; index++) {
       const sent = await this.channel.send(event.chatId, { card: cards[index]! }, { replyTo: event.messageId });
-      this.rememberScope(sent.messageId, conversationScope);
+      this.rememberScope(sent.messageId, conversationScope, ownerOpenId ?? event.operator.openId);
     }
   }
 
-  private requestSecret(message: NormalizedMessage, request: SecretInputRequest): Promise<string> {
+  private requestSecret(
+    message: NormalizedMessage,
+    request: SecretInputRequest,
+    onSubmitted?: (messageId: string) => void,
+  ): Promise<string> {
     if (message.chatType !== "p2p") return Promise.reject(new Error("秘密输入只允许在机器人单聊中进行。"));
-    return this.openAuthInput(message.chatId, message.senderId, "secret", request.timeoutMs, message.messageId, buildSecretInputCard(request));
+    return this.openAuthInput(message.chatId, message.senderId, "secret", request.timeoutMs, message.messageId, buildSecretInputCard(request), onSubmitted);
   }
 
-  private requestSecretFromCardAction(event: CardActionEvent, request: SecretInputRequest): Promise<string> {
-    return this.openAuthInput(event.chatId, event.operator.openId, "secret", request.timeoutMs, event.messageId, buildSecretInputCard(request));
+  private requestSecretFromCardAction(
+    event: CardActionEvent,
+    request: SecretInputRequest,
+    onSubmitted?: (messageId: string) => void,
+  ): Promise<string> {
+    return this.openAuthInput(event.chatId, event.operator.openId, "secret", request.timeoutMs, event.messageId, buildSecretInputCard(request), onSubmitted);
   }
 
-  private requestInput(message: NormalizedMessage, request: RequestInputRequest): Promise<string> {
+  private requestInput(
+    message: NormalizedMessage,
+    request: RequestInputRequest,
+    onSubmitted?: (messageId: string) => void,
+  ): Promise<string> {
     if (message.chatType !== "p2p") return Promise.reject(new Error("认证输入只允许在机器人单聊中进行。"));
-    return this.openAuthInput(message.chatId, message.senderId, "input", request.timeoutMs, message.messageId, buildRequestInputCard(request));
+    return this.openAuthInput(message.chatId, message.senderId, "input", request.timeoutMs, message.messageId, buildRequestInputCard(request), onSubmitted);
   }
 
-  private requestInputFromCardAction(event: CardActionEvent, request: RequestInputRequest): Promise<string> {
-    return this.openAuthInput(event.chatId, event.operator.openId, "input", request.timeoutMs, event.messageId, buildRequestInputCard(request));
+  private requestInputFromCardAction(
+    event: CardActionEvent,
+    request: RequestInputRequest,
+    onSubmitted?: (messageId: string) => void,
+  ): Promise<string> {
+    return this.openAuthInput(event.chatId, event.operator.openId, "input", request.timeoutMs, event.messageId, buildRequestInputCard(request), onSubmitted);
   }
 
   private async openAuthInput(
@@ -419,6 +440,7 @@ export class FeishuAdapter implements PlatformAdapter {
     requestedTimeoutMs: number | undefined,
     replyTo: string,
     card: object,
+    onSubmitted?: (messageId: string) => void,
   ): Promise<string> {
     const current = this.pendingAuthInputs.get(operatorOpenId);
     if (current) {
@@ -446,6 +468,7 @@ export class FeishuAdapter implements PlatformAdapter {
         kind,
         resolve,
         reject,
+        onSubmitted,
         timer,
       });
     });
@@ -492,10 +515,11 @@ export class FeishuAdapter implements PlatformAdapter {
 
     this.pendingAuthInputs.delete(event.operator.openId);
     clearTimeout(pending.timer);
+    pending.onSubmitted?.(event.messageId);
     pending.resolve(value);
     void this.channel.updateCard(event.messageId, buildFeishuCard({
       title: "认证信息已提交",
-      text: "正在通过 pi 完成登录，结果将更新到原登录消息。",
+      text: "正在完成登录，结果将更新到原消息…",
       status: { state: "processing", label: "认证中" },
     })).catch(() => undefined);
     return true;
