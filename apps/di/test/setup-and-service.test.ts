@@ -25,6 +25,11 @@ import {
   runSetupWizard,
   type SetupPrompter,
 } from "../src/commands/setup.js";
+import {
+  filterSelectOptions,
+  sortDiscoveredModels,
+  type TtySelectOptions,
+} from "../src/channels/cli/tty-select.js";
 
 const repoRoot = new URL("../../..", import.meta.url).pathname;
 
@@ -50,10 +55,12 @@ async function runCli(
 
 function createScriptedPrompter(steps: {
   asks: string[];
+  selects?: string[];
   confirms: boolean[];
   secrets: string[];
 }): { prompter: SetupPrompter; logs: string[] } {
   const asks = [...steps.asks];
+  const selects = [...(steps.selects ?? [])];
   const confirms = [...steps.confirms];
   const secrets = [...steps.secrets];
   const logs: string[] = [];
@@ -65,6 +72,11 @@ function createScriptedPrompter(steps: {
         if (asks.length === 0) throw new Error(`Unexpected ask: ${question}`);
         const next = asks.shift()!;
         return next === "" && defaultValue !== undefined ? defaultValue : next;
+      },
+      async select(options: TtySelectOptions): Promise<string> {
+        if (selects.length === 0) throw new Error(`Unexpected select: ${options.title}`);
+        const next = selects.shift()!;
+        return next === "" && options.defaultValue !== undefined ? options.defaultValue : next;
       },
       async confirm(question: string, defaultYes = true): Promise<boolean> {
         if (confirms.length === 0) throw new Error(`Unexpected confirm: ${question}`);
@@ -214,7 +226,32 @@ test("service-manager detects Linux system systemd by default and renders valid 
   assert.match(plist, /<key>KeepAlive<\/key>\s*<true\/>/);
 });
 
-test("di setup wizard configures custom provider, retries failed Feishu probe, passes doctor and installs service", async () => {
+test("tty-select sorts chat models above tts/image models and filters by multi-term query", () => {
+  const sorted = sortDiscoveredModels([
+    { id: "gemini-3.8-flash-lite-tts" },
+    { id: "gpt-image-2" },
+    { id: "gpt-6-luna" },
+    { id: "nano-banana-pro-preview" },
+    { id: "claude-sonnet-4-5" },
+    { id: "gemini-4-carbon" },
+  ]);
+  const ids = sorted.map((m) => m.id);
+  // All 3 chat models must appear before all 3 non-chat (tts/image/banana) models
+  assert.deepEqual(ids.slice(0, 3), ["claude-sonnet-4-5", "gemini-4-carbon", "gpt-6-luna"]);
+  assert.deepEqual(ids.slice(3), ["gemini-3.8-flash-lite-tts", "gpt-image-2", "nano-banana-pro-preview"]);
+
+  const opts = sorted.map((m) => ({ value: m.id, label: m.id }));
+  assert.deepEqual(
+    filterSelectOptions(opts, "gpt luna").map((o) => o.value),
+    ["gpt-6-luna"],
+  );
+  assert.deepEqual(
+    filterSelectOptions(opts, "GEMINI 4").map((o) => o.value),
+    ["gemini-4-carbon"],
+  );
+});
+
+test("di setup wizard configures custom provider, avoids orphan default bot, verifies liveness and supports rerun", async () => {
   const root = await mkdtemp(join(tmpdir(), "di-setup-wizard-"));
   const dataDir = join(root, "data");
   const configDir = join(root, "cli-cfg");
@@ -223,8 +260,8 @@ test("di setup wizard configures custom provider, retries failed Feishu probe, p
     DI_CONFIG_DIR: configDir,
     DI_NO_SYSTEM_CLI_CONFIG: "1",
     PI_SERVICE_DATA_DIR: undefined,
-    FEISHU_DEFAULT_APP_ID: undefined,
-    FEISHU_DEFAULT_APP_SECRET: undefined,
+    FEISHU_ABC_APP_ID: undefined,
+    FEISHU_ABC_APP_SECRET: undefined,
   };
 
   assert.equal(isLikelyPrivateBaseUrl("http://127.0.0.1:11434/v1"), true);
@@ -237,17 +274,19 @@ test("di setup wizard configures custom provider, retries failed Feishu probe, p
   const { prompter } = createScriptedPrompter({
     asks: [
       dataDir, // Step 1: data dir
-      "2", // Step 2: custom provider
       "corp-gw", // provider id
-      "1", // protocol openai-completions
       "http://127.0.0.1:9/v1", // baseUrl (discovery fails fast -> manual model input)
       "gpt-5.4,claude-sonnet-4-5", // manual models
-      "default", // Step 3: feishu instance name
-      "1", // domain: feishu
-      "1", // groupMode: mention
+      "abc", // Step 3: custom bot name (must NOT leave an orphan "default" instance!)
       "cli_bad", // 1st attempt App ID (fails probe)
-      "1", // retry credentials
       "cli_good", // 2nd attempt App ID (passes probe)
+    ],
+    selects: [
+      "custom", // Step 2: custom provider
+      "openai-completions", // protocol
+      "feishu", // Step 3: domain
+      "mention", // groupMode
+      "retry", // retry credentials after failed probe
     ],
     confirms: [
       true, // reasoning
@@ -263,11 +302,11 @@ test("di setup wizard configures custom provider, retries failed Feishu probe, p
     ],
   });
 
-  const savedAppId = process.env.FEISHU_DEFAULT_APP_ID;
-  const savedAppSecret = process.env.FEISHU_DEFAULT_APP_SECRET;
+  const savedAppId = process.env.FEISHU_ABC_APP_ID;
+  const savedAppSecret = process.env.FEISHU_ABC_APP_SECRET;
   const savedDataDirEnv = process.env.PI_SERVICE_DATA_DIR;
-  delete process.env.FEISHU_DEFAULT_APP_ID;
-  delete process.env.FEISHU_DEFAULT_APP_SECRET;
+  delete process.env.FEISHU_ABC_APP_ID;
+  delete process.env.FEISHU_ABC_APP_SECRET;
   delete process.env.PI_SERVICE_DATA_DIR;
 
   try {
@@ -288,6 +327,7 @@ test("di setup wizard configures custom provider, retries failed Feishu probe, p
           installedServiceDataDir = target.dataDir;
           return { target, started: true, unitContent: "" };
         },
+        verifyServiceActiveFn: async () => ({ active: true, output: "active (running)" }),
       },
     );
 
@@ -296,10 +336,15 @@ test("di setup wizard configures custom provider, retries failed Feishu probe, p
     assert.equal(result.defaultModel, "corp-gw/gpt-5.4");
     assert.equal(result.feishuConfigured, true);
     assert.equal(result.serviceInstalled, true);
+    assert.equal(result.serviceActive, true);
     assert.equal(result.doctorOk, true);
     assert.equal(probeAttempts, 3); // 2 attempts in Step 3 retry + 1 probe in Step 4 doctor
     assert.equal(installedServiceDataDir, resolve(dataDir));
     assert.equal(readSavedDefaultDataDir(isolatedEnv), resolve(dataDir));
+
+    // Must NOT contain an unconfigured orphan "default" Feishu instance
+    const svcConfig = await loadServiceConfig({ dataDir }, isolatedEnv);
+    assert.deepEqual(Object.keys(svcConfig.channels.feishu.instances), ["abc"]);
 
     // Verify 0600 permissions on auth.json and daemon.env
     if (process.platform !== "win32") {
@@ -307,19 +352,21 @@ test("di setup wizard configures custom provider, retries failed Feishu probe, p
       assert.equal((await stat(join(dataDir, "config/daemon.env"))).mode & 0o777, 0o600);
     }
     const envRaw = await readFile(join(dataDir, "config/daemon.env"), "utf8");
-    assert.match(envRaw, /FEISHU_DEFAULT_APP_ID=cli_good/);
-    assert.match(envRaw, /FEISHU_DEFAULT_APP_SECRET=sec_good/);
+    assert.match(envRaw, /FEISHU_ABC_APP_ID=cli_good/);
+    assert.match(envRaw, /FEISHU_ABC_APP_SECRET=sec_good/);
 
     // Re-running setup on existing dataDir keeps existing model & Feishu when accepting defaults
     const rerun = createScriptedPrompter({
       asks: [
         "", // accept saved dataDir
-        "", // default choice 3: keep existing models
+      ],
+      selects: [
+        "", // default choice "skip": keep existing models
       ],
       confirms: [
         true, // keep existing feishu config
         false, // skip live smoke chat
-        false, // skip reinstalling service
+        true, // install service and test failed liveness reporting
       ],
       secrets: [],
     });
@@ -328,12 +375,17 @@ test("di setup wizard configures custom provider, retries failed Feishu probe, p
       { env: isolatedEnv, isolationMode: "none" },
       {
         probeFeishu: async ({ domain }) => ({ ok: true, domain: domain ?? "feishu", elapsedMs: 8, botName: "DI Bot" }),
+        resolveTargetFn: async (opts) => resolveServiceTarget({ ...opts, platform: "linux", execPath: "/usr/local/bin/di" }),
+        installServiceFn: async (target) => ({ target, started: true, unitContent: "" }),
+        verifyServiceActiveFn: async () => ({ active: false, output: "failed (exit-code)" }),
       },
     );
     assert.equal(rerunResult.modelConfigured, true);
     assert.equal(rerunResult.defaultModel, "corp-gw/gpt-5.4");
     assert.equal(rerunResult.feishuConfigured, true);
-    assert.equal(rerunResult.serviceInstalled, false);
+    assert.equal(rerunResult.serviceInstalled, true);
+    assert.equal(rerunResult.serviceActive, false);
+    assert.ok(rerun.logs.some((line) => line.includes("未保持运行状态")));
 
     // Verify isolation section persists across Feishu instance mutations and Linux wizard selects os-user
     const isoDir = join(root, "iso-data");
@@ -346,9 +398,11 @@ test("di setup wizard configures custom provider, retries failed Feishu probe, p
 
     const linuxIsoPrompter = createScriptedPrompter({
       asks: [
-        "1", // choose os-user isolation on Linux
         join(root, "linux-iso"), // dataDir
-        "3", // skip model
+      ],
+      selects: [
+        "os-user", // choose os-user isolation on Linux
+        "skip", // skip model
       ],
       confirms: [
         false, // skip feishu
@@ -362,10 +416,10 @@ test("di setup wizard configures custom provider, retries failed Feishu probe, p
     assert.equal(linuxIsoResult.isolationMode, "os-user");
     assert.equal((await loadServiceConfig({ dataDir: linuxIsoResult.dataDir })).isolation.mode, "os-user");
   } finally {
-    if (savedAppId === undefined) delete process.env.FEISHU_DEFAULT_APP_ID;
-    else process.env.FEISHU_DEFAULT_APP_ID = savedAppId;
-    if (savedAppSecret === undefined) delete process.env.FEISHU_DEFAULT_APP_SECRET;
-    else process.env.FEISHU_DEFAULT_APP_SECRET = savedAppSecret;
+    if (savedAppId === undefined) delete process.env.FEISHU_ABC_APP_ID;
+    else process.env.FEISHU_ABC_APP_ID = savedAppId;
+    if (savedAppSecret === undefined) delete process.env.FEISHU_ABC_APP_SECRET;
+    else process.env.FEISHU_ABC_APP_SECRET = savedAppSecret;
     if (savedDataDirEnv === undefined) delete process.env.PI_SERVICE_DATA_DIR;
     else process.env.PI_SERVICE_DATA_DIR = savedDataDirEnv;
     await rm(root, { recursive: true, force: true });

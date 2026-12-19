@@ -102,7 +102,23 @@ export function registerServiceCommand(program: Command): void {
       if (result.target.osUserIsolation) {
         console.log("  隔离模式：os-user（控制面以 root 仅负责调度与代理，用户对话/Shell/Extension 均按各自 Linux UID 降权执行）");
       }
-      console.log(`  运行状态：${result.started ? "已启动并开启开机自启" : "已开启开机自启（尚未启动）"}`);
+      if (result.started) {
+        await new Promise((resolve) => setTimeout(resolve, 1_200));
+        const live = await showServiceStatus(result.target).catch((error) => ({
+          active: false,
+          output: error instanceof Error ? error.message : String(error),
+        }));
+        if (live.active) {
+          console.log("  运行状态：已启动并稳定运行（已开启开机自启）");
+        } else {
+          console.log("  运行状态：[警告] 已注册但启动后未保持运行，请检查日志：");
+          if (live.output) console.log(live.output);
+          console.log("  排查命令：di service logs -n 50");
+          process.exitCode = 1;
+        }
+      } else {
+        console.log("  运行状态：已开启开机自启（尚未启动）");
+      }
       console.log("");
       console.log("常用管理命令：");
       console.log("  di service status     查看服务状态");

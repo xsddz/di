@@ -1,7 +1,11 @@
 import { stdin, stdout } from "node:process";
 
 /** 从交互式终端无回显读取秘密输入（如 API Key）。 */
-export async function readSecretFromTty(header: string, maxLength = 1000): Promise<string> {
+export async function readSecretFromTty(
+  header: string,
+  maxLength = 1000,
+  options: { allowEmpty?: boolean } = {},
+): Promise<string> {
   if (!stdin.isTTY || !stdout.isTTY || typeof stdin.setRawMode !== "function") {
     throw new Error("当前输入不是交互终端，不能安全读取认证秘密。请改用 --stdin 或 --from-env。");
   }
@@ -24,8 +28,12 @@ export async function readSecretFromTty(header: string, maxLength = 1000): Promi
           if (char === "\r" || char === "\n") {
             cleanup();
             stdout.write("\n");
-            if (!value.trim()) reject(new Error("输入内容不能为空。"));
-            else resolve(value.trim());
+            if (!value.trim()) {
+              if (options.allowEmpty) resolve("");
+              else reject(new Error("输入内容不能为空。"));
+            } else {
+              resolve(value.trim());
+            }
             return;
           }
           if (char === "\u007f" || char === "\b") {

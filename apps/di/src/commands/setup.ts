@@ -3,6 +3,11 @@ import { createInterface } from "node:readline/promises";
 import type { Command } from "commander";
 import { PiService, type GlobalModelDefinitionInput, type ProviderProtocol } from "@di/core";
 import { readSecretFromTty } from "../channels/cli/secret-prompt.js";
+import {
+  runTtySelect,
+  sortDiscoveredModels,
+  type TtySelectOptions,
+} from "../channels/cli/tty-select.js";
 import { probeFeishuCredentials, type FeishuProbeResult } from "../channels/feishu/feishu-probe.js";
 import {
   recommendedDefaultDataDir,
@@ -22,7 +27,13 @@ import {
   validateFeishuInstanceName,
   type IsolationMode,
 } from "../config/service-config.js";
-import { installService, resolveServiceTarget, type ServiceScope } from "../service/service-manager.js";
+import {
+  installService,
+  resolveServiceTarget,
+  showServiceStatus,
+  type ServiceScope,
+  type ServiceTarget,
+} from "../service/service-manager.js";
 import { runDoctor, type DoctorReport } from "./doctor.js";
 import { initializeDataDir } from "./init.js";
 
@@ -30,6 +41,7 @@ export interface SetupPrompter {
   ask(question: string, defaultValue?: string): Promise<string>;
   confirm(question: string, defaultYes?: boolean): Promise<boolean>;
   secret(header: string, options?: { allowEmpty?: boolean }): Promise<string>;
+  select(options: TtySelectOptions): Promise<string>;
   log(line?: string): void;
 }
 
@@ -38,6 +50,7 @@ export interface SetupWizardDeps {
   runDoctorFn?: typeof runDoctor;
   installServiceFn?: typeof installService;
   resolveTargetFn?: typeof resolveServiceTarget;
+  verifyServiceActiveFn?: (target: ServiceTarget) => Promise<{ active: boolean; output: string }>;
   smokeChatFn?: (dataDir: string) => Promise<{ ok: boolean; reply?: string; error?: string }>;
 }
 
@@ -58,24 +71,27 @@ export interface SetupWizardResult {
   defaultModel?: string;
   feishuConfigured: boolean;
   serviceInstalled: boolean;
+  serviceActive?: boolean;
   doctorOk: boolean;
 }
 
 const POPULAR_BUILTIN_PROVIDERS = [
-  { id: "anthropic", label: "Anthropic (Claude)" },
-  { id: "openai", label: "OpenAI (GPT)" },
-  { id: "google", label: "Google Gemini" },
-  { id: "deepseek", label: "DeepSeek" },
-  { id: "openrouter", label: "OpenRouter" },
+  { value: "anthropic", label: "anthropic", description: "Anthropic (Claude)" },
+  { value: "openai", label: "openai", description: "OpenAI (GPT)" },
+  { value: "google", label: "google", description: "Google Gemini" },
+  { value: "deepseek", label: "deepseek", description: "DeepSeek" },
+  { value: "openrouter", label: "openrouter", description: "OpenRouter" },
+  { value: "__other__", label: "其他内置供应商 ID", description: "手动输入（如 mistral、groq、xai）" },
 ] as const;
 
-const PROTOCOL_CHOICES: Array<{ key: string; protocol: ProviderProtocol; label: string }> = [
-  { key: "1", protocol: "openai-completions", label: "openai-completions（OpenAI 兼容 / 大多数中转 / Ollama / vLLM，推荐）" },
-  { key: "2", protocol: "openai-responses", label: "openai-responses（OpenAI Responses 接口）" },
-  { key: "3", protocol: "anthropic-messages", label: "anthropic-messages（Anthropic 兼容中转）" },
-  { key: "4", protocol: "google-generative-ai", label: "google-generative-ai（Google Gemini 兼容接口）" },
+const PROTOCOL_OPTIONS: Array<{ value: ProviderProtocol; label: string; description: string }> = [
+  { value: "openai-completions", label: "openai-completions", description: "OpenAI 兼容 / 大多数中转 / Ollama / vLLM（推荐）" },
+  { value: "openai-responses", label: "openai-responses", description: "OpenAI Responses 接口" },
+  { value: "anthropic-messages", label: "anthropic-messages", description: "Anthropic 兼容中转" },
+  { value: "google-generative-ai", label: "google-generative-ai", description: "Google Gemini 兼容接口" },
 ];
 
+const MAX_DISCOVERED_MODELS = 200;
 const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
 export function isLikelyPrivateBaseUrl(baseUrl: string): boolean {
@@ -111,11 +127,10 @@ function createTtyPrompter(): SetupPrompter {
       return answer === "y" || answer === "yes" || answer === "是";
     },
     async secret(header: string, options: { allowEmpty?: boolean } = {}): Promise<string> {
-      if (options.allowEmpty) {
-        const wantKey = await this.confirm("该接口是否需要填写 API Key？（本地 Ollama/vLLM 无鉴权可选 n）", true);
-        if (!wantKey) return "";
-      }
-      return readSecretFromTty(header);
+      return readSecretFromTty(header, 1000, { allowEmpty: options.allowEmpty });
+    },
+    async select(options: TtySelectOptions): Promise<string> {
+      return runTtySelect(options);
     },
     log(line = ""): void {
       console.log(line);
@@ -129,6 +144,12 @@ function printDoctorSummary(report: DoctorReport, log: (line?: string) => void):
     log(`  [${icons[check.status]}] ${check.name}: ${check.detail}`);
     if (check.hint) log(`      提示：${check.hint}`);
   }
+}
+
+async function defaultVerifyServiceActive(target: ServiceTarget): Promise<{ active: boolean; output: string }> {
+  // 等待短暂启动窗口，捕获立即因配置错误退出的守护进程
+  await new Promise((resolve) => setTimeout(resolve, 1_500));
+  return showServiceStatus(target);
 }
 
 async function defaultSmokeChat(dataDir: string): Promise<{ ok: boolean; reply?: string; error?: string }> {
@@ -160,36 +181,29 @@ async function chooseModelFromList(
       prompter.log("  模型 ID 不能为空。");
     }
   }
-  const preview = models.slice(0, 12);
-  prompter.log(`  可用模型（共 ${models.length} 个${models.length > preview.length ? `，展示前 ${preview.length} 个` : ""}）：`);
-  preview.forEach((model, idx) => {
-    const label = model.name && model.name !== model.id ? `${model.id} (${model.name})` : model.id;
-    prompter.log(`    ${idx + 1}. ${label}`);
+  const sorted = sortDiscoveredModels(models);
+  return prompter.select({
+    title: `选择 ${providerId} 的默认模型`,
+    searchable: true,
+    allowCustomInput: true,
+    pageSize: 12,
+    options: sorted.map((model) => ({
+      value: model.id,
+      label: model.id,
+      ...(model.name && model.name !== model.id ? { description: model.name } : {}),
+    })),
   });
-  const answer = (await prompter.ask("请选择默认模型编号或直接输入模型 ID", "1")).trim();
-  const num = Number(answer);
-  if (Number.isInteger(num) && num >= 1 && num <= preview.length) {
-    return preview[num - 1]!.id;
-  }
-  return answer || preview[0]!.id;
 }
 
 async function configureBuiltInProvider(prompter: SetupPrompter, service: PiService): Promise<string | undefined> {
-  prompter.log("  常见内置供应商：");
-  POPULAR_BUILTIN_PROVIDERS.forEach((item, idx) => {
-    prompter.log(`    ${idx + 1}. ${item.id} — ${item.label}`);
+  const picked = await prompter.select({
+    title: "选择内置供应商",
+    options: POPULAR_BUILTIN_PROVIDERS,
+    defaultValue: "anthropic",
   });
-  prompter.log("    6. 其他内置供应商 ID（可用 di admin provider list --all 查看全部）");
-
-  const choice = (await prompter.ask("请选择供应商编号或直接输入 ID", "1")).trim();
-  let providerId: string;
-  const idx = Number(choice);
-  if (Number.isInteger(idx) && idx >= 1 && idx <= POPULAR_BUILTIN_PROVIDERS.length) {
-    providerId = POPULAR_BUILTIN_PROVIDERS[idx - 1]!.id;
-  } else if (choice === "6") {
+  let providerId = picked;
+  if (picked === "__other__") {
     providerId = (await prompter.ask("请输入内置供应商 ID（如 mistral、groq、xai）")).trim().toLowerCase();
-  } else {
-    providerId = choice.toLowerCase();
   }
   if (!providerId) throw new Error("供应商 ID 不能为空。");
 
@@ -234,13 +248,11 @@ async function configureCustomProvider(prompter: SetupPrompter, service: PiServi
     prompter.log("  ID 格式无效，只能包含小写字母、数字、点、下划线和连字符，且以字母或数字开头。");
   }
 
-  prompter.log("  选择接口协议：");
-  for (const item of PROTOCOL_CHOICES) {
-    prompter.log(`    ${item.key}. ${item.label}`);
-  }
-  const protoAnswer = (await prompter.ask("协议编号或名称", "1")).trim().toLowerCase();
-  const matchedProto = PROTOCOL_CHOICES.find((item) => item.key === protoAnswer || item.protocol === protoAnswer);
-  const protocol: ProviderProtocol = matchedProto?.protocol ?? "openai-completions";
+  const protocol = (await prompter.select({
+    title: "选择接口协议",
+    options: PROTOCOL_OPTIONS,
+    defaultValue: "openai-completions",
+  })) as ProviderProtocol;
 
   let baseUrl = "";
   for (;;) {
@@ -257,19 +269,19 @@ async function configureCustomProvider(prompter: SetupPrompter, service: PiServi
     prompter.log("  请输入合法的 http:// 或 https:// 地址。");
   }
 
-  const apiKey = await prompter.secret(
-    `请输入 ${providerId} 的 API Key（输入不回显，写入 0600 权限 auth.json）：`,
-    { allowEmpty: true },
-  );
+  const allowPrivate = isLikelyPrivateBaseUrl(baseUrl);
+  const secretHint = allowPrivate
+    ? `请输入 ${providerId} 的 API Key（输入不回显；本地免鉴权接口可直接回车跳过）：`
+    : `请输入 ${providerId} 的 API Key（输入不回显，写入 0600 权限 auth.json；无鉴权可回车跳过）：`;
+  const apiKey = await prompter.secret(secretHint, { allowEmpty: true });
   await service.admin.setApiKey(providerId, apiKey || "local-placeholder");
 
   let discovered: Array<{ id: string; name?: string }> = [];
-  const allowPrivate = isLikelyPrivateBaseUrl(baseUrl);
   try {
     prompter.log("  正在尝试从 /models 自动发现模型列表…");
     discovered = await service.admin.discoverProviderModels({ baseUrl, protocol, providerId, allowPrivate });
     if (discovered.length > 0) {
-      prompter.log(`  [✓] 发现 ${discovered.length} 个模型。`);
+      prompter.log(`  [✓] 发现 ${discovered.length} 个模型（对话主力模型已自动排前，可上下键选择或输入关键词过滤）。`);
     }
   } catch (error) {
     prompter.log(`  [!] 自动发现模型未成功（${error instanceof Error ? error.message : String(error)}），转为手动输入。`);
@@ -278,12 +290,13 @@ async function configureCustomProvider(prompter: SetupPrompter, service: PiServi
   let models: GlobalModelDefinitionInput[] = [];
   let defaultModelId = "";
   if (discovered.length > 0) {
-    const picked = await chooseModelFromList(prompter, providerId, discovered);
+    const sorted = sortDiscoveredModels(discovered);
+    const picked = await chooseModelFromList(prompter, providerId, sorted);
     defaultModelId = picked;
     const seen = new Set<string>();
     const combined = [
-      ...discovered.slice(0, 30),
-      ...(discovered.some((m) => m.id === picked) ? [] : [{ id: picked }]),
+      ...sorted.slice(0, MAX_DISCOVERED_MODELS),
+      ...(sorted.some((m) => m.id === picked) ? [] : [{ id: picked }]),
     ];
     for (const item of combined) {
       if (seen.has(item.id)) continue;
@@ -316,7 +329,7 @@ async function configureCustomProvider(prompter: SetupPrompter, service: PiServi
   });
   const modelRef = `${providerId}/${defaultModelId}`;
   await service.admin.setDefaultModel(modelRef);
-  prompter.log(`  [✓] 已保存自定义供应商 ${providerId} 并设默认模型：${modelRef}`);
+  prompter.log(`  [✓] 已保存自定义供应商 ${providerId}（共 ${models.length} 个模型），默认模型：${modelRef}`);
   return modelRef;
 }
 
@@ -353,19 +366,24 @@ async function configureFeishuStep(
     }
   }
 
-  const domainChoice = (await prompter.ask("服务区域：1. 飞书中国大陆 (feishu)  2. 国际版 Lark (lark)", "1")).trim().toLowerCase();
-  const domain: "feishu" | "lark" = domainChoice === "2" || domainChoice === "lark" ? "lark" : "feishu";
+  const domain = (await prompter.select({
+    title: "选择飞书服务区域",
+    defaultValue: "feishu",
+    options: [
+      { value: "feishu", label: "飞书中国大陆 (feishu)" },
+      { value: "lark", label: "国际版 Lark (lark)" },
+    ],
+  })) as "feishu" | "lark";
 
-  const groupChoice = (await prompter.ask(
-    "群聊响应模式：1. mention（群内 @机器人 回复，推荐）  2. disabled（仅私聊）  3. open（群内全部消息）",
-    "1",
-  )).trim().toLowerCase();
-  const groupMode: "disabled" | "mention" | "open" =
-    groupChoice === "2" || groupChoice === "disabled"
-      ? "disabled"
-      : groupChoice === "3" || groupChoice === "open"
-        ? "open"
-        : "mention";
+  const groupMode = (await prompter.select({
+    title: "选择群聊响应模式",
+    defaultValue: "mention",
+    options: [
+      { value: "mention", label: "mention", description: "群内 @机器人 才回复（推荐）" },
+      { value: "disabled", label: "disabled", description: "仅允许私聊" },
+      { value: "open", label: "open", description: "群内全部消息均回复" },
+    ],
+  })) as "disabled" | "mention" | "open";
 
   prompter.log("");
   prompter.log("  飞书开放平台快速检查清单：");
@@ -394,9 +412,17 @@ async function configureFeishuStep(
       if (probe.warning) prompter.log(`      ! ${probe.warning}`);
     } else {
       prompter.log(`  [✗] 飞书凭据校验失败：${probe.error}`);
-      const next = (await prompter.ask("  1. 重新输入凭据  2. 仍保存凭据稍后排查  3. 跳过飞书配置", "1")).trim();
-      if (next === "1") continue;
-      if (next === "3") return false;
+      const next = await prompter.select({
+        title: "校验未通过，如何继续？",
+        defaultValue: "retry",
+        options: [
+          { value: "retry", label: "重新输入凭据" },
+          { value: "save", label: "仍保存凭据稍后排查" },
+          { value: "skip", label: "跳过飞书配置" },
+        ],
+      });
+      if (next === "retry") continue;
+      if (next === "skip") return false;
     }
 
     await mutateFeishuInstanceConfig({ dataDir }, instanceName, (current) => ({
@@ -429,6 +455,7 @@ export async function runSetupWizard(
   const runDoctorFn = deps.runDoctorFn ?? runDoctor;
   const installServiceFn = deps.installServiceFn ?? installService;
   const resolveTargetFn = deps.resolveTargetFn ?? resolveServiceTarget;
+  const verifyServiceActiveFn = deps.verifyServiceActiveFn ?? defaultVerifyServiceActive;
   const smokeChatFn = deps.smokeChatFn ?? defaultSmokeChat;
 
   prompter.log("");
@@ -437,15 +464,26 @@ export async function runSetupWizard(
   prompter.log("==========================================");
   prompter.log("");
 
-  // Step 1: Data directory & isolation mode
+  // Step 1: Data directory & isolation mode (feishu: false avoids leaving an unconfigured orphan "default" instance)
   prompter.log("[1/5] 初始化数据目录与隔离模式");
   let isolationMode: IsolationMode = options.isolationMode ?? "none";
   if (options.isolationMode === undefined && platform === "linux") {
-    prompter.log("  请选择运行隔离模式：");
-    prompter.log("    1. Linux 系统用户隔离 (os-user) — 每个 DI 用户自动拥有独立 Linux 账号与 0700 家目录，内核级隔离 + 全局 Key 零暴露 [推荐]");
-    prompter.log("    2. 单目录轻量模式 (none) — 所有用户数据集中在一个目录，免 root、易打包迁移");
-    const isoChoice = (await prompter.ask("请选择隔离模式", "1")).trim().toLowerCase();
-    isolationMode = isoChoice === "2" || isoChoice === "none" ? "none" : "os-user";
+    isolationMode = (await prompter.select({
+      title: "选择运行隔离模式",
+      defaultValue: "os-user",
+      options: [
+        {
+          value: "os-user",
+          label: "Linux 系统用户隔离 (os-user) [推荐]",
+          description: "每用户独立 Linux 账号与 0700 家目录，内核级隔离 + 全局 Key 零暴露",
+        },
+        {
+          value: "none",
+          label: "单目录轻量模式 (none)",
+          description: "所有用户数据集中在一个目录，免 root、易打包迁移",
+        },
+      ],
+    })) as IsolationMode;
   }
 
   const suggestedDir = options.dataDir
@@ -458,7 +496,7 @@ export async function runSetupWizard(
   const initResult = await initializeDataDir(
     {
       dataDir: chosenDir,
-      feishu: true,
+      feishu: false,
       feishuInstance: "default",
       groupMode: "mention",
       replyInThread: true,
@@ -489,7 +527,7 @@ export async function runSetupWizard(
   }
   prompter.log(`  [✓] 数据目录已就绪：${dataDir}`);
   if (initResult.savedDefaultPath) {
-    prompter.log(`  [✓] 已记住本机默认目录（后续执行 di 命令无需再带 --data-dir）`);
+    prompter.log("  [✓] 已记住本机默认目录（后续执行 di 命令无需再带 --data-dir）");
   }
   prompter.log("");
 
@@ -508,17 +546,20 @@ export async function runSetupWizard(
       prompter.log(`  当前已有 ${status.availableModelsCount} 个可用模型${status.defaultModel ? `（默认：${status.defaultModel}）` : ""}。`);
     }
 
-    const defaultChoice = hasReadyModel ? "3" : "1";
-    prompter.log("  请选择模型接入方式：");
-    prompter.log("    1. 内置主流供应商（Anthropic / OpenAI / Google / DeepSeek / OpenRouter 等）");
-    prompter.log("    2. 自定义中转 / OpenAI 兼容网关 / 本机 Ollama 或 vLLM");
-    prompter.log(`    3. ${hasReadyModel ? "保持现有模型配置，跳过" : "暂时跳过（稍后用 di admin 配置）"}`);
-    const modelChoice = (await prompter.ask("请选择", defaultChoice)).trim();
+    const modelChoice = await prompter.select({
+      title: "选择模型接入方式",
+      defaultValue: hasReadyModel ? "skip" : "builtin",
+      options: [
+        { value: "builtin", label: "内置主流供应商", description: "Anthropic / OpenAI / Google / DeepSeek / OpenRouter 等" },
+        { value: "custom", label: "自定义中转 / 兼容网关 / 本机 Ollama 或 vLLM" },
+        { value: "skip", label: hasReadyModel ? "保持现有模型配置，跳过" : "暂时跳过（稍后用 di admin 配置）" },
+      ],
+    });
 
-    if (modelChoice === "1") {
+    if (modelChoice === "builtin") {
       defaultModel = await configureBuiltInProvider(prompter, service);
       modelConfigured = Boolean(defaultModel);
-    } else if (modelChoice === "2") {
+    } else if (modelChoice === "custom") {
       defaultModel = await configureCustomProvider(prompter, service);
       modelConfigured = Boolean(defaultModel);
     }
@@ -551,15 +592,19 @@ export async function runSetupWizard(
   }
   prompter.log("");
 
-  // Step 5: Background daemon service
+  // Step 5: Background daemon service + real post-start liveness verification
   prompter.log("[5/5] 后台开机自启服务");
   let serviceInstalled = false;
+  let serviceActive: boolean | undefined;
   const canManageService = !options.skipService && (platform === "linux" || platform === "darwin");
   if (!canManageService) {
     prompter.log("  已跳过系统服务注册；前台运行请执行：di daemon");
   } else if (!feishuConfigured) {
     prompter.log("  尚未配置飞书机器人，跳过后台守护进程安装（后续可随时运行 di service install）。");
   } else {
+    if (!report.ok) {
+      prompter.log("  [!] 警告：上一步自检存在未通过项（[✗]），启动后守护进程可能会退出；建议先按提示修复。");
+    }
     const scopeHint = platform === "linux"
       ? (isolationMode === "os-user"
           ? "Linux 系统级 systemd（/etc/systemd/system/di.service，控制面 root 调度、每用户降权至各自 Linux UID）"
@@ -568,8 +613,9 @@ export async function runSetupWizard(
             : "Linux 系统级 systemd（/etc/systemd/system/di.service，直接可用 systemctl status di）")
       : "macOS LaunchAgent（开机自启）";
     prompter.log(`  将安装为：${scopeHint}`);
-    const wantService = await prompter.confirm("是否立即安装后台服务并启动？", true);
+    const wantService = await prompter.confirm("是否立即安装后台服务并启动？", report.ok);
     if (wantService) {
+      let installedTarget: ServiceTarget | undefined;
       try {
         const target = await resolveTargetFn({
           dataDir,
@@ -580,7 +626,7 @@ export async function runSetupWizard(
         });
         const installed = await installServiceFn(target, { start: true });
         serviceInstalled = true;
-        prompter.log(`  [✓] 后台服务已安装并启动：${installed.target.label}`);
+        installedTarget = installed.target;
       } catch (error) {
         prompter.log(`  [!] 安装后台服务失败：${error instanceof Error ? error.message : String(error)}`);
         if (platform === "linux" && isolationMode !== "os-user" && options.serviceScope !== "user") {
@@ -589,8 +635,24 @@ export async function runSetupWizard(
             const userTarget = await resolveTargetFn({ dataDir, scope: "user", platform, env });
             const installed = await installServiceFn(userTarget, { start: true });
             serviceInstalled = true;
-            prompter.log(`  [✓] 已安装并启动用户级服务：${installed.target.label}`);
+            installedTarget = installed.target;
           }
+        }
+      }
+
+      if (serviceInstalled && installedTarget) {
+        prompter.log(`  正在校验服务 ${installedTarget.label} 启动状态…`);
+        const liveStatus = await verifyServiceActiveFn(installedTarget).catch((error) => ({
+          active: false,
+          output: error instanceof Error ? error.message : String(error),
+        }));
+        serviceActive = liveStatus.active;
+        if (liveStatus.active) {
+          prompter.log(`  [✓] 后台服务已安装并稳定运行：${installedTarget.label}`);
+        } else {
+          prompter.log(`  [✗] 服务已注册但启动后未保持运行状态：${installedTarget.label}`);
+          if (liveStatus.output) prompter.log(liveStatus.output);
+          prompter.log("  请运行 di service logs -n 50 查看详细错误，修复后执行 di service restart。");
         }
       }
     }
@@ -598,9 +660,9 @@ export async function runSetupWizard(
 
   prompter.log("");
   prompter.log("==========================================");
-  prompter.log("  配置完成！");
+  prompter.log(serviceActive === false ? "  配置已保存（后台服务需排查）" : "  配置完成！");
   prompter.log("==========================================");
-  if (feishuConfigured) {
+  if (feishuConfigured && serviceActive !== false) {
     prompter.log("下一步：打开飞书，私聊你的机器人发送：");
     prompter.log("  /init <你的名字>");
     prompter.log("即可直接开始对话！");
@@ -627,6 +689,7 @@ export async function runSetupWizard(
     defaultModel,
     feishuConfigured,
     serviceInstalled,
+    ...(serviceActive !== undefined ? { serviceActive } : {}),
     doctorOk: report.ok,
   };
 }
