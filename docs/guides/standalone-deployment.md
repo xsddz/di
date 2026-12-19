@@ -1,10 +1,52 @@
-# 独立部署指南（单文件二进制 + 模型配置 + 飞书连接）
+# 独立部署指南（一键安装 + 交互向导 + 服务托管）
 
-本文说明如何将 DI 编译为单文件可执行程序，独立部署到目标 Linux 或 macOS 机器，完成基础模型与凭据配置、连接飞书，并通过 `systemd` 或 `launchd` 长期运行。
+本文说明如何在目标 Linux（`x64` / `arm64`）或 macOS（`arm64`）机器上快速安装 DI 单文件可执行程序，完成大模型与飞书连接配置，并交由 `systemd` 或 `launchd` 长期运行。
 
 ---
 
-## 一、构建并分发单文件可执行程序
+## 快速通道：一键安装 + 一体化向导（推荐）
+
+目标机器**不需要** Node.js、pnpm、Bun 或源码仓库，执行一条命令即可完成下载、SHA256 校验、交互配置与后台服务托管：
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/xsddz/di/main/scripts/install.sh | sh
+```
+
+脚本会自动完成：
+
+1. 探测当前系统与 CPU 架构（`linux-x64` / `linux-arm64` / `darwin-arm64`），下载 GitHub Release 单文件并校验 `SHA256SUMS.txt`；
+2. 安装至 `/usr/local/bin/di`（无 sudo/root 权限时自动回落 `~/.local/bin/di`）；
+3. 首次安装自动启动 `di setup` 一体化交互向导：
+   - 选择运行隔离模式（Linux 上默认推荐 **`os-user` 系统用户隔离**：每个 DI 用户自动分配独立 Linux 账号与 `0700` 家目录、降权独立 Worker 进程与全局 API Key 零暴露代理；也可选单目录轻量模式 `none`）；
+   - 初始化数据目录并记住为本机默认目录（后续所有 `di` 命令可省略 `--data-dir`）；
+   - 选择内置主流供应商或自定义中转/本机 Ollama（自动尝试发现模型列表）并设默认模型；
+   - 录入飞书机器人 `App ID` / `App Secret`（无回显）并**当场联网校验**；
+   - 执行 `di doctor --probe` 与真实大模型连通试跑；
+   - 一键安装并启动后台开机自启服务（Linux 默认系统级 `/etc/systemd/system/di.service`，直接支持 `systemctl status di` 与 `di service status`；`os-user` 模式下控制面自动以 `root` 调度降权 Worker；macOS 自动安装 `launchd`）。
+
+常用运维命令（全部免输 `--data-dir`）：
+
+```bash
+di service status                      # 查看运行状态（Linux 也支持 systemctl status di）
+di service logs -f                     # 实时查看日志（Linux 也支持 journalctl -u di -f）
+di service reload                      # 新增/修改飞书机器人后 SIGHUP 增量热重载（在线对话不断线）
+di service restart                     # 重启守护进程
+di service stop                        # 停止守护进程
+di service uninstall                   # 卸载后台服务（保留数据目录）
+di channel feishu add                  # 交互式新增更多角色机器人
+di admin user bind-os <userId> <user>  # 将 DI 用户绑定到宿主机已有 Linux 账号（os-user 模式）
+di setup                               # 随时重跑向导修改配置（不破坏已有用户数据）
+```
+
+> **一键升级**：未来有新版本发布时，在目标机器重新执行同一条 `curl ... | sh` 即可自动覆盖二进制并平滑重启已安装的后台服务。
+>
+> **离线/内网安装**：先在同架构构建机执行 `pnpm build:binary`，将 `dist/di` 拷贝到目标机后执行 `sh install.sh --from ./di` 或直接运行 `./di setup`。
+
+---
+
+以下章节说明分步/非交互自动化部署细节（适用于脚本编排或排查）。
+
+## 一、手动构建并分发单文件可执行程序
 
 在具备源码与构建环境的机器（需与目标机器相同操作系统与 CPU 架构）上构建：
 
@@ -214,7 +256,29 @@ di --data-dir /var/lib/di channel feishu remove reviewer --purge-env
 
 ## 六、配置后台守护进程
 
-### Linux（systemd）
+### 一键托管（推荐）
+
+```bash
+# Linux 默认安装为系统级 /etc/systemd/system/di.service（可直接用 systemctl status di）
+# macOS 自动安装为 ~/Library/LaunchAgents/local.di.daemon.plist
+di service install --data-dir /var/lib/di
+
+# 仅查看将生成的服务文件内容，不写入系统：
+di service install --data-dir /var/lib/di --print
+
+# Linux 无 sudo 权限时改用当前用户级 systemd：
+di service install --data-dir "$HOME/.local/share/di" --user
+
+# 常用托管命令：
+di service status
+di service logs -f
+di service reload     # SIGHUP 增量热重载飞书机器人配置
+di service restart
+di service stop
+di service uninstall  # 卸载服务注册，不删除数据目录
+```
+
+### 手工参考模板 — Linux（systemd）
 
 1. 创建专用运行用户并授权数据目录：
 

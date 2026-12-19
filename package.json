@@ -2,6 +2,15 @@
   "name": "di-monorepo",
   "private": true,
   "version": "0.1.0",
+  "description": "Multi-user AI assistant service platform built on pi coding agent",
+  "homepage": "https://github.com/xsddz/di#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xsddz/di.git"
+  },
+  "bugs": {
+    "url": "https://github.com/xsddz/di/issues"
+  },
   "type": "module",
   "packageManager": "pnpm@10.28.2",
   "engines": {
@@ -12,7 +21,7 @@
     "dev": "tsx apps/di/src/main.ts",
     "clean": "rm -rf packages/core/dist apps/di/dist dist packages/core/tsconfig.tsbuildinfo apps/di/tsconfig.tsbuildinfo",
     "build": "tsc -b packages/core apps/di",
-    "build:binary": "pnpm build && bun build apps/di/src/main.ts --compile --outfile dist/di",
+    "build:binary": "pnpm build && bun build apps/di/src/main.ts --compile --no-compile-autoload-bunfig --no-compile-autoload-dotenv --outfile dist/di",
     "typecheck": "tsc -b packages/core apps/di",
     "test": "pnpm build && tsx --test packages/core/test/**/*.test.ts apps/di/test/**/*.test.ts",
     "test:binary": "pnpm build:binary && node scripts/binary-smoke.mjs"

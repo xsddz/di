@@ -1,0 +1,373 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import test from "node:test";
+import {
+  readSavedDefaultDataDir,
+  resolveEffectiveDataDir,
+  saveDefaultDataDir,
+} from "../src/config/cli-defaults.js";
+import {
+  loadServiceConfig,
+  mutateFeishuInstanceConfig,
+  mutateIsolationConfig,
+} from "../src/config/service-config.js";
+import {
+  renderLaunchdPlist,
+  renderSystemdUnit,
+  resolveDaemonExecArgs,
+  resolveServiceTarget,
+} from "../src/service/service-manager.js";
+import {
+  isLikelyPrivateBaseUrl,
+  runSetupWizard,
+  type SetupPrompter,
+} from "../src/commands/setup.js";
+
+const repoRoot = new URL("../../..", import.meta.url).pathname;
+
+async function runCli(
+  args: string[],
+  env: Record<string, string | undefined> = {},
+): Promise<{ exitCode: number | null; stdout: string; stderr: string }> {
+  return new Promise((resolvePromise, reject) => {
+    const child = spawn(process.execPath, ["apps/di/dist/main.js", ...args], {
+      cwd: repoRoot,
+      env: { ...process.env, ...env },
+      stdio: "pipe",
+    });
+    let stdout = "";
+    let stderr = "";
+    child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
+    child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
+    child.on("error", reject);
+    child.on("close", (exitCode) => resolvePromise({ exitCode, stdout: stdout.trim(), stderr: stderr.trim() }));
+    child.stdin.end();
+  });
+}
+
+function createScriptedPrompter(steps: {
+  asks: string[];
+  confirms: boolean[];
+  secrets: string[];
+}): { prompter: SetupPrompter; logs: string[] } {
+  const asks = [...steps.asks];
+  const confirms = [...steps.confirms];
+  const secrets = [...steps.secrets];
+  const logs: string[] = [];
+
+  return {
+    logs,
+    prompter: {
+      async ask(question: string, defaultValue?: string): Promise<string> {
+        if (asks.length === 0) throw new Error(`Unexpected ask: ${question}`);
+        const next = asks.shift()!;
+        return next === "" && defaultValue !== undefined ? defaultValue : next;
+      },
+      async confirm(question: string, defaultYes = true): Promise<boolean> {
+        if (confirms.length === 0) throw new Error(`Unexpected confirm: ${question}`);
+        const next = confirms.shift();
+        return next === undefined ? defaultYes : next;
+      },
+      async secret(header: string): Promise<string> {
+        if (secrets.length === 0) throw new Error(`Unexpected secret: ${header}`);
+        return secrets.shift()!;
+      },
+      log(line = ""): void {
+        logs.push(line);
+      },
+    },
+  };
+}
+
+test("cli-defaults resolves dataDir priority and persists default across CLI commands", async () => {
+  const root = await mkdtemp(join(tmpdir(), "di-cli-defaults-"));
+  const configDir = join(root, "xdg-di");
+  const savedDataDir = join(root, "saved-data");
+  const envDataDir = join(root, "env-data");
+  const flagDataDir = join(root, "flag-data");
+  const isolatedEnv: NodeJS.ProcessEnv = {
+    DI_CONFIG_DIR: configDir,
+    DI_NO_SYSTEM_CLI_CONFIG: "1",
+    PI_SERVICE_DATA_DIR: undefined,
+  };
+  try {
+    assert.equal(readSavedDefaultDataDir(isolatedEnv), undefined);
+    assert.equal(resolveEffectiveDataDir(undefined, isolatedEnv), resolve("./data"));
+
+    await saveDefaultDataDir(savedDataDir, { env: isolatedEnv });
+    assert.equal(readSavedDefaultDataDir(isolatedEnv), resolve(savedDataDir));
+    // Priority: explicit --data-dir > PI_SERVICE_DATA_DIR > saved default > ./data
+    assert.equal(resolveEffectiveDataDir(undefined, isolatedEnv), resolve(savedDataDir));
+    assert.equal(
+      resolveEffectiveDataDir(undefined, { ...isolatedEnv, PI_SERVICE_DATA_DIR: envDataDir }),
+      resolve(envDataDir),
+    );
+    assert.equal(
+      resolveEffectiveDataDir(flagDataDir, { ...isolatedEnv, PI_SERVICE_DATA_DIR: envDataDir }),
+      resolve(flagDataDir),
+    );
+
+    // End-to-end CLI: init --save-default lets subsequent commands omit --data-dir
+    const cliDataDir = join(root, "cli-data");
+    const cliEnv = {
+      DI_CONFIG_DIR: join(root, "cli-cfg"),
+      DI_NO_SYSTEM_CLI_CONFIG: "1",
+      PI_SERVICE_DATA_DIR: undefined,
+    };
+    const init = await runCli(["init", "--data-dir", cliDataDir, "--save-default", "--no-feishu"], cliEnv);
+    assert.equal(init.exitCode, 0, init.stderr);
+    assert.match(init.stdout, /已记住默认目录/);
+
+    const userOut = await runCli(["user"], cliEnv);
+    assert.equal(userOut.exitCode, 0, userOut.stderr);
+    assert.match(userOut.stdout, new RegExp(cliDataDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+
+    const printService = await runCli(["service", "install", "--print"], cliEnv);
+    assert.equal(printService.exitCode, 0, printService.stderr);
+    assert.match(printService.stdout, new RegExp(cliDataDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("service-manager detects Linux system systemd by default and renders valid systemd/launchd definitions", async () => {
+  // Exec detection: Bun compiled binary vs Node script vs explicit path
+  assert.deepEqual(
+    resolveDaemonExecArgs(undefined, { execPath: "/usr/local/bin/di", argv: ["/usr/local/bin/di", "/$bunfs/root/main.js"] }),
+    [resolve("/usr/local/bin/di")],
+  );
+  assert.deepEqual(
+    resolveDaemonExecArgs(undefined, { execPath: "/usr/bin/node", argv: ["/usr/bin/node", "/opt/di/main.js"] }),
+    [resolve("/usr/bin/node"), resolve("/opt/di/main.js")],
+  );
+  assert.deepEqual(resolveDaemonExecArgs("/custom/di"), [resolve("/custom/di")]);
+
+  // Linux system-level systemd (default)
+  const linuxSystem = await resolveServiceTarget({
+    dataDir: "/var/lib/di",
+    platform: "linux",
+    runAsUser: "ubuntu",
+    execPath: "/usr/local/bin/di",
+    env: { HOME: "/home/ubuntu" },
+  });
+  assert.equal(linuxSystem.platform, "systemd");
+  assert.equal(linuxSystem.scope, "system");
+  assert.equal(linuxSystem.unitPath, "/etc/systemd/system/di.service");
+  const systemUnit = renderSystemdUnit(linuxSystem);
+  assert.match(systemUnit, /User=ubuntu/);
+  assert.match(systemUnit, /EnvironmentFile=-\/var\/lib\/di\/config\/daemon\.env/);
+  assert.match(systemUnit, /ExecStart=\/usr\/local\/bin\/di daemon --data-dir \/var\/lib\/di/);
+  assert.match(systemUnit, /ExecReload=\/bin\/kill -HUP \$MAINPID/);
+  assert.match(systemUnit, /NoNewPrivileges=true/);
+  assert.match(systemUnit, /WantedBy=multi-user\.target/);
+
+  // Linux user-level systemd (explicit --user)
+  const linuxUser = await resolveServiceTarget({
+    dataDir: "/home/ubuntu/.local/share/di",
+    platform: "linux",
+    scope: "user",
+    execPath: "/home/ubuntu/.local/bin/di",
+    env: { HOME: "/home/ubuntu" },
+  });
+  assert.equal(linuxUser.scope, "user");
+  assert.equal(linuxUser.unitPath, "/home/ubuntu/.config/systemd/user/di.service");
+  const userUnit = renderSystemdUnit(linuxUser);
+  assert.doesNotMatch(userUnit, /^User=/m);
+  assert.doesNotMatch(userUnit, /NoNewPrivileges=true/);
+  assert.match(userUnit, /WantedBy=default\.target/);
+
+  // Linux system-level systemd with os-user isolation runs Control Plane as root (workers drop privs via setpriv)
+  const linuxOsUser = await resolveServiceTarget({
+    dataDir: "/var/lib/di",
+    platform: "linux",
+    osUserIsolation: true,
+    execPath: "/usr/local/bin/di",
+    env: { HOME: "/home/ubuntu" },
+  });
+  assert.equal(linuxOsUser.runAsUser, "root");
+  assert.equal(linuxOsUser.osUserIsolation, true);
+  const osUserUnit = renderSystemdUnit(linuxOsUser);
+  assert.match(osUserUnit, /User=root/);
+  assert.doesNotMatch(osUserUnit, /NoNewPrivileges=true/);
+  await assert.rejects(
+    () => resolveServiceTarget({ dataDir: "/var/lib/di", platform: "linux", scope: "user", osUserIsolation: true }),
+    /系统级 systemd/,
+  );
+
+  // macOS launchd plist with XML escaping
+  const macTarget = await resolveServiceTarget({
+    dataDir: "/Users/alice/DI & Data",
+    platform: "darwin",
+    execPath: "/usr/local/bin/di",
+    env: { HOME: "/Users/alice" },
+  });
+  assert.equal(macTarget.platform, "launchd");
+  assert.equal(macTarget.label, "local.di.daemon");
+  assert.equal(macTarget.unitPath, "/Users/alice/Library/LaunchAgents/local.di.daemon.plist");
+  const plist = renderLaunchdPlist(macTarget, { PATH: "/usr/local/bin:/usr/bin" });
+  assert.match(plist, /<string>local\.di\.daemon<\/string>/);
+  assert.match(plist, /DI &amp; Data/);
+  assert.match(plist, /<key>RunAtLoad<\/key>\s*<true\/>/);
+  assert.match(plist, /<key>KeepAlive<\/key>\s*<true\/>/);
+});
+
+test("di setup wizard configures custom provider, retries failed Feishu probe, passes doctor and installs service", async () => {
+  const root = await mkdtemp(join(tmpdir(), "di-setup-wizard-"));
+  const dataDir = join(root, "data");
+  const configDir = join(root, "cli-cfg");
+  const isolatedEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    DI_CONFIG_DIR: configDir,
+    DI_NO_SYSTEM_CLI_CONFIG: "1",
+    PI_SERVICE_DATA_DIR: undefined,
+    FEISHU_DEFAULT_APP_ID: undefined,
+    FEISHU_DEFAULT_APP_SECRET: undefined,
+  };
+
+  assert.equal(isLikelyPrivateBaseUrl("http://127.0.0.1:11434/v1"), true);
+  assert.equal(isLikelyPrivateBaseUrl("http://192.168.1.20:8000/v1"), true);
+  assert.equal(isLikelyPrivateBaseUrl("https://api.openai.com/v1"), false);
+
+  let probeAttempts = 0;
+  let installedServiceDataDir: string | undefined;
+
+  const { prompter } = createScriptedPrompter({
+    asks: [
+      dataDir, // Step 1: data dir
+      "2", // Step 2: custom provider
+      "corp-gw", // provider id
+      "1", // protocol openai-completions
+      "http://127.0.0.1:9/v1", // baseUrl (discovery fails fast -> manual model input)
+      "gpt-5.4,claude-sonnet-4-5", // manual models
+      "default", // Step 3: feishu instance name
+      "1", // domain: feishu
+      "1", // groupMode: mention
+      "cli_bad", // 1st attempt App ID (fails probe)
+      "1", // retry credentials
+      "cli_good", // 2nd attempt App ID (passes probe)
+    ],
+    confirms: [
+      true, // reasoning
+      true, // vision
+      true, // setup feishu
+      true, // run live smoke chat
+      true, // install background service
+    ],
+    secrets: [
+      "sk-wizard-secret", // provider API key
+      "sec_bad", // 1st attempt Feishu secret
+      "sec_good", // 2nd attempt Feishu secret
+    ],
+  });
+
+  const savedAppId = process.env.FEISHU_DEFAULT_APP_ID;
+  const savedAppSecret = process.env.FEISHU_DEFAULT_APP_SECRET;
+  const savedDataDirEnv = process.env.PI_SERVICE_DATA_DIR;
+  delete process.env.FEISHU_DEFAULT_APP_ID;
+  delete process.env.FEISHU_DEFAULT_APP_SECRET;
+  delete process.env.PI_SERVICE_DATA_DIR;
+
+  try {
+    const result = await runSetupWizard(
+      prompter,
+      { env: isolatedEnv, isolationMode: "none" },
+      {
+        probeFeishu: async ({ appId, domain }) => {
+          probeAttempts += 1;
+          if (appId === "cli_bad") {
+            return { ok: false, domain: domain ?? "feishu", elapsedMs: 5, error: "invalid app_secret" };
+          }
+          return { ok: true, domain: domain ?? "feishu", elapsedMs: 12, botName: "DI Bot" };
+        },
+        smokeChatFn: async () => ({ ok: true, reply: "连接成功" }),
+        resolveTargetFn: async (opts) => resolveServiceTarget({ ...opts, platform: "linux", execPath: "/usr/local/bin/di" }),
+        installServiceFn: async (target) => {
+          installedServiceDataDir = target.dataDir;
+          return { target, started: true, unitContent: "" };
+        },
+      },
+    );
+
+    assert.equal(result.dataDir, resolve(dataDir));
+    assert.equal(result.modelConfigured, true);
+    assert.equal(result.defaultModel, "corp-gw/gpt-5.4");
+    assert.equal(result.feishuConfigured, true);
+    assert.equal(result.serviceInstalled, true);
+    assert.equal(result.doctorOk, true);
+    assert.equal(probeAttempts, 3); // 2 attempts in Step 3 retry + 1 probe in Step 4 doctor
+    assert.equal(installedServiceDataDir, resolve(dataDir));
+    assert.equal(readSavedDefaultDataDir(isolatedEnv), resolve(dataDir));
+
+    // Verify 0600 permissions on auth.json and daemon.env
+    if (process.platform !== "win32") {
+      assert.equal((await stat(join(dataDir, "config/auth.json"))).mode & 0o777, 0o600);
+      assert.equal((await stat(join(dataDir, "config/daemon.env"))).mode & 0o777, 0o600);
+    }
+    const envRaw = await readFile(join(dataDir, "config/daemon.env"), "utf8");
+    assert.match(envRaw, /FEISHU_DEFAULT_APP_ID=cli_good/);
+    assert.match(envRaw, /FEISHU_DEFAULT_APP_SECRET=sec_good/);
+
+    // Re-running setup on existing dataDir keeps existing model & Feishu when accepting defaults
+    const rerun = createScriptedPrompter({
+      asks: [
+        "", // accept saved dataDir
+        "", // default choice 3: keep existing models
+      ],
+      confirms: [
+        true, // keep existing feishu config
+        false, // skip live smoke chat
+        false, // skip reinstalling service
+      ],
+      secrets: [],
+    });
+    const rerunResult = await runSetupWizard(
+      rerun.prompter,
+      { env: isolatedEnv, isolationMode: "none" },
+      {
+        probeFeishu: async ({ domain }) => ({ ok: true, domain: domain ?? "feishu", elapsedMs: 8, botName: "DI Bot" }),
+      },
+    );
+    assert.equal(rerunResult.modelConfigured, true);
+    assert.equal(rerunResult.defaultModel, "corp-gw/gpt-5.4");
+    assert.equal(rerunResult.feishuConfigured, true);
+    assert.equal(rerunResult.serviceInstalled, false);
+
+    // Verify isolation section persists across Feishu instance mutations and Linux wizard selects os-user
+    const isoDir = join(root, "iso-data");
+    await mutateIsolationConfig({ dataDir: isoDir }, { mode: "os-user", userPrefix: "di_", homeBaseDir: "/home" });
+    await mutateFeishuInstanceConfig({ dataDir: isoDir }, "default", () => ({ enabled: true, groupMode: "mention" }));
+    const loadedIso = await loadServiceConfig({ dataDir: isoDir });
+    assert.equal(loadedIso.isolation.mode, "os-user");
+    assert.equal(loadedIso.isolation.userPrefix, "di_");
+    assert.equal(loadedIso.channels.feishu.instances.default?.enabled, true);
+
+    const linuxIsoPrompter = createScriptedPrompter({
+      asks: [
+        "1", // choose os-user isolation on Linux
+        join(root, "linux-iso"), // dataDir
+        "3", // skip model
+      ],
+      confirms: [
+        false, // skip feishu
+      ],
+      secrets: [],
+    });
+    const linuxIsoResult = await runSetupWizard(
+      linuxIsoPrompter.prompter,
+      { env: isolatedEnv, platform: "linux", skipService: true },
+    );
+    assert.equal(linuxIsoResult.isolationMode, "os-user");
+    assert.equal((await loadServiceConfig({ dataDir: linuxIsoResult.dataDir })).isolation.mode, "os-user");
+  } finally {
+    if (savedAppId === undefined) delete process.env.FEISHU_DEFAULT_APP_ID;
+    else process.env.FEISHU_DEFAULT_APP_ID = savedAppId;
+    if (savedAppSecret === undefined) delete process.env.FEISHU_DEFAULT_APP_SECRET;
+    else process.env.FEISHU_DEFAULT_APP_SECRET = savedAppSecret;
+    if (savedDataDirEnv === undefined) delete process.env.PI_SERVICE_DATA_DIR;
+    else process.env.PI_SERVICE_DATA_DIR = savedDataDirEnv;
+    await rm(root, { recursive: true, force: true });
+  }
+});

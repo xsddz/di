@@ -273,7 +273,7 @@ interface ThinkingPort {
 ### 6.3 模型作用域
 
 - runtime scope 变化立即影响当前模型选择/循环；
--持久化必须是显式操作；
+- 持久化必须是显式操作；
 - 全部启用等价于清除持久化 scope，而不是保存完整模型列表；
 - 解析失败和无匹配必须返回诊断，不得静默发明模型。
 
@@ -419,6 +419,6 @@ Provider 配置继续由 Provider Management 管理；API Key/OAuth 必须在目
 - `PiAgentBackend` infrastructure 内部直接持有 pi runtime、session、settings 和 model 类型，这是实现适配层职责；
 - pi 高级分支树、工具、图片、思考、compaction 和 Extension 私有状态不能无损迁入基础 Backend；
 - Provider 配置与凭据不属于 Agent Session 迁移，目标 Backend 必须独立配置；
--部分未来 Provider 原始异常仍可能安全归入 `backend.unknown`。
+- 部分未来 Provider 原始异常仍可能安全归入 `backend.unknown`。
 
 因此当前可描述为“Agent Backend 核心可替换性已经由第二实现、共享符合性套件和有界数据迁移闭环验证；增强能力按 capability 降级”。

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { access, chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
+import { resolveEffectiveDataDir } from "./cli-defaults.js";
 
 const KEY_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
@@ -117,7 +118,7 @@ export async function loadEffectiveEnv(
     const loaded = await loadEnvFile(options.envFile, baseEnv);
     return { ...loaded, explicit: true };
   }
-  const dataDir = resolve(options.dataDir ?? baseEnv.PI_SERVICE_DATA_DIR ?? "./data");
+  const dataDir = resolveEffectiveDataDir(options.dataDir, baseEnv);
   const candidate = defaultEnvFilePath(dataDir);
   try {
     await access(candidate);

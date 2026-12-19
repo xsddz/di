@@ -1,5 +1,5 @@
 import type { Command } from "commander";
-import { PiService } from "@di/core";
+import { LinuxUserProvisioner, PiService } from "@di/core";
 import { ChannelLifecycleManager } from "../channels/channel-manager.js";
 import { loadEffectiveEnv } from "../config/env-file.js";
 import {
@@ -9,6 +9,7 @@ import {
   type ServiceConfig,
   type ServiceConfigInput,
 } from "../config/service-config.js";
+import { resolveDaemonExecArgs } from "../service/service-manager.js";
 
 interface DaemonOptions {
   dataDir?: string;
@@ -52,9 +53,30 @@ async function runDaemon(input: ServiceConfigInput & { envFile?: string }): Prom
 
   const { configPath } = resolveServicePaths(input, initialEnv.env);
   let currentConfig: ServiceConfig = await loadServiceConfig(input, initialEnv.env);
+
+  let osUserIsolation;
+  if (currentConfig.isolation.mode === "os-user") {
+    const provisioner = new LinuxUserProvisioner({ settings: currentConfig.isolation });
+    const prereq = provisioner.checkPrerequisites();
+    if (!prereq.ok) {
+      throw new Error(`无法以 Linux 系统用户隔离模式 (os-user) 启动 daemon：\n- ${prereq.errors.join("\n- ")}`);
+    }
+    for (const warning of prereq.warnings) {
+      console.warn(`[daemon] 警告: ${warning}`);
+    }
+    osUserIsolation = {
+      settings: currentConfig.isolation,
+      execArgs: resolveDaemonExecArgs(),
+      idleWorkerTimeoutMs: currentConfig.isolation.idleWorkerTimeoutMs,
+      provisioner,
+      onWorkerLog: (uid: string, line: string) => console.error(`[worker:${uid}] ${line}`),
+    };
+  }
+
   const service = new PiService({
     dataDir: currentConfig.dataDir,
     maxPendingOperationsPerUser: currentConfig.agent.maxPendingOperationsPerUser,
+    ...(osUserIsolation ? { osUserIsolation } : {}),
     resolveInstanceProfile: (platform, instanceId) => {
       if (platform !== "feishu") return undefined;
       return resolveFeishuInstanceProfile(
@@ -66,6 +88,11 @@ async function runDaemon(input: ServiceConfigInput & { envFile?: string }): Prom
 
   console.log(`[daemon] 数据目录: ${currentConfig.dataDir}`);
   console.log(`[daemon] 配置文件: ${configPath}`);
+  console.log(
+    currentConfig.isolation.mode === "os-user"
+      ? `[daemon] 隔离模式: os-user（前缀 ${currentConfig.isolation.userPrefix}，家目录 ${currentConfig.isolation.homeBaseDir}，组 ${currentConfig.isolation.group}）`
+      : "[daemon] 隔离模式: none（单进程轻量模式）",
+  );
   try {
     const modelStatus = await service.admin.getModelStatus();
     if (modelStatus.configError) {
@@ -109,6 +136,9 @@ async function runDaemon(input: ServiceConfigInput & { envFile?: string }): Prom
       try {
         const nextEnvLoaded = await loadEffectiveEnv({ dataDir: input.dataDir, envFile: input.envFile }, baseEnv);
         const nextConfig = await loadServiceConfig(input, nextEnvLoaded.env);
+        if (nextConfig.isolation.mode !== currentConfig.isolation.mode) {
+          console.warn("[daemon] 警告: 检测到 isolation.mode 变更，切换隔离模式需要执行 di service restart 重启守护进程。");
+        }
         const result = await manager.reconcile(nextConfig, nextEnvLoaded.env);
         appliedEnvKeys = syncLoadedEnvToProcess(baseEnv, appliedEnvKeys, nextEnvLoaded.env, nextEnvLoaded.loadedKeys);
         currentConfig = nextConfig;

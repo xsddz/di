@@ -22,8 +22,7 @@ import type { ProviderManagement } from "../ports/provider/provider-management.j
 import type { GlobalModelCatalog } from "../ports/administration/model-catalog.js";
 import type { RuntimeAdministration } from "../ports/administration/runtime-administration.js";
 import { UserSpace } from "../domain/userspace/user-space.js";
-import { writeFile } from "node:fs/promises";
-import { basename, extname, resolve } from "node:path";
+import { basename, extname } from "node:path";
 import { randomUUID } from "node:crypto";
 
 export interface CoreServiceOptions {
@@ -218,14 +217,8 @@ export class CoreService {
     const saved: Array<{ attachment: IncomingAttachment; path: string }> = [];
     for (const { attachment, data } of validated) {
       const safeName = this.safeAttachmentName(attachment.name, attachment.type);
-      const path = resolve(
-        this.userSpace.inbox(user.userId),
-        `${Date.now()}-${randomUUID().slice(0, 8)}-${safeName}`,
-      );
-      if (!this.userSpace.isInsideHome(user.userId, path)) {
-        throw new Error("附件路径超出用户家目录。");
-      }
-      await writeFile(path, data, { flag: "wx" });
+      const filename = `${Date.now()}-${randomUUID().slice(0, 8)}-${safeName}`;
+      const path = await this.userSpace.writeInboxFile(user.userId, filename, data);
       saved.push({ attachment, path });
     }
 

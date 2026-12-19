@@ -67,7 +67,7 @@ export type {
   ConfirmationInteraction,
   PickerOption,
 } from "./ports/platform/types.js";
-export { IdentityService, type UserRecord, type IdentityRecord } from "./domain/identity/identity-service.js";
+export { IdentityService, type UserRecord, type IdentityRecord, type OsUserBinding } from "./domain/identity/identity-service.js";
 export type { ActiveRuntimeInfo, RuntimeAbortInfo, RuntimeAdministration } from "./ports/administration/runtime-administration.js";
 export type {
   GlobalCredentialSummary,
@@ -79,8 +79,27 @@ export type {
   KnownProviderSummary,
   SetGlobalApiKeyResult,
 } from "./ports/administration/model-catalog.js";
-export { UserSpace } from "./domain/userspace/user-space.js";
-export { PiConfigService, parseProviderProtocol } from "./infrastructure/pi/config/pi-config-service.js";
+export {
+  UserSpace,
+  type UserSpaceDriver,
+  type UserSpaceOptions,
+  type WorkspaceFileContent,
+  type WorkspaceFileEntry,
+} from "./domain/userspace/user-space.js";
+export {
+  LinuxUserProvisioner,
+  deriveLinuxUsername,
+  parsePasswdLine,
+  type LinuxIsolationSettings,
+  type LinuxUserProvisionerOptions,
+} from "./infrastructure/isolation/linux-user-provisioner.js";
+export {
+  PiConfigService,
+  parseProviderProtocol,
+  type PiConfigServiceOptions,
+  type VirtualGlobalConfig,
+} from "./infrastructure/pi/config/pi-config-service.js";
+export { GlobalProviderProxy } from "./infrastructure/pi/config/global-provider-proxy.js";
 export { PiCredentialStore } from "./infrastructure/pi/config/pi-credential-store.js";
 export {
   FileDeliveryService,
@@ -116,4 +135,17 @@ export { requestAuthenticationInput } from "./application/auth-input.js";
 export { CommandService, type CommandContext, type CommandResult } from "./application/command-service.js";
 export { AdminService } from "./application/admin-service.js";
 export { CoreService, type CoreServiceOptions } from "./application/service.js";
-export { PiService, type PiServiceOptions } from "./infrastructure/pi/pi-service.js";
+export {
+  PiService,
+  type PiServiceOptions,
+  type PiServiceOsUserIsolationOptions,
+} from "./infrastructure/pi/pi-service.js";
+export {
+  OsUserAgentBackend,
+  createLinuxSetprivSpawnResolver,
+  createSubprocessWorkerSpawnResolver,
+  type OsUserAgentBackendOptions,
+  type WorkerSpawnResolver,
+  type WorkerSpawnSpec,
+} from "./infrastructure/pi/worker/os-user-agent-backend.js";
+export { runPiWorker, type RunPiWorkerOptions } from "./infrastructure/pi/worker/pi-worker-host.js";

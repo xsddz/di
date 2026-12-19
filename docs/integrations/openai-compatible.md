@@ -50,24 +50,24 @@ Session 位于：
 
 两个 Backend 均实现 `AgentDataMigration`：
 
--导出稳定 `di.agent-migration` v1；
--用于发现传输或存储损坏的 SHA-256 完整性校验（不是身份签名）；
+- 导出稳定 `di.agent-migration` v1；
+- 用于发现传输或存储损坏的 SHA-256 完整性校验（不是身份签名）；
 - preflight 校验格式、用户、Scope、消息和模型兼容性；
--批量导入失败时清理本批已创建 Session；
--支持 pi ↔ OpenAI-compatible 双向迁移。
+- 批量导入失败时清理本批已创建 Session；
+- 支持 pi ↔ OpenAI-compatible 双向迁移。
 
 迁移范围仅包括：
 
--当前活动分支中的用户/助手文本；
+- 当前活动分支中的用户/助手文本；
 - Session 名称；
--模型引用；
--消息和 Session 时间。
+- 模型引用；
+- 消息和 Session 时间。
 
 不迁移：
 
 - API Key、OAuth Token 和 Provider 配置；
--工具结果与工具内部状态；
--图片、思考块和 Extension 私有状态；
+- 工具结果与工具内部状态；
+- 图片、思考块和 Extension 私有状态；
 - pi 分支树、compaction 和 branch summary 的专属结构。
 
-目标 Backend 缂少源模型时，preflight 返回 warning 并使用目标默认模型。调用方必须明确提供同一 `userId + ConversationScope`，不能修改迁移包后重绑到其他用户或 Scope。
+目标 Backend 缺少源模型时，preflight 返回 warning 并使用目标默认模型。调用方必须明确提供同一 `userId + ConversationScope`，不能修改迁移包后重绑到其他用户或 Scope。

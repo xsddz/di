@@ -1,7 +1,7 @@
 import { access, constants, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { Command } from "commander";
-import { PiService } from "@di/core";
+import { LinuxUserProvisioner, PiService } from "@di/core";
 import { probeFeishuCredentials } from "../channels/feishu/feishu-probe.js";
 import { applyEffectiveEnvToProcess } from "../config/env-file.js";
 import {
@@ -31,6 +31,7 @@ export interface DoctorInput {
   configPath?: string;
   envFile?: string;
   probe?: boolean;
+  probeFeishu?: typeof probeFeishuCredentials;
 }
 
 export async function runDoctor(input: DoctorInput = {}): Promise<DoctorReport> {
@@ -130,6 +131,74 @@ export async function runDoctor(input: DoctorInput = {}): Promise<DoctorReport> 
       status: "error",
       detail: error instanceof Error ? error.message : String(error),
     });
+  }
+
+  // 2.5 隔离模式检查
+  if (serviceConfig) {
+    if (serviceConfig.isolation.mode === "none") {
+      checks.push({
+        name: "isolation",
+        status: "ok",
+        detail: "隔离模式：none（单进程轻量模式；Linux 多用户真隔离可在 service.json 配置 isolation.mode = \"os-user\"）",
+      });
+    } else {
+      const provisioner = new LinuxUserProvisioner({ settings: serviceConfig.isolation });
+      const prereq = provisioner.checkPrerequisites();
+      const nonRootError = prereq.errors.find((item) => item.includes("root 权限"));
+      const hardErrors = prereq.errors.filter((item) => item !== nonRootError);
+      if (hardErrors.length > 0) {
+        checks.push({
+          name: "isolation",
+          status: "error",
+          detail: `Linux 系统用户隔离模式前提未满足：${hardErrors.join("；")}`,
+        });
+      } else if (nonRootError) {
+        checks.push({
+          name: "isolation",
+          status: "warn",
+          detail: `隔离模式：os-user（前缀 ${serviceConfig.isolation.userPrefix}，家目录 ${serviceConfig.isolation.homeBaseDir}）；当前进程非 root，运行 daemon 时请通过 systemd 系统服务或 sudo 启动`,
+          hint: "安装系统服务：di service install --start",
+        });
+      } else {
+        checks.push({
+          name: "isolation",
+          status: "ok",
+          detail: `隔离模式：os-user 就绪（前缀 ${serviceConfig.isolation.userPrefix}，家目录 ${serviceConfig.isolation.homeBaseDir}，组 ${serviceConfig.isolation.group}）`,
+        });
+      }
+      if (process.platform === "linux") {
+        try {
+          const identityService = new PiService({ dataDir });
+          try {
+            const users = await identityService.identity.listUsers();
+            for (const user of users) {
+              if (!user.osUser?.managed) continue;
+              try {
+                const info = await stat(user.osUser.homeDir);
+                if ((info.mode & 0o077) !== 0) {
+                  checks.push({
+                    name: `os-home:${user.osUser.username}`,
+                    status: "warn",
+                    detail: `受管用户家目录权限过宽 (${(info.mode & 0o777).toString(8)})：${user.osUser.homeDir}`,
+                    hint: `建议执行 sudo chmod 700 ${user.osUser.homeDir}`,
+                  });
+                }
+              } catch {
+                checks.push({
+                  name: `os-home:${user.osUser.username}`,
+                  status: "warn",
+                  detail: `受管用户家目录不可访问或尚未创建：${user.osUser.homeDir}`,
+                });
+              }
+            }
+          } finally {
+            await identityService.shutdown();
+          }
+        } catch {
+          // 忽略 users.json 读取异常，交由核心检查
+        }
+      }
+    }
   }
 
   // 3. 全局模型与凭据检查（并复用 runtime 校验各飞书实例专属 defaultModel）
@@ -254,7 +323,8 @@ export async function runDoctor(input: DoctorInput = {}): Promise<DoctorReport> 
         }
 
         if (input.probe && appId && appSecret) {
-          const probe = await probeFeishuCredentials({ appId, appSecret, domain: instance.domain });
+          const probeFn = input.probeFeishu ?? probeFeishuCredentials;
+          const probe = await probeFn({ appId, appSecret, domain: instance.domain });
           if (!probe.ok) {
             checks.push({
               name: `feishu:${instanceId}`,

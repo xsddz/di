@@ -1,0 +1,416 @@
+/**
+ * GlobalProviderProxy：控制面本地流式 LLM 鉴权代理。
+ *
+ * 在 Linux os-user 隔离模式下：
+ * - 仅监听 127.0.0.1 随机空闲端口；
+ * - 为每个活跃用户签发独立临时 Token，Worker 进程永远不接触全局 auth.json 或管理员 API Key；
+ * - 收到带合法临时 Token 的请求时，在控制面通过 ModelRuntime.getAuth() 注入真实上游凭据，
+ *   并按块流式透传上游 HTTP/SSE 响应。
+ */
+import { randomBytes } from "node:crypto";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import type { ModelRuntime } from "../sdk/pi-sdk.js";
+import type { PiConfigService, StoredProviderEntry, VirtualGlobalConfig } from "./pi-config-service.js";
+
+interface ProxyRoute {
+  providerId: string;
+  upstreamBaseUrl: string;
+  extraHeaders?: Record<string, string>;
+}
+
+interface CachedGlobalState {
+  version: string;
+  runtime: ModelRuntime;
+  defaultModel?: string;
+  routes: Map<string, ProxyRoute>;
+  sanitizedProviders: Record<string, StoredProviderEntry>;
+  proxiedProviders: string[];
+}
+
+const HOP_BY_HOP_HEADERS = new Set([
+  "connection",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+  "host",
+  "content-length",
+]);
+
+function stripSecretFields(entry: StoredProviderEntry, proxyBaseUrl: string): StoredProviderEntry {
+  const cleaned: StoredProviderEntry = {
+    ...(entry.name ? { name: entry.name } : {}),
+    baseUrl: proxyBaseUrl,
+    ...(entry.api ? { api: entry.api } : {}),
+    ...(entry.authHeader !== undefined ? { authHeader: entry.authHeader } : {}),
+    ...(entry.models ? { models: entry.models } : {}),
+  };
+  return cleaned;
+}
+
+function extractIncomingToken(req: IncomingMessage, parsedUrl: URL): {
+  token?: string;
+  carrier?: "bearer" | "x-api-key" | "x-goog-api-key" | "query-key";
+} {
+  const auth = req.headers.authorization;
+  if (typeof auth === "string") {
+    const match = auth.match(/^Bearer\s+(.+)$/i);
+    if (match?.[1]?.trim()) return { token: match[1].trim(), carrier: "bearer" };
+  }
+  const xApiKey = req.headers["x-api-key"];
+  if (typeof xApiKey === "string" && xApiKey.trim()) {
+    return { token: xApiKey.trim(), carrier: "x-api-key" };
+  }
+  const xGoog = req.headers["x-goog-api-key"];
+  if (typeof xGoog === "string" && xGoog.trim()) {
+    return { token: xGoog.trim(), carrier: "x-goog-api-key" };
+  }
+  const queryKey = parsedUrl.searchParams.get("key");
+  if (queryKey?.trim()) {
+    return { token: queryKey.trim(), carrier: "query-key" };
+  }
+  return {};
+}
+
+function readRequestBody(req: IncomingMessage): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer | string) => {
+      chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("error", reject);
+  });
+}
+
+function joinUpstreamUrl(baseUrl: string, restPath: string, searchParams: URLSearchParams): string {
+  const base = baseUrl.replace(/\/+$/, "");
+  const suffix = restPath.startsWith("/") ? restPath : `/${restPath}`;
+  const query = searchParams.toString();
+  return `${base}${suffix}${query ? `?${query}` : ""}`;
+}
+
+export class GlobalProviderProxy {
+  private server: Server | null = null;
+  private boundPort = 0;
+  private readonly userByToken = new Map<string, string>();
+  private readonly tokenByUser = new Map<string, string>();
+  private readonly activeRequests = new Map<string, Set<AbortController>>();
+  private cachedState: CachedGlobalState | null = null;
+
+  constructor(private readonly configService: PiConfigService) {}
+
+  get baseUrl(): string {
+    if (!this.server || this.boundPort === 0) {
+      throw new Error("GlobalProviderProxy 尚未启动。");
+    }
+    return `http://127.0.0.1:${this.boundPort}`;
+  }
+
+  async start(): Promise<void> {
+    if (this.server) return;
+    const server = createServer((req, res) => {
+      void this.handleRequest(req, res);
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => {
+        server.off("error", reject);
+        resolve();
+      });
+    });
+    const addr = server.address() as AddressInfo | null;
+    if (!addr || typeof addr === "string") {
+      server.close();
+      throw new Error("无法获取 GlobalProviderProxy 本地监听端口。");
+    }
+    this.server = server;
+    this.boundPort = addr.port;
+  }
+
+  async stop(): Promise<void> {
+    for (const controllers of this.activeRequests.values()) {
+      for (const controller of controllers) controller.abort();
+    }
+    this.activeRequests.clear();
+    this.userByToken.clear();
+    this.tokenByUser.clear();
+    this.cachedState = null;
+    const server = this.server;
+    this.server = null;
+    this.boundPort = 0;
+    if (!server) return;
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+    });
+  }
+
+  /** 为指定用户签发（或复用）临时代理 Token。 */
+  issueToken(userId: string): string {
+    const existing = this.tokenByUser.get(userId);
+    if (existing) return existing;
+    const token = `di_px_${randomBytes(32).toString("hex")}`;
+    this.tokenByUser.set(userId, token);
+    this.userByToken.set(token, userId);
+    return token;
+  }
+
+  /** 立即吊销指定用户的临时代理 Token 并中止其在途上游请求。 */
+  revokeUser(userId: string): void {
+    const token = this.tokenByUser.get(userId);
+    if (token) {
+      this.tokenByUser.delete(userId);
+      this.userByToken.delete(token);
+    }
+    const controllers = this.activeRequests.get(userId);
+    if (controllers) {
+      for (const controller of controllers) controller.abort();
+      this.activeRequests.delete(userId);
+    }
+  }
+
+  private async ensureGlobalState(): Promise<CachedGlobalState> {
+    const version = await this.configService.getGlobalConfigVersion();
+    if (this.cachedState && this.cachedState.version === version) {
+      return this.cachedState;
+    }
+    const [globalConfig, runtime] = await Promise.all([
+      this.configService.readGlobalModelsConfig(),
+      this.configService.createGlobalModelRuntime(),
+    ]);
+    const available = await runtime.getAvailable();
+    const firstModelByProvider = new Map<string, (typeof available)[number]>();
+    for (const model of available) {
+      if (!firstModelByProvider.has(model.provider)) {
+        firstModelByProvider.set(model.provider, model);
+      }
+    }
+
+    const routes = new Map<string, ProxyRoute>();
+    const sanitizedProviders: Record<string, StoredProviderEntry> = {};
+    const proxiedProviders: string[] = [];
+    const customProviders = globalConfig.providers ?? {};
+
+    for (const provider of runtime.getProviders()) {
+      const id = provider.id;
+      const customEntry = customProviders[id];
+      const hasAuth = runtime.hasConfiguredAuth(id) || firstModelByProvider.has(id);
+      if (!hasAuth && !customEntry) continue;
+
+      const sampleModel = firstModelByProvider.get(id) ?? runtime.getModels(id)[0];
+      const upstreamBaseUrl = customEntry?.baseUrl?.trim() || sampleModel?.baseUrl?.trim();
+      if (!upstreamBaseUrl) continue;
+
+      const proxyEndpoint = `${this.baseUrl}/p/${encodeURIComponent(id)}`;
+      const extraHeaders =
+        customEntry && typeof customEntry.headers === "object" && customEntry.headers !== null && !Array.isArray(customEntry.headers)
+          ? Object.fromEntries(
+              Object.entries(customEntry.headers as Record<string, unknown>)
+                .filter(([, v]) => typeof v === "string")
+                .map(([k, v]) => [k, v as string]),
+            )
+          : undefined;
+
+      routes.set(id, {
+        providerId: id,
+        upstreamBaseUrl,
+        ...(extraHeaders ? { extraHeaders } : {}),
+      });
+
+      if (customEntry) {
+        sanitizedProviders[id] = stripSecretFields(customEntry, proxyEndpoint);
+      } else {
+        sanitizedProviders[id] = { baseUrl: proxyEndpoint };
+      }
+
+      if (hasAuth) {
+        proxiedProviders.push(id);
+      }
+    }
+
+    const state: CachedGlobalState = {
+      version,
+      runtime,
+      defaultModel: typeof globalConfig.defaultModel === "string" ? globalConfig.defaultModel.trim() || undefined : undefined,
+      routes,
+      sanitizedProviders,
+      proxiedProviders,
+    };
+    this.cachedState = state;
+    return state;
+  }
+
+  /** 为指定用户的降权 Worker 生成零密钥脱敏全局配置快照。 */
+  async buildWorkerSnapshot(userId: string): Promise<VirtualGlobalConfig> {
+    if (!this.server) await this.start();
+    const state = await this.ensureGlobalState();
+    const proxyToken = this.issueToken(userId);
+    return {
+      version: state.version,
+      ...(state.defaultModel ? { defaultModel: state.defaultModel } : {}),
+      providers: structuredClone(state.sanitizedProviders),
+      proxiedProviders: [...state.proxiedProviders],
+      proxyToken,
+    };
+  }
+
+  private sendJsonError(res: ServerResponse, status: number, message: string): void {
+    if (res.headersSent) {
+      res.end();
+      return;
+    }
+    const payload = JSON.stringify({ error: { message } });
+    res.writeHead(status, {
+      "content-type": "application/json; charset=utf-8",
+      "content-length": Buffer.byteLength(payload),
+    });
+    res.end(payload);
+  }
+
+  private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(req.url ?? "/", this.baseUrl);
+    } catch {
+      this.sendJsonError(res, 400, "Invalid request URL.");
+      return;
+    }
+
+    const { token, carrier } = extractIncomingToken(req, parsedUrl);
+    const userId = token ? this.userByToken.get(token) : undefined;
+    if (!token || !userId) {
+      this.sendJsonError(res, 401, "Invalid or revoked DI proxy token.");
+      return;
+    }
+
+    const pathMatch = parsedUrl.pathname.match(/^\/p\/([^/]+)(\/.*)?$/);
+    if (!pathMatch) {
+      this.sendJsonError(res, 404, "Unknown DI proxy route.");
+      return;
+    }
+    let providerId: string;
+    try {
+      providerId = decodeURIComponent(pathMatch[1]!);
+    } catch {
+      this.sendJsonError(res, 400, "Malformed provider ID.");
+      return;
+    }
+    const restPath = pathMatch[2] || "/";
+
+    const controller = new AbortController();
+    let userSet = this.activeRequests.get(userId);
+    if (!userSet) {
+      userSet = new Set();
+      this.activeRequests.set(userId, userSet);
+    }
+    userSet.add(controller);
+    res.once("close", () => {
+      if (!res.writableEnded) controller.abort();
+    });
+
+    try {
+      const state = await this.ensureGlobalState();
+      const route = state.routes.get(providerId);
+      if (!route) {
+        this.sendJsonError(res, 404, `Global provider not available in proxy: ${providerId}`);
+        return;
+      }
+
+      const authResult = await state.runtime.getAuth(providerId, { signal: controller.signal });
+      const realApiKey = authResult?.auth.apiKey;
+      const upstreamBase = authResult?.auth.baseUrl?.trim() || route.upstreamBaseUrl;
+
+      const forwardQuery = new URLSearchParams(parsedUrl.searchParams);
+      if (carrier === "query-key") {
+        if (realApiKey) forwardQuery.set("key", realApiKey);
+        else forwardQuery.delete("key");
+      }
+
+      const upstreamHeaders = new Headers();
+      for (const [key, value] of Object.entries(req.headers)) {
+        if (value === undefined) continue;
+        const lower = key.toLowerCase();
+        if (HOP_BY_HOP_HEADERS.has(lower)) continue;
+        if (lower === "authorization" && carrier === "bearer") continue;
+        if (lower === "x-api-key" && carrier === "x-api-key") continue;
+        if (lower === "x-goog-api-key" && carrier === "x-goog-api-key") continue;
+        if (Array.isArray(value)) {
+          for (const item of value) upstreamHeaders.append(key, item);
+        } else {
+          upstreamHeaders.set(key, value);
+        }
+      }
+
+      if (route.extraHeaders) {
+        for (const [key, value] of Object.entries(route.extraHeaders)) {
+          upstreamHeaders.set(key, value);
+        }
+      }
+      if (authResult?.auth.headers) {
+        for (const [key, value] of Object.entries(authResult.auth.headers)) {
+          if (typeof value === "string") upstreamHeaders.set(key, value);
+        }
+      }
+      if (realApiKey) {
+        if (carrier === "x-api-key") upstreamHeaders.set("x-api-key", realApiKey);
+        else if (carrier === "x-goog-api-key") upstreamHeaders.set("x-goog-api-key", realApiKey);
+        else if (carrier === "bearer") upstreamHeaders.set("authorization", `Bearer ${realApiKey}`);
+      }
+
+      const method = (req.method ?? "GET").toUpperCase();
+      const hasBody = method !== "GET" && method !== "HEAD";
+      const body = hasBody ? await readRequestBody(req) : undefined;
+      const upstreamUrl = joinUpstreamUrl(upstreamBase, restPath, forwardQuery);
+
+      const upstreamRes = await fetch(upstreamUrl, {
+        method,
+        headers: upstreamHeaders,
+        ...(body && body.length > 0 ? { body: new Uint8Array(body) } : {}),
+        signal: controller.signal,
+      });
+
+      const responseHeaders: Record<string, string> = {};
+      upstreamRes.headers.forEach((value, key) => {
+        const lower = key.toLowerCase();
+        if (HOP_BY_HOP_HEADERS.has(lower)) return;
+        // fetch 自动解压 gzip/br，避免传递原始 content-encoding 导致下游再次解压失败
+        if (lower === "content-encoding") return;
+        responseHeaders[key] = value;
+      });
+      res.writeHead(upstreamRes.status, responseHeaders);
+
+      if (!upstreamRes.body) {
+        res.end();
+        return;
+      }
+
+      const reader = upstreamRes.body.getReader();
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!res.write(value)) {
+            await new Promise<void>((resolve) => res.once("drain", resolve));
+          }
+        }
+      } finally {
+        reader.releaseLock();
+      }
+      res.end();
+    } catch (error) {
+      if (controller.signal.aborted) {
+        if (!res.writableEnded) res.end();
+        return;
+      }
+      this.sendJsonError(res, 502, `Upstream provider error: ${error instanceof Error ? error.message : String(error)}`);
+    } finally {
+      const set = this.activeRequests.get(userId);
+      set?.delete(controller);
+      if (set?.size === 0) this.activeRequests.delete(userId);
+    }
+  }
+}

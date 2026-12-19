@@ -16,16 +16,18 @@ import {
   resolveModelScopeWithDiagnostics,
   SessionManager,
   SettingsManager,
-} from "@earendil-works/pi-coding-agent";
-import type {
-  AgentSessionEvent,
-  AgentSessionRuntime,
-  CompactionResult,
-  CreateAgentSessionRuntimeFactory,
-  SessionEntry,
-  SessionInfo,
-} from "@earendil-works/pi-coding-agent";
-import type { Api, ImageContent, Model } from "@earendil-works/pi-ai";
+  type AgentSession,
+  type AgentSessionEvent,
+  type AgentSessionRuntime,
+  type Api,
+  type CompactionResult,
+  type CreateAgentSessionRuntimeFactory,
+  type ImageContent,
+  type Model,
+  type SessionEntry,
+  type SessionInfo,
+  type Usage,
+} from "../sdk/pi-sdk.js";
 import { Type } from "typebox";
 import type { AgentBackend, OpenUserRuntimeInput, UserAgentRuntime } from "../../../ports/agent/agent-backend.js";
 import { validateMigrationBundleShape, type AgentDataMigration, type AgentMigrationBundle, type AgentMigrationImportResult, type AgentMigrationPreflight, type MigratedMessage } from "../../../ports/agent/migration.js";
@@ -71,56 +73,6 @@ import type {
   TreeNavigateResultInfo,
   TreePointInfo,
 } from "../../../ports/agent/types.js";
-
-interface SessionLike {
-  prompt(text: string, options?: { images?: ImageContent[]; expandPromptTemplates?: boolean }): Promise<void>;
-  subscribe(listener: (event: AgentSessionEvent) => void): () => void;
-  setModel(model: AnyModel, options?: { persist?: boolean }): Promise<void>;
-  setThinkingLevel(level: ThinkingLevel, options?: { persist?: boolean }): void;
-  getAvailableThinkingLevels(): ThinkingLevel[];
-  supportsThinking(): boolean;
-  readonly thinkingLevel: ThinkingLevel;
-  readonly scopedModels: ReadonlyArray<{ model: AnyModel; thinkingLevel?: ThinkingLevel }>;
-  readonly promptTemplates: ReadonlyArray<{ name: string; description: string }>;
-  readonly extensionRunner: {
-    getRegisteredCommands(): Array<{ invocationName: string; description?: string }>;
-  };
-  setScopedModels(scopedModels: Array<{ model: AnyModel; thinkingLevel?: ThinkingLevel }>): void;
-  getContextUsage(): ContextUsageInfo | undefined;
-  getSessionStats(): SessionStatsInfo;
-  compact(customInstructions?: string): Promise<CompactionResult>;
-  abortCompaction(): void;
-  executeBash(command: string, onChunk?: (chunk: string) => void, options?: { excludeFromContext?: boolean; id?: string }): Promise<{ output: string; exitCode?: number; cancelled: boolean; truncated: boolean }>;
-  abortBash(): void;
-  abort(): Promise<void>;
-  dispose(): void;
-  readonly isStreaming: boolean;
-  readonly autoCompactionEnabled: boolean;
-  setAutoCompactionEnabled(enabled: boolean): void;
-  setAutoRetryEnabled(enabled: boolean): void;
-  readonly messages: unknown[];
-  readonly model?: AnyModel;
-  readonly sessionId: string;
-  readonly sessionFile?: string;
-  readonly sessionName?: string;
-  readonly sessionManager: {
-    getLeafId(): string | null;
-    getTree(): Array<{
-      entry: { type: string; id: string; parentId: string | null; [key: string]: unknown };
-      children: unknown[];
-      label?: string;
-    }>;
-  };
-  setSessionName(name: string): void;
-  getUserMessagesForForking(): Array<{ entryId: string; text: string }>;
-  navigateTree(targetId: string, options?: {
-    summarize?: boolean;
-    customInstructions?: string;
-  }): Promise<{ editorText?: string; cancelled: boolean; aborted?: boolean }>;
-  reload(): Promise<void>;
-  exportToHtml(outputPath?: string, options?: { themeName?: string }): Promise<string>;
-  exportToJsonl(outputPath?: string): string;
-}
 
 interface CacheEntry {
   runtime: AgentSessionRuntime;
@@ -182,7 +134,7 @@ function normalizePiError(error: unknown): BackendError {
   return backendError("backend.unknown", message, error);
 }
 
-function treeEntryLabel(entry: { type: string; [key: string]: unknown }, fallback?: string): string {
+function treeEntryLabel(entry: SessionEntry, fallback?: string): string {
   if (fallback?.trim()) return fallback.trim();
   if (entry.type === "message") {
     const message = entry.message as { role?: string; content?: unknown } | undefined;
@@ -193,6 +145,8 @@ function treeEntryLabel(entry: { type: string; [key: string]: unknown }, fallbac
   if (entry.type === "thinking_level_change") return `思考等级：${entry.thinkingLevel}`;
   if (entry.type === "compaction") return "上下文压缩";
   if (entry.type === "branch_summary") return "分支摘要";
+  if (entry.type === "context_edit") return "上下文编辑";
+  if (entry.type === "usage") return `用量记录：${entry.provider}/${entry.model}`;
   if (entry.type === "session_info") return `会话名称：${String(entry.name ?? "未命名")}`;
   return entry.type;
 }
@@ -313,8 +267,8 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
     this.runtimeBindings.delete(runtimeKey);
   }
 
-  private session(entry: CacheEntry): SessionLike {
-    return entry.runtime.session as unknown as SessionLike;
+  private session(entry: CacheEntry): AgentSession {
+    return entry.runtime.session;
   }
 
   private startSweeper(): void {
@@ -1067,7 +1021,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
     const totals = new Map<string, { cost: number; tokens: number }>();
     for (const entry of entries) {
       let key: string | undefined;
-      let usage: import("@earendil-works/pi-ai").Usage | undefined;
+      let usage: Usage | undefined;
       if (entry.type === "message" && entry.message.role === "assistant") {
         key = `${entry.message.provider}/${entry.message.responseModel ?? entry.message.model}`;
         usage = entry.message.usage;
@@ -1076,6 +1030,9 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
         usage = entry.message.usage;
       } else if ((entry.type === "branch_summary" || entry.type === "compaction") && entry.usage) {
         key = "工具/摘要";
+        usage = entry.usage;
+      } else if (entry.type === "usage") {
+        key = `${entry.provider}/${entry.model}`;
         usage = entry.usage;
       }
       if (!key || !usage) continue;
@@ -1090,7 +1047,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
       .sort((a, b) => b.cost - a.cost);
   }
 
-  /** pi 0.84.4 cache re-billed 口径投影：摘要/压缩后重置，忽略 <=1024 token 噪声。 */
+  /** pi 1.10.0 cache re-billed 口径投影：摘要/压缩后重置，忽略 <=1024 token 噪声。 */
   private projectCacheWaste(entries: SessionEntry[], models: ModelRuntime): NonNullable<SessionStatsInfo["cacheWaste"]> {
     let previous: { promptTokens: number; modelKey: string; timestamp: number; reportedCache: boolean } | undefined;
     const totals = { missedTokens: 0, missedCost: 0, missCount: 0 };
@@ -1260,7 +1217,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
       const session = this.session(await this.getEntry(userId));
       const leafId = session.sessionManager.getLeafId();
       const points: TreePointInfo[] = [];
-      const visit = (nodes: ReturnType<SessionLike["sessionManager"]["getTree"]>, depth: number) => {
+      const visit = (nodes: ReturnType<AgentSession["sessionManager"]["getTree"]>, depth: number) => {
         for (const node of nodes) {
           points.push({
             entryId: node.entry.id,
@@ -1268,7 +1225,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
             current: node.entry.id === leafId,
             label: treeEntryLabel(node.entry, node.label).slice(0, 120),
           });
-          visit(node.children as ReturnType<SessionLike["sessionManager"]["getTree"]>, depth + 1);
+          visit(node.children, depth + 1);
         }
       };
       visit(session.sessionManager.getTree(), 0);

@@ -2,7 +2,7 @@
 
 本文只回答三件事：**当前已经实现什么、部分实现什么、尚未实现什么**。
 
-详细架构见[平台总览](./overview.md)，协议与接口见[协议文档](./protocols/README.md)，pi 0.84.4 的实现映射见 [pi 集成映射](./integrations/pi.md)。
+详细架构见[平台总览](./overview.md)，协议与接口见[协议文档](./protocols/README.md)，pi 1.10.0 的实现映射见 [pi 集成映射](./integrations/pi.md)。
 
 ## 状态说明
 

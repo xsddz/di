@@ -4,10 +4,20 @@
  * - users: 内部用户，完整 Home、会话和配置跟随不可变 userId
  * - identities: platform + channelInstanceId + platformUserId 唯一
  * - accountName: 当前应用内用户自定义的 Home/账号显示名，不直接作为磁盘路径
+ * - 跨进程感知：基于文件 stat 指纹（mtimeMs/size/ino）检测外部 CLI 变更并自动重新加载
  */
-import { randomBytes } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { randomBytes, randomUUID } from "node:crypto";
+import { chmod, mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+
+export interface OsUserBinding {
+  username: string;
+  uid: number;
+  gid: number;
+  homeDir: string;
+  /** true 表示由 DI 自动创建并管理，false 表示绑定宿主机既有 Linux 用户。 */
+  managed: boolean;
+}
 
 export interface UserRecord {
   userId: string;
@@ -15,6 +25,8 @@ export interface UserRecord {
   isAdmin: boolean;
   status: "active" | "disabled";
   createdAt: number;
+  /** 可选：Linux 系统用户隔离模式下的真实 OS 用户绑定。 */
+  osUser?: OsUserBinding;
 }
 
 export interface IdentityRecord {
@@ -43,35 +55,52 @@ function newUserId(): string {
 
 export class IdentityService {
   private store: StoreShape | null = null;
-  private writing = Promise.resolve();
+  private storeVersion: string | null = null;
   private mutations = Promise.resolve();
 
   constructor(private readonly storePath: string) {}
 
-  private async load(): Promise<StoreShape> {
-    if (this.store) return this.store;
+  private async diskVersion(): Promise<string> {
     try {
-      const raw = await readFile(this.storePath, "utf-8");
-      const parsed = JSON.parse(raw) as Partial<StoreShape>;
-      this.store = {
-        users: (parsed.users ?? []).map((user) => ({ ...user, status: user.status ?? "active" })),
-        identities: parsed.identities ?? [],
-      };
-    } catch {
-      this.store = { users: [], identities: [] };
+      const info = await stat(this.storePath);
+      return `${info.mtimeMs}:${info.size}:${info.ino}`;
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") return "missing";
+      throw error;
     }
+  }
+
+  private async load(): Promise<StoreShape> {
+    const version = await this.diskVersion();
+    if (this.store && this.storeVersion === version) return this.store;
+    if (version === "missing") {
+      this.store = { users: [], identities: [] };
+      this.storeVersion = "missing";
+      return this.store;
+    }
+    const raw = await readFile(this.storePath, "utf-8");
+    let parsed: Partial<StoreShape>;
+    try {
+      parsed = JSON.parse(raw) as Partial<StoreShape>;
+    } catch (error) {
+      throw new Error(`用户身份文件 JSON 解析失败 (${this.storePath}): ${error instanceof Error ? error.message : String(error)}`);
+    }
+    this.store = {
+      users: (parsed.users ?? []).map((user) => ({ ...user, status: user.status ?? "active" })),
+      identities: parsed.identities ?? [],
+    };
+    this.storeVersion = version;
     return this.store;
   }
 
-  private async persist(): Promise<void> {
-    this.writing = this.writing.then(async () => {
-      const store = await this.load();
-      await mkdir(dirname(this.storePath), { recursive: true });
-      const tmp = `${this.storePath}.tmp`;
-      await writeFile(tmp, JSON.stringify(store, null, 2), "utf-8");
-      await rename(tmp, this.storePath);
-    });
-    await this.writing;
+  private async persist(store: StoreShape): Promise<void> {
+    await mkdir(dirname(this.storePath), { recursive: true });
+    const tmp = `${this.storePath}.${randomUUID()}.tmp`;
+    await writeFile(tmp, `${JSON.stringify(store, null, 2)}\n`, { encoding: "utf-8", mode: 0o600 });
+    await chmod(tmp, 0o600).catch(() => undefined);
+    await rename(tmp, this.storePath);
+    this.store = store;
+    this.storeVersion = await this.diskVersion();
   }
 
   private async exclusive<T>(operation: () => Promise<T>): Promise<T> {
@@ -111,7 +140,7 @@ export class IdentityService {
         createdAt: Date.now(),
       };
       store.users.push(fresh);
-      await this.persist();
+      await this.persist(store);
       return { user: fresh, identity };
     }
 
@@ -125,7 +154,7 @@ export class IdentityService {
     identity = { platform, channelInstanceId: instanceId, platformUserId, unionId, userId: user.userId };
     store.users.push(user);
     store.identities.push(identity);
-    await this.persist();
+    await this.persist(store);
     return { user, identity };
   }
 
@@ -160,46 +189,85 @@ export class IdentityService {
       );
       if (duplicate) throw new Error(`账号名称已被当前应用中的其他用户使用: ${normalized}`);
       resolved.identity.accountName = normalized;
-      await this.persist();
+      await this.persist(store);
       return resolved;
     });
   }
 
   async listUsers(): Promise<UserRecord[]> {
-    return (await this.load()).users.slice();
+    return (await this.load()).users.map((user) => ({ ...user }));
+  }
+
+  async listIdentities(): Promise<IdentityRecord[]> {
+    return (await this.load()).identities.map((identity) => ({ ...identity }));
   }
 
   async findUser(userId: string): Promise<UserRecord | undefined> {
-    return (await this.load()).users.find((user) => user.userId === userId);
+    const found = (await this.load()).users.find((user) => user.userId === userId);
+    return found ? { ...found } : undefined;
   }
 
   async setAdmin(userId: string, isAdmin: boolean): Promise<void> {
-    const user = (await this.load()).users.find((item) => item.userId === userId);
-    if (!user) throw new Error(`用户不存在: ${userId}`);
-    user.isAdmin = isAdmin;
-    await this.persist();
+    await this.exclusive(async () => {
+      const store = await this.load();
+      const user = store.users.find((item) => item.userId === userId);
+      if (!user) throw new Error(`用户不存在: ${userId}`);
+      user.isAdmin = isAdmin;
+      await this.persist(store);
+    });
   }
 
   async setStatus(userId: string, status: "active" | "disabled"): Promise<void> {
-    const user = (await this.load()).users.find((item) => item.userId === userId);
-    if (!user) throw new Error(`用户不存在: ${userId}`);
-    user.status = status;
-    await this.persist();
+    await this.exclusive(async () => {
+      const store = await this.load();
+      const user = store.users.find((item) => item.userId === userId);
+      if (!user) throw new Error(`用户不存在: ${userId}`);
+      user.status = status;
+      await this.persist(store);
+    });
+  }
+
+  async setOsUser(userId: string, osUser: OsUserBinding): Promise<UserRecord> {
+    if (!Number.isInteger(osUser.uid) || osUser.uid <= 0) {
+      throw new Error(`不允许绑定 root 或无效 UID: ${osUser.uid}`);
+    }
+    if (!Number.isInteger(osUser.gid) || osUser.gid < 0) {
+      throw new Error(`无效 GID: ${osUser.gid}`);
+    }
+    if (!osUser.username.trim() || !osUser.homeDir.trim()) {
+      throw new Error("Linux 用户名与家目录不能为空。");
+    }
+    return this.exclusive(async () => {
+      const store = await this.load();
+      const user = store.users.find((item) => item.userId === userId);
+      if (!user) throw new Error(`用户不存在: ${userId}`);
+      const conflict = store.users.find(
+        (other) => other.userId !== userId && other.osUser?.username === osUser.username,
+      );
+      if (conflict) {
+        throw new Error(`Linux 用户 ${osUser.username} 已绑定到其他 DI 用户 (${conflict.userId})。`);
+      }
+      user.osUser = { ...osUser };
+      await this.persist(store);
+      return { ...user, osUser: { ...osUser } };
+    });
   }
 
   async mergeUsers(fromUserId: string, toUserId: string): Promise<void> {
-    const store = await this.load();
-    if (fromUserId === toUserId) throw new Error("不能合并到自身");
-    if (!store.users.some((user) => user.userId === toUserId)) throw new Error(`目标用户不存在: ${toUserId}`);
-    let moved = 0;
-    for (const identity of store.identities) {
-      if (identity.userId === fromUserId) {
-        identity.userId = toUserId;
-        moved++;
+    await this.exclusive(async () => {
+      const store = await this.load();
+      if (fromUserId === toUserId) throw new Error("不能合并到自身");
+      if (!store.users.some((user) => user.userId === toUserId)) throw new Error(`目标用户不存在: ${toUserId}`);
+      let moved = 0;
+      for (const identity of store.identities) {
+        if (identity.userId === fromUserId) {
+          identity.userId = toUserId;
+          moved++;
+        }
       }
-    }
-    store.users = store.users.filter((user) => user.userId !== fromUserId);
-    await this.persist();
-    if (moved === 0) console.warn(`警告: ${fromUserId} 没有任何身份绑定`);
+      store.users = store.users.filter((user) => user.userId !== fromUserId);
+      await this.persist(store);
+      if (moved === 0) console.warn(`警告: ${fromUserId} 没有任何身份绑定`);
+    });
   }
 }

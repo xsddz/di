@@ -1,6 +1,12 @@
 {
   "name": "@di/app",
   "version": "0.1.0",
+  "description": "DI CLI, daemon and channel adapters (CLI & Feishu)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/xsddz/di.git",
+    "directory": "apps/di"
+  },
   "type": "module",
   "bin": {
     "di": "./dist/main.js"

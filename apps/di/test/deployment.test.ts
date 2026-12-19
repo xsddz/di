@@ -112,3 +112,36 @@ test("standalone deployment workflow: init -> admin model/provider/auth -> docto
     await rm(dataDir, { recursive: true, force: true });
   }
 });
+
+test("di admin auto-loads daemon.env and CLI version matches package manifests", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "di-admin-env-"));
+  const cleanEnv = {
+    PI_SERVICE_DATA_DIR: undefined,
+    OPENAI_API_KEY: undefined,
+    ANTHROPIC_API_KEY: undefined,
+    GEMINI_API_KEY: undefined,
+  };
+  try {
+    const init = await runCli(["init", "--data-dir", dataDir], { env: cleanEnv });
+    assert.equal(init.exitCode, 0, init.stderr);
+
+    // Put OPENAI_API_KEY only inside {dataDir}/config/daemon.env
+    await writeFile(join(dataDir, "config/daemon.env"), "OPENAI_API_KEY=sk-from-daemon-env\n", { mode: 0o600 });
+
+    const modelList = await runCli(["--data-dir", dataDir, "admin", "model", "list"], { env: cleanEnv });
+    assert.equal(modelList.exitCode, 0, modelList.stderr);
+    assert.match(modelList.stdout, /openai/);
+
+    // Verify single-source version alignment across CLI output and package manifests
+    const versionOut = await runCli(["--version"], { env: cleanEnv });
+    assert.equal(versionOut.exitCode, 0, versionOut.stderr);
+    const rootPkg = JSON.parse(await readFile(join(cwd, "package.json"), "utf-8")) as { version: string };
+    const appPkg = JSON.parse(await readFile(join(cwd, "apps/di/package.json"), "utf-8")) as { version: string };
+    const corePkg = JSON.parse(await readFile(join(cwd, "packages/core/package.json"), "utf-8")) as { version: string };
+    assert.equal(versionOut.stdout, rootPkg.version);
+    assert.equal(appPkg.version, rootPkg.version);
+    assert.equal(corePkg.version, rootPkg.version);
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});

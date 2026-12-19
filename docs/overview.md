@@ -1,6 +1,6 @@
 # Pi 多用户服务：平台总览
 
-本文档汇总当前平台定位、已固化的架构决策和文档导航。早期方案统一收录在 `design/`；当前事实、核心机制、操作指南、稳定协议和实现映射分别由功能矩阵、`concepts/`、`guides/`、`protocols/` 与 `integrations/` 维护。适用于 pi 0.84.4。
+本文档汇总当前平台定位、已固化的架构决策和文档导航。早期方案统一收录在 `design/`；当前事实、核心机制、操作指南、稳定协议和实现映射分别由功能矩阵、`concepts/`、`guides/`、`protocols/` 与 `integrations/` 维护。适用于 pi 1.10.0。
 
 ---
 
@@ -183,9 +183,10 @@ di/
 ├── apps/
 │   └── di/                # 唯一命令入口与 Bun 单文件构建入口
 │       └── src/
-│           ├── commands/  # ask、daemon、admin、user
-│           ├── channels/  # CLI 与飞书 PlatformAdapter
-│           └── config/    # service.json 严格解析
+│           ├── commands/  # setup、init、doctor、channel、service、ask、daemon、admin、user
+│           ├── channels/  # CLI 与飞书 PlatformAdapter、多实例生命周期
+│           ├── service/   # Linux systemd 与 macOS launchd 守护进程托管
+│           └── config/    # service.json、daemon.env 与本机默认 dataDir 解析
 ├── packages/
 │   └── core/              # 共享 TypeScript 核心
 │       └── src/
@@ -198,7 +199,7 @@ di/
 └── docs/                  # 当前协议、状态、指南、集成与历史设计
 ```
 
--唯一应用入口位于 `apps/di/`；CLI 直接依赖 Core，通过进程内 `CliAdapter` 使用同一渠道协议，不依赖常驻 daemon
+- 唯一应用入口位于 `apps/di/`；CLI 直接依赖 Core，通过进程内 `CliAdapter` 使用同一渠道协议，不依赖常驻 daemon
 - CLI 与远程渠道都在 `apps/di/src/channels/` 下实现；`di daemon` 由渠道注册表按配置创建多个命名飞书实例
 - Core 保持应用无关；未来桌面或 API 入口可复用同一协议
 
@@ -275,5 +276,5 @@ di/
 | [concepts/conversation-scope.md](./concepts/conversation-scope.md) | Conversation Scope 的会话区分、隔离/共享边界和命令语义 |
 | [guides/cli-one-shot.md](./guides/cli-one-shot.md) | DI CLI 一次性任务、内存 session 和原生 pi 对应关系 |
 | [protocols/](./protocols/README.md) | 稳定协议索引：渠道适配、结构化交互和 Agent Backend |
-| [integrations/pi.md](./integrations/pi.md) | pi 0.84.4 能力映射、耦合点、升级矩阵和替换评估 |
+| [integrations/pi.md](./integrations/pi.md) | pi 1.10.0 能力映射、耦合点、升级矩阵和替换评估 |
 | [integrations/openai-compatible.md](./integrations/openai-compatible.md) | 非 pi 参考验证 Backend 的范围、Session 格式、符合性和迁移边界 |

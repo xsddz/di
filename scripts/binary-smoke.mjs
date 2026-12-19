@@ -19,8 +19,21 @@ function run(args, options = {}) {
 
 try {
   const help = run(["--help"]);
-  if (!help.includes("daemon") || !help.includes("init") || !help.includes("doctor") || !help.includes("channel")) {
-    throw new Error("binary help does not contain init, doctor, channel, and daemon commands");
+  if (
+    !help.includes("setup") ||
+    !help.includes("service") ||
+    !help.includes("daemon") ||
+    !help.includes("init") ||
+    !help.includes("doctor") ||
+    !help.includes("channel")
+  ) {
+    throw new Error("binary help does not contain setup, service, init, doctor, channel, and daemon commands");
+  }
+
+  // Verify di service install --print works from compiled executable
+  const printedService = run(["service", "install", "--print", "--data-dir", dataDir]);
+  if (!printedService.includes(dataDir) || !printedService.includes("daemon")) {
+    throw new Error(`binary service install --print output unexpected:\n${printedService}`);
   }
 
   // 1. Standalone init + multi-bot channel CLI + global provider/auth/default model + auto-loaded doctor
@@ -90,6 +103,21 @@ export default function (pi) {
   }
   const settingsPath = join(agentDir, "settings.json");
   if (readFileSync(settingsPath, "utf8").length === 0) throw new Error("settings file was not initialized");
+
+  // 3. Verify scripts/install.sh offline --from installation using the compiled binary
+  const installDir = join(dataDir, "bin-install");
+  const installRes = spawnSync(
+    "sh",
+    [resolve(root, "scripts/install.sh"), "--from", binary, "--install-dir", installDir, "--no-setup"],
+    { cwd: dataDir, env, encoding: "utf8" },
+  );
+  if (installRes.status !== 0) {
+    throw new Error(`install.sh --from failed (${installRes.status})\n${installRes.stdout}\n${installRes.stderr}`);
+  }
+  const installedVersion = spawnSync(join(installDir, "di"), ["--version"], { encoding: "utf8" });
+  if (installedVersion.status !== 0 || !installedVersion.stdout.trim()) {
+    throw new Error(`installed binary --version failed\n${installedVersion.stdout}\n${installedVersion.stderr}`);
+  }
   console.log("Bun single-executable smoke passed");
 } finally {
   rmSync(dataDir, { recursive: true, force: true });

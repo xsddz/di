@@ -328,9 +328,24 @@ export class AdminService {
   private async userList(): Promise<string> {
     const users = await this.identity.listUsers();
     if (users.length === 0) return "暂无用户。";
+    const identities = typeof this.identity.listIdentities === "function"
+      ? await this.identity.listIdentities()
+      : [];
+    const byUser = new Map<string, string[]>();
+    for (const item of identities) {
+      const tag = `${item.platform}:${item.channelInstanceId}${item.accountName ? `(${item.accountName})` : ""}`;
+      const list = byUser.get(item.userId) ?? [];
+      list.push(tag);
+      byUser.set(item.userId, list);
+    }
     return [
       `共 ${users.length} 个用户：`,
-      ...users.map((u) => `  ${u.userId}  ${u.displayName}${u.isAdmin ? " [管理员]" : ""}${u.status === "disabled" ? " [已禁用]" : ""}  ${new Date(u.createdAt).toISOString().slice(0, 10)}`),
+      ...users.map((u) => {
+        const bindings = byUser.get(u.userId);
+        const bindingSuffix = bindings?.length ? `  [${bindings.join(", ")}]` : "";
+        const osSuffix = u.osUser ? `  [linux:${u.osUser.username}]` : "";
+        return `  ${u.userId}  ${u.displayName}${u.isAdmin ? " [管理员]" : ""}${u.status === "disabled" ? " [已禁用]" : ""}${osSuffix}${bindingSuffix}  ${new Date(u.createdAt).toISOString().slice(0, 10)}`;
+      }),
     ].join("\n");
   }
 

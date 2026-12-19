@@ -5,13 +5,11 @@ import {
   createEditToolDefinition,
   createReadToolDefinition,
   createWriteToolDefinition,
-} from "@earendil-works/pi-coding-agent";
-import type {
-  EditOperations,
-  ReadOperations,
-  ToolDefinition,
-  WriteOperations,
-} from "@earendil-works/pi-coding-agent";
+  type EditOperations,
+  type ReadOperations,
+  type ToolDefinition,
+  type WriteOperations,
+} from "../sdk/pi-sdk.js";
 
 function isInside(root: string, target: string): boolean {
   const path = relative(root, target);

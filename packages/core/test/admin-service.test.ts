@@ -33,3 +33,52 @@ test("AdminService manages admin role, user status and runtime operations", asyn
     await rm(dataDir, { recursive: true, force: true });
   }
 });
+
+test("IdentityService reloads external users.json updates and does not clobber them", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "di-identity-sync-"));
+  const storePath = join(dataDir, "users.json");
+  const daemonIdentity = new IdentityService(storePath);
+  const cliIdentity = new IdentityService(storePath);
+  try {
+    const first = (await daemonIdentity.resolveIdentityOrCreate("feishu", "default", "ou_1", "Alice")).user;
+    assert.equal(first.isAdmin, false);
+
+    // External CLI process grants admin and disables user while daemon holds cached store
+    await cliIdentity.setAdmin(first.userId, true);
+    await cliIdentity.setStatus(first.userId, "disabled");
+
+    // Daemon must immediately see external updates without restarting
+    const refreshed = await daemonIdentity.findUser(first.userId);
+    assert.equal(refreshed?.isAdmin, true);
+    assert.equal(refreshed?.status, "disabled");
+
+    // Subsequent write in daemon must preserve CLI's updates (no silent clobber)
+    const second = (await daemonIdentity.resolveIdentityOrCreate("feishu", "reviewer", "ou_2", "Bob")).user;
+    const afterWrite = await cliIdentity.findUser(first.userId);
+    assert.equal(afterWrite?.isAdmin, true);
+    assert.equal(afterWrite?.status, "disabled");
+    assert.ok(await cliIdentity.findUser(second.userId));
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("AdminService userList displays multi-bot identity bindings", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "di-admin-bindings-"));
+  const identity = new IdentityService(join(dataDir, "users.json"));
+  const runtimes: RuntimeAdministration = {
+    async listActiveRuntimes() { return []; },
+    async abortUser(userId) { return { userId, aborted: false, clearedQueuedRequests: false }; },
+    async invalidateUser() { return false; },
+  };
+  const admin = new AdminService(identity, models, runtimes);
+  try {
+    await identity.initializeAccount("feishu", "default", "ou_alice", "alice");
+    await identity.initializeAccount("feishu", "reviewer", "ou_bob", "bob");
+    const output = await admin.execute("user list");
+    assert.match(output, /feishu:default\(alice\)/);
+    assert.match(output, /feishu:reviewer\(bob\)/);
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});

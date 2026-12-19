@@ -5,6 +5,7 @@ import type { Command } from "commander";
 import { PiService, type IncomingAttachment, type OutgoingMessage } from "@di/core";
 import { CliAdapter } from "../channels/cli/cli-adapter.js";
 import { applyEffectiveEnvToProcess } from "../config/env-file.js";
+import { resolveEffectiveDataDir } from "../config/cli-defaults.js";
 
 const MAX_STDIN_BYTES = 10 * 1024 * 1024;
 const MAX_ATTACHMENTS = 5;
@@ -84,7 +85,7 @@ export function registerAskCommand(program: Command): void {
       file?: string[];
     }) {
       const globals = this.optsWithGlobals() as { dataDir?: string };
-      const dataDir = options.dataDir ?? globals.dataDir;
+      const dataDir = resolveEffectiveDataDir(options.dataDir ?? globals.dataDir, process.env);
       await applyEffectiveEnvToProcess({ dataDir, envFile: options.envFile });
       const hasPipe = !stdin.isTTY;
       const shouldReadStdin = Boolean(options.stdin) || hasPipe;

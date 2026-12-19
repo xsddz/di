@@ -1,6 +1,9 @@
 import type { Command } from "commander";
-import { PiService, type GlobalModelDefinitionInput } from "@di/core";
+import { LinuxUserProvisioner, PiService, type GlobalModelDefinitionInput } from "@di/core";
 import { readSecretFromStdin, readSecretFromTty } from "../channels/cli/secret-prompt.js";
+import { applyEffectiveEnvToProcess } from "../config/env-file.js";
+import { resolveEffectiveDataDir } from "../config/cli-defaults.js";
+import { loadServiceConfig } from "../config/service-config.js";
 
 function positiveInt(value: string): number {
   const parsed = Number(value);
@@ -8,13 +11,16 @@ function positiveInt(value: string): number {
   return parsed;
 }
 
-function resolveDataDir(command: Command): string | undefined {
-  const opts = command.optsWithGlobals() as { dataDir?: string };
-  return opts.dataDir;
+function resolveAdminOptions(command: Command): { dataDir?: string; envFile?: string } {
+  const opts = command.optsWithGlobals() as { dataDir?: string; envFile?: string };
+  return { dataDir: opts.dataDir, envFile: opts.envFile };
 }
 
 async function withService<T>(command: Command, fn: (service: PiService) => Promise<T>): Promise<T> {
-  const service = new PiService({ dataDir: resolveDataDir(command) });
+  const { dataDir: rawDataDir, envFile } = resolveAdminOptions(command);
+  const dataDir = resolveEffectiveDataDir(rawDataDir, process.env);
+  await applyEffectiveEnvToProcess({ dataDir, envFile });
+  const service = new PiService({ dataDir });
   try {
     return await fn(service);
   } finally {
@@ -52,7 +58,8 @@ export function registerAdminCommand(program: Command): void {
   const admin = program
     .command("admin")
     .description("管理模型、供应商、凭据、用户、权限和活动 runtime")
-    .option("--data-dir <path>", "数据目录");
+    .option("--data-dir <path>", "数据目录")
+    .option("--env-file <path>", "环境变量文件路径（省略时自动加载 {dataDir}/config/daemon.env）");
   admin.action(() => admin.outputHelp());
 
   const model = admin.command("model").description("管理全局模型目录");
@@ -282,6 +289,23 @@ export function registerAdminCommand(program: Command): void {
     .action(async function (this: Command, userId: string) {
       await executeAdmin(this, `user disable ${userId}`);
     });
+  user.command("bind-os")
+    .description("将 DI 用户显式绑定到宿主机已有的 Linux 系统用户（os-user 隔离模式）")
+    .argument("<userId>", "内部用户 ID")
+    .argument("<linuxUser>", "宿主机已存在的普通 Linux 用户名")
+    .option("--allow-system-uid", "允许绑定 UID < 1000 的非 root 系统账号")
+    .action(async function (this: Command, userId: string, linuxUser: string, options: { allowSystemUid?: boolean }) {
+      const { dataDir: rawDataDir } = resolveAdminOptions(this);
+      const dataDir = resolveEffectiveDataDir(rawDataDir, process.env);
+      const serviceConfig = await loadServiceConfig({ dataDir }, process.env);
+      const provisioner = new LinuxUserProvisioner({ settings: serviceConfig.isolation });
+      await withService(this, async (service) => {
+        const binding = await provisioner.bindExistingUser(userId, linuxUser, service.identity, {
+          allowSystemUid: options.allowSystemUid,
+        });
+        console.log(`已将用户 ${userId} 绑定至 Linux 系统用户 ${binding.username}（uid=${binding.uid}, gid=${binding.gid}, home=${binding.homeDir}）。`);
+      });
+    });
 
   admin.command("grant")
     .description("授予用户管理员权限")
@@ -296,12 +320,18 @@ export function registerAdminCommand(program: Command): void {
       await executeAdmin(this, `admin revoke ${userId}`);
     });
 
-  const runtime = admin.command("runtime").description("管理活动 Agent runtime");
+  const runtime = admin.command("runtime").description("管理活动 Agent runtime（常驻 daemon 请在飞书中使用 /admin runtime）");
   runtime.action(() => runtime.outputHelp());
   runtime.command("list")
-    .description("列出活动 runtime")
+    .description("列出活动 runtime（本地 CLI 仅查看当前进程）")
     .action(async function (this: Command) {
-      await executeAdmin(this, "runtime list");
+      await withService(this, async (service) => {
+        const output = await service.admin.execute("runtime list");
+        console.log(output);
+        if (output === "当前没有活动用户 runtime。") {
+          console.log("提示：CLI 仅检查当前进程；查看常驻 di daemon 中的活动会话请在飞书内发送 /admin runtime list。");
+        }
+      });
     });
   runtime.command("abort")
     .description("中止用户的活动操作并取消等待请求")

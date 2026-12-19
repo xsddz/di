@@ -55,7 +55,7 @@ pnpm dev ask --no-session --json \
 
 ## 与原生 pi 的对应关系
 
-原生 pi 0.84.4 的近似命令是：
+原生 pi 1.10.0 的近似命令是：
 
 ```bash
 pi --no-session -p "你的任务描述"
@@ -67,4 +67,4 @@ pi --no-session -p "你的任务描述"
 - `--no-session` 使用内存 session，不加载或保存会话；
 - 原生 pi 还提供 JSON/RPC 模式和更多终端参数。
 
-DI 没有转发或模拟全部原生 pi CLI 参数。DI CLI 只暴露平台真实支持的参数，并额外复用身份、用户空间、Provider、命令、安全文件边界和 AdminService。pi 原生命令细节以随 0.84.4 包发布的 `docs/usage.md`、`docs/sessions.md`、`docs/json.md` 和 `docs/rpc.md` 为准。
+DI 没有转发或模拟全部原生 pi CLI 参数。DI CLI 只暴露平台真实支持的参数，并额外复用身份、用户空间、Provider、命令、安全文件边界和 AdminService。pi 原生命令细节以随 1.10.0 包发布的 `docs/usage.md`、`docs/sessions.md`、`docs/json.md` 和 `docs/rpc.md` 为准。

@@ -16,10 +16,58 @@ const MAX_LISTED_FILES = 100;
 const MANAGED_SYSTEM_PROMPT_MARKER = "<!-- di:managed-instance-system-prompt -->\n";
 const MAX_TEMPLATE_FILES = 200;
 
+export interface WorkspaceFileEntry {
+  relativePath: string;
+  size: number;
+  modified: Date;
+}
+
+export interface WorkspaceFileContent {
+  path: string;
+  relativePath: string;
+  size: number;
+  data: Buffer;
+}
+
+/**
+ * 可选的用户家目录 I/O 驱动。
+ * 在 Linux os-user 隔离模式下由降权 Worker 进程实现，避免控制面以 root 读写用户家目录。
+ */
+export interface UserSpaceDriver {
+  ensureHome(userId: string): Promise<void>;
+  applyInstanceProfile(userId: string, profile?: ChannelInstanceProfile): Promise<void>;
+  writeInboxFile(userId: string, filename: string, data: Buffer): Promise<string>;
+  listWorkspaceFiles(userId: string): Promise<WorkspaceFileEntry[]>;
+  readWorkspaceFile(userId: string, relativePath: string): Promise<WorkspaceFileContent>;
+}
+
+export interface UserSpaceOptions {
+  /** 可选：自定义某内部用户的家目录绝对路径（例如 Linux /home/di_<shortId>）。 */
+  resolveHomeDir?: (userId: string) => string | undefined;
+  /** 可选：将用户家目录 I/O 委托给外部驱动（如降权 Worker）。 */
+  driver?: UserSpaceDriver;
+}
+
 export class UserSpace {
-  constructor(private readonly dataDir: string) {}
+  private resolveHomeDir?: (userId: string) => string | undefined;
+  private driver?: UserSpaceDriver;
+
+  constructor(private readonly dataDir: string, options: UserSpaceOptions = {}) {
+    this.resolveHomeDir = options.resolveHomeDir;
+    this.driver = options.driver;
+  }
+
+  setHomeResolver(resolver: ((userId: string) => string | undefined) | undefined): void {
+    this.resolveHomeDir = resolver;
+  }
+
+  setDriver(driver: UserSpaceDriver | undefined): void {
+    this.driver = driver;
+  }
 
   home(userId: string): string {
+    const custom = this.resolveHomeDir?.(userId);
+    if (custom) return resolve(custom);
     return resolve(this.dataDir, "homes", userId);
   }
 
@@ -67,11 +115,33 @@ export class UserSpace {
 
   /** 首次使用时创建家目录骨架 */
   async ensureHome(userId: string): Promise<void> {
+    if (this.driver) {
+      await this.driver.ensureHome(userId);
+      return;
+    }
     const agentDir = this.agentDir(userId);
     await mkdir(agentDir, { recursive: true });
     await Promise.all(AGENT_SUBDIRS.map((d) => mkdir(resolve(agentDir, d), { recursive: true })));
     await mkdir(this.workspace(userId), { recursive: true });
     await mkdir(this.inbox(userId), { recursive: true });
+  }
+
+  /** 将入站附件安全写入用户 workspace/inbox，返回写入后的完整路径。 */
+  async writeInboxFile(userId: string, filename: string, data: Buffer): Promise<string> {
+    if (this.driver) {
+      return this.driver.writeInboxFile(userId, filename, data);
+    }
+    if (!filename || filename.includes("/") || filename.includes("\\") || filename === "." || filename === "..") {
+      throw new Error("附件文件名无效。");
+    }
+    const inboxDir = this.inbox(userId);
+    await mkdir(inboxDir, { recursive: true });
+    const target = resolve(inboxDir, filename);
+    if (!this.isInsideHome(userId, target)) {
+      throw new Error("附件路径超出用户家目录。");
+    }
+    await writeFile(target, data, { flag: "wx" });
+    return target;
   }
 
   /**
@@ -81,6 +151,10 @@ export class UserSpace {
    * - defaultTools：仅在用户 settings.json 尚未设置 defaultTools 时初始化。
    */
   async applyInstanceProfile(userId: string, profile?: ChannelInstanceProfile): Promise<void> {
+    if (this.driver) {
+      await this.driver.applyInstanceProfile(userId, profile);
+      return;
+    }
     const agentDir = this.agentDir(userId);
     const appendPromptPath = resolve(agentDir, "APPEND_SYSTEM.md");
 
@@ -172,11 +246,10 @@ export class UserSpace {
   }
 
   /** 列出工作区普通文件，不跟随符号链接，最近修改优先 */
-  async listWorkspaceFiles(userId: string): Promise<Array<{
-    relativePath: string;
-    size: number;
-    modified: Date;
-  }>> {
+  async listWorkspaceFiles(userId: string): Promise<WorkspaceFileEntry[]> {
+    if (this.driver) {
+      return this.driver.listWorkspaceFiles(userId);
+    }
     const workspace = this.workspace(userId);
     const files: Array<{ relativePath: string; size: number; modified: Date }> = [];
     const walk = async (directory: string): Promise<void> => {
@@ -239,12 +312,10 @@ export class UserSpace {
   }
 
   /** 安全读取待发送或导入的文件：必须是工作区内非符号链接普通文件，且不超过 20 MiB */
-  async readWorkspaceFile(userId: string, relativePath: string): Promise<{
-    path: string;
-    relativePath: string;
-    size: number;
-    data: Buffer;
-  }> {
+  async readWorkspaceFile(userId: string, relativePath: string): Promise<WorkspaceFileContent> {
+    if (this.driver) {
+      return this.driver.readWorkspaceFile(userId, relativePath);
+    }
     if (!relativePath || isAbsolute(relativePath)) throw new Error("文件路径必须是工作区相对路径。");
     const workspace = await realpath(this.workspace(userId));
     const requested = resolve(workspace, relativePath);
@@ -281,6 +352,6 @@ export class UserSpace {
   isInsideHome(userId: string, target: string): boolean {
     const home = this.home(userId);
     const abs = isAbsolute(target) ? resolve(target) : resolve(home, target);
-    return abs === home || abs.startsWith(home + "/");
+    return abs === home || abs.startsWith(home + sep);
   }
 }

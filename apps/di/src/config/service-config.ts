@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, resolve } from "node:path";
 import type { ChannelInstanceProfile } from "@di/core";
+import { resolveEffectiveDataDir } from "./cli-defaults.js";
 
 export const FEISHU_INSTANCE_NAME_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
 export const ENV_VAR_NAME_PATTERN = /^[A-Z][A-Z0-9_]*$/;
@@ -30,9 +31,30 @@ export interface FeishuInstanceConfig {
   templateDir?: string;
 }
 
+export type IsolationMode = "none" | "os-user";
+
+export interface IsolationConfig {
+  mode: IsolationMode;
+  userPrefix: string;
+  homeBaseDir: string;
+  group: string;
+  shell: string;
+  idleWorkerTimeoutMs: number;
+}
+
+export interface IsolationFileConfig {
+  mode?: IsolationMode;
+  userPrefix?: string;
+  homeBaseDir?: string;
+  group?: string;
+  shell?: string;
+  idleWorkerTimeoutMs?: number;
+}
+
 export interface ServiceConfig {
   dataDir: string;
   agent: { maxPendingOperationsPerUser: number };
+  isolation: IsolationConfig;
   channels: { feishu: { instances: Record<string, FeishuInstanceConfig> } };
 }
 
@@ -58,11 +80,15 @@ export interface FeishuFileConfig {
 
 export interface ServiceFileShape {
   agent?: { maxPendingOperationsPerUser?: number };
+  isolation?: IsolationFileConfig;
   channels?: { feishu?: { instances?: Record<string, FeishuFileConfig> } };
 }
 
-const ROOT_KEYS = new Set(["agent", "channels"]);
+const ROOT_KEYS = new Set(["agent", "isolation", "channels"]);
 const AGENT_KEYS = new Set(["maxPendingOperationsPerUser"]);
+const ISOLATION_KEYS = new Set(["mode", "userPrefix", "homeBaseDir", "group", "shell", "idleWorkerTimeoutMs"]);
+const USER_PREFIX_PATTERN = /^[a-z][a-z0-9_-]{0,11}$/;
+const POSIX_GROUP_PATTERN = /^[a-z_][a-z0-9_-]{0,31}$/;
 const CHANNEL_KEYS = new Set(["feishu"]);
 const FEISHU_KEYS = new Set(["instances"]);
 const FEISHU_INSTANCE_KEYS = new Set([
@@ -166,6 +192,39 @@ function validateFile(value: unknown): ServiceFileShape {
     rejectUnknown(value.agent, AGENT_KEYS, "service.json.agent");
     if (value.agent.maxPendingOperationsPerUser !== undefined) parsePositiveInteger(String(value.agent.maxPendingOperationsPerUser), "agent.maxPendingOperationsPerUser");
   }
+  if (value.isolation !== undefined) {
+    assertObject(value.isolation, "service.json.isolation");
+    rejectUnknown(value.isolation, ISOLATION_KEYS, "service.json.isolation");
+    if (value.isolation.mode !== undefined && !["none", "os-user"].includes(String(value.isolation.mode))) {
+      throw new Error("service.json.isolation.mode 无效（仅支持 none 或 os-user）。");
+    }
+    if (value.isolation.userPrefix !== undefined) {
+      if (typeof value.isolation.userPrefix !== "string" || !USER_PREFIX_PATTERN.test(value.isolation.userPrefix)) {
+        throw new Error("service.json.isolation.userPrefix 须为 1–12 个小写字母/数字/下划线/连字符且以小写字母开头。");
+      }
+    }
+    if (value.isolation.homeBaseDir !== undefined) {
+      if (typeof value.isolation.homeBaseDir !== "string" || !isAbsolute(value.isolation.homeBaseDir.trim())) {
+        throw new Error("service.json.isolation.homeBaseDir 必须是绝对路径。");
+      }
+    }
+    if (value.isolation.group !== undefined) {
+      if (typeof value.isolation.group !== "string" || !POSIX_GROUP_PATTERN.test(value.isolation.group)) {
+        throw new Error("service.json.isolation.group 必须是合法 POSIX 组名。");
+      }
+    }
+    if (value.isolation.shell !== undefined) {
+      if (typeof value.isolation.shell !== "string" || !isAbsolute(value.isolation.shell.trim())) {
+        throw new Error("service.json.isolation.shell 必须是绝对路径。");
+      }
+    }
+    if (value.isolation.idleWorkerTimeoutMs !== undefined) {
+      const ms = Number(value.isolation.idleWorkerTimeoutMs);
+      if (!Number.isInteger(ms) || ms < 60_000 || ms > 86_400_000) {
+        throw new Error("service.json.isolation.idleWorkerTimeoutMs 必须是 60000 到 86400000 之间的整数毫秒值。");
+      }
+    }
+  }
   if (value.channels === undefined) return value as ServiceFileShape;
   assertObject(value.channels, "service.json.channels");
   rejectUnknown(value.channels, CHANNEL_KEYS, "service.json.channels");
@@ -222,7 +281,7 @@ export function resolveServicePaths(input: ServiceConfigInput = {}, env: NodeJS.
   dataDir: string;
   configPath: string;
 } {
-  const dataDir = resolve(input.dataDir ?? env.PI_SERVICE_DATA_DIR ?? "./data");
+  const dataDir = resolveEffectiveDataDir(input.dataDir, env);
   const configPath = resolve(input.configPath ?? env.PI_SERVICE_CONFIG ?? resolve(dataDir, "config/service.json"));
   return { dataDir, configPath };
 }
@@ -279,6 +338,7 @@ export async function mutateFeishuInstanceConfig(
 
   const nextFile: ServiceFileShape = {
     agent: data.agent ?? { maxPendingOperationsPerUser: 8 },
+    ...(data.isolation ? { isolation: data.isolation } : {}),
     channels: {
       ...(data.channels ?? {}),
       feishu: {
@@ -300,6 +360,37 @@ export async function mutateFeishuInstanceConfig(
   };
 }
 
+export function resolveIsolationConfig(file?: IsolationFileConfig): IsolationConfig {
+  return {
+    mode: file?.mode ?? "none",
+    userPrefix: file?.userPrefix ?? "di_",
+    homeBaseDir: file?.homeBaseDir?.trim() || "/home",
+    group: file?.group ?? "di-users",
+    shell: file?.shell?.trim() || "/bin/bash",
+    idleWorkerTimeoutMs: file?.idleWorkerTimeoutMs ?? 30 * 60 * 1000,
+  };
+}
+
+/** 原子更新 service.json 中的 isolation 配置段。 */
+export async function mutateIsolationConfig(
+  input: ServiceConfigInput,
+  isolation: IsolationFileConfig,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<{ configPath: string; isolation: IsolationConfig }> {
+  const { configPath } = resolveServicePaths(input, env);
+  const { data } = await readRawServiceFile(configPath);
+  const merged = Object.fromEntries(
+    Object.entries({ ...(data.isolation ?? {}), ...isolation }).filter(([, v]) => v !== undefined),
+  ) as IsolationFileConfig;
+  const nextFile: ServiceFileShape = {
+    agent: data.agent ?? { maxPendingOperationsPerUser: 8 },
+    isolation: merged,
+    channels: data.channels ?? { feishu: { instances: {} } },
+  };
+  await writeServiceFileAtomic(configPath, nextFile);
+  return { configPath, isolation: resolveIsolationConfig(merged) };
+}
+
 export async function loadServiceConfig(input: ServiceConfigInput = {}, env: NodeJS.ProcessEnv = process.env): Promise<ServiceConfig> {
   const { dataDir, configPath } = resolveServicePaths(input, env);
   const { data: file } = await readRawServiceFile(configPath);
@@ -311,6 +402,7 @@ export async function loadServiceConfig(input: ServiceConfigInput = {}, env: Nod
     agent: {
       maxPendingOperationsPerUser: input.maxPendingOperationsPerUser ?? parsePositiveInteger(env.PI_MAX_PENDING_OPERATIONS_PER_USER, "PI_MAX_PENDING_OPERATIONS_PER_USER") ?? file.agent?.maxPendingOperationsPerUser ?? 8,
     },
+    isolation: resolveIsolationConfig(file.isolation),
     channels: { feishu: { instances } },
   };
 }

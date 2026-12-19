@@ -11,8 +11,15 @@ import { lookup } from "node:dns/promises";
 import { chmod, mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import { dirname } from "node:path";
-import type { Api, Credential, CredentialInfo, CredentialStore, ModelsStore } from "@earendil-works/pi-ai";
-import { ModelRuntime, readStoredCredential } from "@earendil-works/pi-coding-agent";
+import {
+  ModelRuntime,
+  readStoredCredential,
+  type Api,
+  type Credential,
+  type CredentialInfo,
+  type CredentialStore,
+  type ModelsStore,
+} from "../sdk/pi-sdk.js";
 import type {
   GlobalCredentialSummary,
   GlobalCustomProviderInput,
@@ -45,7 +52,7 @@ const PROTOCOL_ALIASES: Record<string, ProviderProtocol> = {
   "google-generative-ai": "google-generative-ai",
 };
 
-interface StoredModelEntry {
+export interface StoredModelEntry {
   id: string;
   name?: string;
   reasoning?: boolean;
@@ -55,7 +62,7 @@ interface StoredModelEntry {
   [key: string]: unknown;
 }
 
-interface StoredProviderEntry {
+export interface StoredProviderEntry {
   name?: string;
   baseUrl?: string;
   api?: Api;
@@ -64,11 +71,27 @@ interface StoredProviderEntry {
   [key: string]: unknown;
 }
 
-interface ModelsConfig {
+export interface ModelsConfig {
   providers?: Record<string, StoredProviderEntry>;
   /** 可选：全局默认模型，格式 "provider/modelId"；未设置时取可用列表第一个 */
   defaultModel?: string;
   [key: string]: unknown;
+}
+
+/**
+ * 隔离 Worker 进程使用的内存态脱敏全局配置快照。
+ * 不含任何全局 API Key，由控制面 GlobalProviderProxy 签发并按需刷新。
+ */
+export interface VirtualGlobalConfig {
+  version: string;
+  defaultModel?: string;
+  providers: Record<string, StoredProviderEntry>;
+  proxiedProviders: string[];
+  proxyToken: string;
+}
+
+export interface PiConfigServiceOptions {
+  virtualGlobal?: VirtualGlobalConfig;
 }
 
 const NOOP_MODELS_STORE: ModelsStore = {
@@ -228,8 +251,22 @@ function extractDiscoveredModels(payload: unknown): Array<{ id: string; name?: s
 
 export class PiConfigService implements GlobalModelCatalog {
   private globalMutationChain: Promise<unknown> = Promise.resolve();
+  private virtualGlobal?: VirtualGlobalConfig;
 
-  constructor(private readonly userSpace: UserSpace) {}
+  constructor(private readonly userSpace: UserSpace, options: PiConfigServiceOptions = {}) {
+    this.virtualGlobal = options.virtualGlobal;
+  }
+
+  /** 在隔离 Worker 内热更新脱敏全局模型快照。 */
+  setVirtualGlobal(snapshot: VirtualGlobalConfig | undefined): void {
+    this.virtualGlobal = snapshot;
+  }
+
+  /** 读取全局 models.json 原始结构（供控制面代理构建脱敏快照使用）。 */
+  async readGlobalModelsConfig(): Promise<ModelsConfig> {
+    const { data } = await readJsonStrict<ModelsConfig>(this.userSpace.globalModelsPath(), "全局 models.json");
+    return data;
+  }
 
   private serializedGlobal<T>(operation: () => Promise<T>): Promise<T> {
     const result = this.globalMutationChain.then(operation, operation);
@@ -239,6 +276,7 @@ export class PiConfigService implements GlobalModelCatalog {
 
   /** 返回全局 models.json 与 auth.json 的轻量版本指纹，用于运行中缓存检测配置变化。 */
   async getGlobalConfigVersion(): Promise<string> {
+    if (this.virtualGlobal) return this.virtualGlobal.version;
     const [models, auth] = await Promise.all([
       fileVersion(this.userSpace.globalModelsPath()),
       fileVersion(this.userSpace.globalAuthPath()),
@@ -248,6 +286,17 @@ export class PiConfigService implements GlobalModelCatalog {
 
   /** 用户优先、全局兜底的 pi CredentialStore；写入始终落到用户 auth.json。 */
   createCredentialStore(userId: string): PiCredentialStore {
+    if (this.virtualGlobal) {
+      return new PiCredentialStore(
+        this.userSpace.userAuthPath(userId),
+        undefined,
+        (providerId) => {
+          const snapshot = this.virtualGlobal;
+          if (!snapshot || !snapshot.proxiedProviders.includes(providerId)) return undefined;
+          return { type: "api_key", key: snapshot.proxyToken };
+        },
+      );
+    }
     return new PiCredentialStore(
       this.userSpace.userAuthPath(userId),
       this.userSpace.globalAuthPath(),
@@ -293,15 +342,38 @@ export class PiConfigService implements GlobalModelCatalog {
    * - 有用户配置 → 写入用户目录下 models.merged.json 后返回
    */
   async resolveModelsPath(userId: string): Promise<string | null> {
-    const globalPath = this.userSpace.globalModelsPath();
     const userPath = this.userSpace.userModelsPath(userId);
-
-    const [globalFile, userFile] = await Promise.all([
-      readJsonStrict<ModelsConfig>(globalPath, "全局 models.json"),
-      readJsonStrict<ModelsConfig>(userPath, "用户 models.json"),
-    ]);
-    const globalConfig = globalFile.data;
+    const userFile = await readJsonStrict<ModelsConfig>(userPath, "用户 models.json");
     const userConfig = userFile.data;
+
+    if (this.virtualGlobal) {
+      const userAuthPath = this.userSpace.userAuthPath(userId);
+      const filteredGlobalProviders: Record<string, StoredProviderEntry> = {};
+      for (const [id, entry] of Object.entries(this.virtualGlobal.providers)) {
+        // 若该条目只是内置供应商的代理重定向，且用户已配置个人凭据，则保留直连官方上游
+        const isBuiltInProxyOverride = !entry.api && !(entry.models && entry.models.length > 0);
+        if (isBuiltInProxyOverride && readStoredCredential(id, userAuthPath)) {
+          continue;
+        }
+        filteredGlobalProviders[id] = entry;
+      }
+      const mergedProviders = {
+        ...filteredGlobalProviders,
+        ...(userConfig.providers ?? {}),
+      };
+      if (Object.keys(mergedProviders).length === 0) return null;
+      const merged: ModelsConfig = {
+        ...(this.virtualGlobal.defaultModel ? { defaultModel: this.virtualGlobal.defaultModel } : {}),
+        providers: mergedProviders,
+      };
+      const mergedPath = this.userSpace.mergedModelsPath(userId);
+      await writeJsonAtomic(mergedPath, merged, 0o600);
+      return mergedPath;
+    }
+
+    const globalPath = this.userSpace.globalModelsPath();
+    const globalFile = await readJsonStrict<ModelsConfig>(globalPath, "全局 models.json");
+    const globalConfig = globalFile.data;
     const hasUserProviders = Boolean(userConfig.providers && Object.keys(userConfig.providers).length > 0);
     const hasGlobalProviders = Boolean(globalConfig.providers && Object.keys(globalConfig.providers).length > 0);
 
@@ -335,14 +407,16 @@ export class PiConfigService implements GlobalModelCatalog {
 
   /** 全局配置指定的默认模型（"provider/modelId"），未配置返回 null */
   async getGlobalDefaultModel(): Promise<{ provider: string; id: string } | null> {
-    const { data: config } = await readJsonStrict<ModelsConfig>(this.userSpace.globalModelsPath(), "全局 models.json");
-    if (!config.defaultModel) return null;
-    const slash = config.defaultModel.indexOf("/");
-    if (slash <= 0 || slash === config.defaultModel.length - 1) {
-      console.warn(`[config] defaultModel 格式错误（应为 provider/modelId）: ${config.defaultModel}`);
+    const rawDefault = this.virtualGlobal
+      ? this.virtualGlobal.defaultModel
+      : (await readJsonStrict<ModelsConfig>(this.userSpace.globalModelsPath(), "全局 models.json")).data.defaultModel;
+    if (!rawDefault) return null;
+    const slash = rawDefault.indexOf("/");
+    if (slash <= 0 || slash === rawDefault.length - 1) {
+      console.warn(`[config] defaultModel 格式错误（应为 provider/modelId）: ${rawDefault}`);
       return null;
     }
-    return { provider: config.defaultModel.slice(0, slash), id: config.defaultModel.slice(slash + 1) };
+    return { provider: rawDefault.slice(0, slash), id: rawDefault.slice(slash + 1) };
   }
 
   /** 管理员/展示用：列出全局模型池（provider 与模型名） */

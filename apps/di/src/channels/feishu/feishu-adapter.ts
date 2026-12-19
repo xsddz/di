@@ -50,6 +50,7 @@ const STREAM_UPDATE_INTERVAL_MS = 1_000;
 const MAX_ATTACHMENTS = 5;
 const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 const MAX_TOTAL_ATTACHMENT_BYTES = 30 * 1024 * 1024;
+const MAX_MESSAGE_SCOPES = 10_000;
 
 function imageMimeType(data: Buffer): string | undefined {
   if (data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
@@ -169,6 +170,11 @@ export class FeishuAdapter implements PlatformAdapter {
   private rememberScope(messageId: string, scope: ConversationScope): void {
     const now = Date.now();
     for (const [id, item] of this.messageScopes) if (item.expiresAt <= now) this.messageScopes.delete(id);
+    while (this.messageScopes.size >= MAX_MESSAGE_SCOPES) {
+      const oldest = this.messageScopes.keys().next().value as string | undefined;
+      if (!oldest) break;
+      this.messageScopes.delete(oldest);
+    }
     this.messageScopes.set(messageId, { scope, expiresAt: now + 24 * 60 * 60 * 1000 });
   }
 
@@ -373,10 +379,19 @@ export class FeishuAdapter implements PlatformAdapter {
         text: error instanceof Error ? error.message : String(error),
       };
     }
-    await this.channel.updateCard(
-      event.messageId,
-      buildFeishuCard(result, Date.now() - startedAt),
-    );
+    const parts = splitOutgoingMessage(result);
+    const cards = parts.map((part) => buildFeishuCard(part, part.status ? Date.now() - startedAt : undefined));
+    let startIndex = 0;
+    try {
+      await this.channel.updateCard(event.messageId, cards[0]!);
+      startIndex = 1;
+    } catch (error) {
+      console.error(`${this.logTag} 更新交互卡片失败 message=${event.messageId}，降级为新回复:`, error);
+    }
+    for (let index = startIndex; index < cards.length; index++) {
+      const sent = await this.channel.send(event.chatId, { card: cards[index]! }, { replyTo: event.messageId });
+      this.rememberScope(sent.messageId, conversationScope);
+    }
   }
 
   private requestSecret(message: NormalizedMessage, request: SecretInputRequest): Promise<string> {

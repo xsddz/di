@@ -4,13 +4,13 @@
  * 读取路径：用户 auth.json → 全局 auth.json
  * 写入路径：只写用户 auth.json（modify 是唯一写入口，串行化）
  */
-import { readStoredCredential } from "@earendil-works/pi-coding-agent";
-import type {
-  AuthOperationOptions,
-  Credential,
-  CredentialInfo,
-  CredentialStore,
-} from "@earendil-works/pi-ai";
+import {
+  readStoredCredential,
+  type AuthOperationOptions,
+  type Credential,
+  type CredentialInfo,
+  type CredentialStore,
+} from "../sdk/pi-sdk.js";
 import { randomUUID } from "node:crypto";
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
@@ -39,7 +39,8 @@ export class PiCredentialStore implements CredentialStore {
 
   constructor(
     private readonly userAuthPath: string,
-    private readonly globalAuthPath: string,
+    private readonly globalAuthPath?: string,
+    private readonly ephemeralFallback?: (providerId: string) => Credential | undefined,
   ) {}
 
   /** 串行化所有写操作，避免并发读-改-写竞争 */
@@ -52,7 +53,8 @@ export class PiCredentialStore implements CredentialStore {
   async read(providerId: string, _options?: AuthOperationOptions): Promise<Credential | undefined> {
     return (
       readStoredCredential(providerId, this.userAuthPath) ??
-      readStoredCredential(providerId, this.globalAuthPath)
+      (this.globalAuthPath ? readStoredCredential(providerId, this.globalAuthPath) : undefined) ??
+      this.ephemeralFallback?.(providerId)
     );
   }
 
@@ -74,8 +76,8 @@ export class PiCredentialStore implements CredentialStore {
       const user = await readAuthFile(this.userAuthPath);
       const current =
         user[providerId] ??
-        // 兜底凭证可被升级为用户凭证：以全局值为初始值
-        readStoredCredential(providerId, this.globalAuthPath);
+        // 兜底凭证可被升级为用户凭证；但临时代理 Token 绝不写入用户 auth.json
+        (this.globalAuthPath ? readStoredCredential(providerId, this.globalAuthPath) : undefined);
       const next = await fn(current);
       if (next === undefined) return current; // undefined 表示保持不变
       user[providerId] = next;

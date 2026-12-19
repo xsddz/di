@@ -1,6 +1,6 @@
 # pi Agent Backend 集成映射
 
-本文记录当前 `@earendil-works/pi-coding-agent` 0.84.4 如何支撑 DI 的 [Agent Backend 协议](../protocols/agent-backend.md)，用于 pi 升级、行为回归和未来替换评估。
+本文记录当前 `@earendil-works/pi-coding-agent` 1.10.0 如何支撑 DI 的 [Agent Backend 协议](../protocols/agent-backend.md)，用于 pi 升级、行为回归和未来替换评估。
 
 > 本文是实现映射，不是稳定协议。pi API 或文件格式变化时应更新本文；Core 对 backend 的要求以协议文档为准。
 
@@ -12,6 +12,7 @@
 |------|------|
 | `ports/agent/agent-backend.ts` | Core 使用的 `AgentBackend` 与用户绑定 `UserAgentRuntime` 接口 |
 | `ports/agent/types.ts` | capability、认证、模型、会话和对话 DTO |
+| `infrastructure/pi/sdk/pi-sdk.ts` | 全仓唯一的 `@earendil-works/*` 防腐蚀适配层（Anti-Corruption Gateway），收口全部运行时导入与类型 |
 | `infrastructure/pi/agent/pi-agent-backend.ts` | pi runtime 缓存、队列、session、模型、思考、scope、认证、设置、资源命令和统计 |
 | `infrastructure/pi/agent/pi-user-agent-runtime.ts` | 将多用户 pi 实现绑定为不可跨用户调用、可失效的用户 runtime handle |
 | `infrastructure/pi/config/PiConfigService` | `ModelRuntime` 创建、全局/用户模型合并、默认模型；明确属于 pi implementation |
@@ -20,7 +21,7 @@
 | `application/CoreService` | 纯 Port 驱动的身份、命令/聊天路由和结构化 action 分发 |
 | `infrastructure/pi/PiService` | 默认 pi composition root，组装 pi Agent、Provider、Config 与 CoreService |
 
-渠道 Adapter、application、domain 和 ports 均不直接依赖 pi；架构测试会阻止越层导入。替换实现可直接组装 `CoreService`，也可在渐进迁移时通过 `PiServiceOptions.backend` 替换 Agent。当前非 pi 参考验证实现与迁移边界见 [OpenAI-compatible Backend](./openai-compatible.md)；它不作为产品 Backend 开放。
+渠道 Adapter、application、domain 和 ports 均不直接依赖 pi；架构测试（`packages/core/test/architecture.test.ts`）强制所有 `@earendil-works/*` 导入仅存在于 `infrastructure/pi/sdk/`，且禁止在 `infrastructure/pi/` 内使用 `as unknown as` 绕过类型检查。替换实现可直接组装 `CoreService`，也可在渐进迁移时通过 `PiServiceOptions.backend` 替换 Agent。当前非 pi 参考验证实现与迁移边界见 [OpenAI-compatible Backend](./openai-compatible.md)；它不作为产品 Backend 开放。
 
 ## 二、Runtime 创建映射
 
@@ -41,14 +42,14 @@ createAgentSessionRuntime()
 - session 目录按 `user + conversation scope` 隔离；默认 scope 保持旧 sessions 路径兼容，direct/group/thread 使用 scope 哈希子目录；
 - 自定义 provider 模型显式传给 session，避免 `unknown/unknown`；
 - 同名 read/edit/write 用户 Home 边界工具和 `deliver_file` 通过 `customTools` 注入；
--内置工具集合遵循 pi 0.84.4：未配置时为 read/bash/edit/write，用户 `settings.json.defaultTools` 可选择全部八种内置工具；同名 Home 文件工具覆盖也遵循该设置；
+- 内置工具集合遵循 pi 1.10.0：未配置时为 read/bash/edit/write，用户 `settings.json.defaultTools` 可选择全部内置工具（并支持 `+name` / `-name` 增量修饰符）；同名 Home 文件工具覆盖也遵循 `settingsManager.getDefaultTools()` 解析后的结果；
 - runtime 替换由 `AgentSessionRuntime` 管理。
 
 ## 三、能力映射
 
 ### 3.1 对话与生命周期
 
-| DI 能力 | pi 0.84.4 API | 关键语义 |
+| DI 能力 | pi 1.10.0 API | 关键语义 |
 |---------|---------------|----------|
 | prompt | `AgentSession.prompt()` | 默认扩展资源命令；普通聊天显式关闭，已验证命令时开启 |
 | 流式进度 | `AgentSession.subscribe()` | `message_update/text_delta` 转为完整正文快照 |
@@ -79,11 +80,11 @@ createAgentSessionRuntime()
 | 导出 | `exportToHtml()`、`exportToJsonl()` |
 | 导入 | `AgentSessionRuntime.importFromJsonl()` |
 
-`branchSummary.skipPrompt` 在 0.84.4 只有公开 getter，没有公开 setter，因此 DI `/settings` 不修改该项。
+`branchSummary.skipPrompt` 在 1.10.0 只有公开 getter，没有公开 setter，因此 DI `/settings` 不修改该项。
 
 ### 3.3 模型与思考
 
-| DI 行为 | pi API | 0.84.4 语义 |
+| DI 行为 | pi API | 1.10.0 语义 |
 |---------|--------|-------------|
 | 当前模型 | `session.model` | 当前活动 session 模型 |
 | 当前 session 切换 | `setModel(model, { persist: false })` | 不修改默认模型 |
@@ -153,7 +154,7 @@ createAgentSessionRuntime()
 
 权威总计使用 `AgentSession.getSessionStats()`。provider/model 归因和 cache re-billed 需要读取公开 `SessionManager.getEntries()`。
 
-pi 0.84.4 内部存在 `getUsageCostBreakdown()`、`computeCacheWaste()`，但未从包 exports 公开；DI 不导入私有路径，而是按相同 0.84.4 展示公式做只读投影，并通过测试防止口径漂移。
+pi 1.10.0 内部存在 `getUsageCostBreakdown()`、`computeCacheWaste()`，但未从包 exports 公开；DI 不导入私有路径，而是按相同 1.10.0 展示公式做只读投影（含 `pi 1.8.0+` 引入的 `UsageEntry`），并通过 `packages/core/test/pi-sdk-contract.test.ts` 防止口径漂移。同时 `/tree` 节点标签已适配 `pi 0.87.0+` 新增的 `context_edit` 与 `usage` 条目类型。
 
 ## 四、文件格式依赖
 
@@ -195,8 +196,8 @@ DI `/provider`、`/admin`、远程 `/abort` 是 pi 缺失的服务能力。
 
 升级 pi 时重点检查：
 
-1. `PiAgentBackend.SessionLike` 对 `AgentSession` 结构的投影；
-2. `AgentSessionRuntime` 的 session 替换和 dispose 行为；
+1. `infrastructure/pi/sdk/pi-sdk.ts` 单一导入与类型适配层（已移除旧版 `SessionLike` 与 `as unknown as` 绕过，直接依赖 pi 官方 `AgentSession` 类型）；
+2. `AgentSessionRuntime` 的 session 替换（`switchSession`/`fork`/`newSession`/`importFromJsonl` 须保持自定义 `sessionsDir`）和 `dispose()`（自动等待凭据写入完成）；
 3. `runtime.services` 中 `modelRuntime/settingsManager/resourceLoader`；
 4. `AgentSessionEvent` 的 `message_update` 与 tool event；
 5. `SessionEntry`、Assistant usage、`responseModel` 和时间戳；
@@ -221,16 +222,28 @@ DI `/provider`、`/admin`、远程 `/abort` 是 pi 缺失的服务能力。
 | SettingsManager | 中高 | 白名单设置即时/持久化效果 |
 | credential store contract | 很高 | 用户优先、全局兜底、写用户层 |
 
-## 八、升级流程
+## 八、升级流程（低成本日常升级）
 
-1. 固定目标 pi 版本并阅读完整 release notes/API 文档；
-2. 对照“直接耦合点”和升级矩阵检查类型与行为；
-3. 运行 TypeScript build；
-4. 运行 Agent Backend 协议符合性测试；
-5. 运行 pi 专属 fixture：settings/models/auth/session；
-6. 与 pi TUI 同名命令做行为快照对比；
-7. 验证多用户隔离、abort、文件确认和 secret redaction；
-8. 更新本文版本、差异和已知限制后再发布。
+全仓 pi 导入已收口在 `packages/core/src/infrastructure/pi/sdk/pi-sdk.ts`，且配备了自动化升级契约测试与架构门禁，未来升级无需大动干戈：
+
+1. **升级依赖**：修改 `packages/core/package.json` 中的 `@earendil-works/pi-ai`、`@earendil-works/pi-coding-agent`（及对应的 `typebox` 版本），执行 `pnpm install` 并通读目标版本的 `CHANGELOG.md` Breaking Changes；
+2. **编译收口**：运行 `pnpm typecheck`；所有导出符号或签名变化会直接暴露在 `pi-sdk.ts` 及对应实现点，优先在 `infrastructure/pi/sdk/` 内吸收差异；
+3. **自动回归**：依次运行架构测试、升级契约测试、Core 与集成测试：
+   ```bash
+   pnpm test
+   ```
+   其中 `packages/core/test/architecture.test.ts` 校验边界不回退，`packages/core/test/pi-sdk-contract.test.ts` 覆盖 §7 升级影响矩阵（模型持久化/思考等级/scope/安全设置/资源发现/reload/shell/树节点/导入导出/统计口径）；
+4. **单文件二进制验证**：执行 `pnpm test:binary`，确认 Bun `--compile`（带 `--no-compile-autoload-bunfig --no-compile-autoload-dotenv`）打包与运行时外部 TypeScript Extension 加载无回归；
+5. **同步文档**：更新本文及 README 中的 pi 版本号与变更记录。
+
+### 0.84.4 → 1.10.0 升级记录
+
+- **单一适配层与强类型**：收口全部 `@earendil-works/*` 导入至 `infrastructure/pi/sdk/pi-sdk.ts`，移除 `SessionLike` 与全部 `as unknown as` 绕过；
+- **SessionEntry 扩展**：适配 `0.87.0` 新增的 `context_edit` 与 `1.8.0` 新增的 `usage` 条目（树标签与费用拆分与 `getSessionStats()` 对齐）；
+- **Session 目录保持**：确认 `SessionManager.open(path, sessionsDir, cwd)` 显式传递 `sessionsDir`，兼容 `1.8.0` 变更；
+- **`defaultTools` 增量修饰符**：`settingsManager.getDefaultTools()` 已返回解析后的工具列表，Home 边界工具覆盖自动兼容 `+name`/`-name`；
+- **内置 Provider 变更备注**：`1.0.3` 将 Azure 内置 Provider ID 由 `azure-openai-responses` 改为 `azure`，`1.8.0` 将 OpenRouter chat 图像 API 更名为 `openrouter-chat-images`；DI 动态透传内置 Provider，无硬编码依赖；
+- **Bun 单文件隔离**：构建参数增加 `--no-compile-autoload-bunfig --no-compile-autoload-dotenv`，避免运行目录意外 `.env` 覆盖 DI 的 `daemon.env`。
 
 ## 九、替换 pi 的评估
 

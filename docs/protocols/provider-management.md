@@ -91,4 +91,4 @@ pi 实现位于：
 packages/core/src/infrastructure/pi/provider/pi-provider-service.ts
 ```
 
-它将稳定 `protocol` 映射到 pi 0.84.4 `models.json` 的 `api` 字段，并使用 pi `ModelRuntime` 验证内置供应商、认证状态和最终配置。该映射属于 infrastructure，不属于 Core 协议。
+它将稳定 `protocol` 映射到 pi 1.10.0 `models.json` 的 `api` 字段，并使用 pi `ModelRuntime` 验证内置供应商、认证状态和最终配置。该映射属于 infrastructure，不属于 Core 协议。

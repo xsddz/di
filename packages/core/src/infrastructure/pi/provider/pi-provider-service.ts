@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileS
 import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import { dirname, join } from "node:path";
-import type { Api, Credential } from "@earendil-works/pi-ai";
+import type { Api, Credential } from "../sdk/pi-sdk.js";
 import type {
   ProviderDraft,
   ProviderInfo,
