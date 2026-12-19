@@ -123,6 +123,13 @@ export interface DirectShellResult {
   excludeFromContext: boolean;
 }
 
+/** 对话流式推进时的阶段元信息（思考 / 工具调用 / 正文输出）。 */
+export interface ChatProgressMeta {
+  stage?: "thinking" | "tool" | "responding";
+  label?: string;
+  detail?: string;
+}
+
 export interface ChatReply {
   text: string;
   aborted: boolean;

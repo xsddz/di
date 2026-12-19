@@ -5,6 +5,7 @@
  * 渠道（飞书 Adapter、CLI）只与本类交互，不触碰底层组件。
  */
 import type {
+  ActionButton,
   ChannelInstanceProfile,
   ConversationScope,
   IncomingAttachment,
@@ -180,9 +181,39 @@ export class CoreService {
         );
         await this.userSpace.ensureHome(initialized.user.userId);
         if (profile) await this.userSpace.applyInstanceProfile(initialized.user.userId, profile);
+        let defaultModelText: string | undefined;
+        if (this.chat.capabilities.models.selection) {
+          try {
+            const runtime = await this.chat.openUserRuntime({
+              userId: initialized.user.userId,
+              workspaceDir: this.userSpace.workspace(initialized.user.userId),
+              agentDir: this.userSpace.agentDir(initialized.user.userId),
+              conversationScope: message.conversationScope,
+              preferredDefaultModel: profile?.defaultModel,
+            });
+            const models = await runtime.listModels();
+            const active = models.find((m) => m.current) ?? models[0];
+            if (active) defaultModelText = `${active.provider}/${active.id}`;
+          } catch {
+            // 尚未配置全局模型时忽略，不阻断初始化
+          }
+        }
+        const quickButtons: ActionButton[] = [
+          ...(this.chat.capabilities.models.selection
+            ? [{ label: "切换模型", action: "model.picker", value: "open", style: "default" as const }]
+            : []),
+          { label: "查看常用命令", action: "command.help", value: "open", style: "default" as const },
+        ];
         return {
           title: "初始化完成",
-          text: `账号 ${initialized.identity.accountName} 已创建，可以开始使用。`,
+          text: [
+            `账号 \`${initialized.identity.accountName}\` 已创建，直接发送消息即可开始对话。`,
+            defaultModelText
+              ? `- 当前模型：\`${defaultModelText}\``
+              : "- 尚未配置默认模型，可联系管理员配置或发送 `/provider` 自行接入。",
+          ].join("\n"),
+          fallbackText: `账号 ${initialized.identity.accountName} 已创建，可以开始使用。`,
+          ...(quickButtons.length > 0 ? { interaction: { type: "actions" as const, buttons: quickButtons } } : {}),
         };
       } catch (error) {
         return {
@@ -310,6 +341,40 @@ export class CoreService {
     const execute = (command: string, commandContext?: PlatformRequestContext) =>
       this.command.execute(user, command, commandContext, conversationScope, preferredDefaultModel);
     switch (action) {
+      case "chat.abort": {
+        if (!this.chat.capabilities.conversation.abort) {
+          return { title: "能力不支持", text: `当前 Agent Backend（${this.chat.id}）不支持中止请求。` };
+        }
+        const runtime = await this.chat.openUserRuntime({
+          userId: user.userId,
+          workspaceDir: this.userSpace.workspace(user.userId),
+          agentDir: this.userSpace.agentDir(user.userId),
+          conversationScope,
+          preferredDefaultModel,
+        });
+        const aborted = await runtime.abort();
+        if (aborted.aborted) {
+          return {
+            title: "中止请求",
+            text: "已发送停止信号。",
+            suppressUpdate: true,
+          };
+        }
+        return {
+          title: "中止请求",
+          text: aborted.clearedQueuedRequests
+            ? "当前没有生成中的请求；已取消尚未开始的等待请求。"
+            : "当前没有正在生成或等待中的请求。",
+        };
+      }
+      case "command.help":
+        return execute("/help");
+      case "session.info":
+        return execute("/session");
+      case "session.resume.picker":
+        return execute("/resume");
+      case "settings.open":
+        return execute("/settings");
       case "model.picker":
         return execute("/model");
       case "model.select":
@@ -340,10 +405,15 @@ export class CoreService {
         };
       case "file.delivery.confirm": {
         try {
+          await context?.onProgress?.({
+            text: "正在校验并发送文件…",
+            status: { state: "processing", label: "发送中" },
+          }).catch(() => undefined);
           const attachment = await this.fileDelivery.confirm(user.userId, value);
           return {
             title: "发送文件",
-            text: `已发送：${attachment.name}`,
+            text: `已发送：\`${attachment.name}\``,
+            fallbackText: `已发送：${attachment.name}`,
             attachments: [attachment],
           };
         } catch (error) {
@@ -586,12 +656,19 @@ export class CoreService {
         return { title: "能力不支持", text: `当前 Agent Backend（${runtime.backendId}）不支持直接 Shell。` };
       }
       let snapshot = "";
+      const stopInteraction = runtime.capabilities.conversation.abort
+        ? {
+            type: "actions" as const,
+            buttons: [{ label: "停止执行", action: "chat.abort", value: "abort", style: "default" as const }],
+          }
+        : undefined;
       const result = await runtime.executeShell(command, excludeFromContext, context?.onProgress
         ? async (chunk) => {
             snapshot += chunk;
             await context.onProgress?.({
               text: formatTerminalBlock(command, snapshot.trimEnd() || "（等待输出…）"),
               status: { state: "processing", label: "执行中" },
+              ...(stopInteraction ? { interaction: stopInteraction } : {}),
             });
           }
         : undefined);
@@ -636,13 +713,24 @@ export class CoreService {
         preferredDefaultModel,
         ephemeral,
       });
+      const stopInteraction = runtime.capabilities.conversation.abort
+        ? {
+            type: "actions" as const,
+            buttons: [{ label: "停止生成", action: "chat.abort", value: "abort", style: "default" as const }],
+          }
+        : undefined;
       const reply = await runtime.chat(
         prompt,
         context?.onProgress
-          ? (partialText) =>
+          ? (partialText, meta) =>
               context.onProgress?.({
                 text: partialText,
-                status: { state: "processing", label: "生成中" },
+                status: {
+                  state: "processing",
+                  label: meta?.label || "生成中",
+                  ...(meta?.detail ? { detail: meta.detail } : {}),
+                },
+                ...(stopInteraction ? { interaction: stopInteraction } : {}),
               }) ?? Promise.resolve()
           : undefined,
         images,

@@ -1,13 +1,13 @@
 import type { ConversationScope } from "../platform/types.js";
 import type {
-  AbortResult, AgentBackendCapabilities, BackendAuthEvent, BackendAuthPrompt, BackendImageInput, ChatReply,
+  AbortResult, AgentBackendCapabilities, BackendAuthEvent, BackendAuthPrompt, BackendImageInput, ChatProgressMeta, ChatReply,
   CompactResultInfo, DirectShellResult, ExportResultInfo, ForkPointInfo, ForkResultInfo, LoginMethodInfo, ModelInfo, ModelScopeInfo,
   ResourceCommandInfo, SafeSettingKey, SafeSettingsInfo, SavedSessionInfo, SessionStatsInfo, SessionStatusInfo,
   StoredCredentialInfo, ThinkingInfo, ThinkingLevel, TreeNavigateResultInfo, TreePointInfo,
 } from "./types.js";
 
 export interface ConversationPort {
-  chat(text: string, onProgress?: (text: string) => Promise<void>, images?: BackendImageInput[], expandPromptTemplates?: boolean): Promise<ChatReply>;
+  chat(text: string, onProgress?: (text: string, meta?: ChatProgressMeta) => Promise<void>, images?: BackendImageInput[], expandPromptTemplates?: boolean): Promise<ChatReply>;
   executeShell(command: string, excludeFromContext: boolean, onProgress?: (text: string) => Promise<void>): Promise<DirectShellResult>;
   abort(): Promise<AbortResult>;
   compact(instructions?: string): Promise<CompactResultInfo>;

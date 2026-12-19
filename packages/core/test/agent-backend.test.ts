@@ -712,6 +712,95 @@ test("IdentityService.resolveUserReference and CoreService.executeAsk enforce st
     });
     assert.equal(ok.title, "会话信息");
     assert.match(ok.text, /内存会话/);
+    assert.match(ok.text, /gw\/claude-sonnet-4-5/);
+  } finally {
+    await service.shutdown();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("v0.1.11 UX polish: /init onboarding buttons, /help quick console, grouped /provider list, and chat.abort", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "di-v0111-ux-test-"));
+  const service = new PiService({ dataDir, sessionMode: "memory" });
+  try {
+    await service.admin.setCustomProvider({
+      id: "gw",
+      baseUrl: "https://gw.example.com/v1",
+      protocol: "openai-completions",
+      models: [{ id: "gpt-6-luna" }],
+    });
+    await service.admin.setApiKey("gw", "sk-test");
+    await service.admin.setDefaultModel("gw/gpt-6-luna");
+
+    // 1. /init shows current default model + quick onboarding buttons
+    const initReply = await service.handleChannelMessage({
+      type: "text",
+      platform: "feishu",
+      channelInstanceId: "bot1",
+      platformUserId: "ou_newbie",
+      displayName: "Newbie",
+      text: "/init newbie",
+    });
+    assert.equal(initReply.title, "初始化完成");
+    assert.match(initReply.text, /newbie.*已创建/);
+    assert.match(initReply.text, /gw\/gpt-6-luna/);
+    assert.equal(initReply.interaction?.type, "actions");
+    assert.deepEqual(
+      initReply.interaction.buttons.map((b) => b.action),
+      ["model.picker", "command.help"],
+    );
+
+    // 2. Clicking command.help returns /help with quick console buttons
+    const helpReply = await service.handleChannelMessage({
+      type: "interaction",
+      platform: "feishu",
+      channelInstanceId: "bot1",
+      platformUserId: "ou_newbie",
+      action: "command.help",
+      value: "open",
+    });
+    assert.equal(helpReply.title, "支持的命令");
+    assert.match(helpReply.text, /对话历史节点/);
+    assert.doesNotMatch(helpReply.text, /--confirm/);
+    assert.equal(helpReply.interaction?.type, "actions");
+    assert.ok(helpReply.interaction.buttons.some((b) => b.action === "model.picker"));
+    assert.ok(helpReply.interaction.buttons.some((b) => b.action === "session.info"));
+    assert.ok(helpReply.interaction.buttons.some((b) => b.action === "settings.open"));
+
+    // 3. Clicking session.info shows current model in 概况
+    const sessionReply = await service.handleChannelMessage({
+      type: "interaction",
+      platform: "feishu",
+      channelInstanceId: "bot1",
+      platformUserId: "ou_newbie",
+      action: "session.info",
+      value: "open",
+    });
+    assert.equal(sessionReply.title, "会话信息");
+    assert.match(sessionReply.text, /模型：`gw\/gpt-6-luna`/);
+
+    // 4. /provider summarizes unconfigured built-ins instead of flooding the card
+    const providerReply = await service.handleChannelMessage({
+      type: "text",
+      platform: "feishu",
+      channelInstanceId: "bot1",
+      platformUserId: "ou_newbie",
+      text: "/provider",
+    });
+    assert.match(providerReply.text, /另有 \d+ 个内置供应商可直接接入/);
+
+    // 5. Idle chat.abort returns clean non-suppressed message
+    const abortIdle = await service.handleChannelMessage({
+      type: "interaction",
+      platform: "feishu",
+      channelInstanceId: "bot1",
+      platformUserId: "ou_newbie",
+      action: "chat.abort",
+      value: "abort",
+    });
+    assert.equal(abortIdle.title, "中止请求");
+    assert.equal(abortIdle.suppressUpdate, undefined);
+    assert.match(abortIdle.text, /当前没有正在生成或等待中的请求/);
   } finally {
     await service.shutdown();
     await rm(dataDir, { recursive: true, force: true });

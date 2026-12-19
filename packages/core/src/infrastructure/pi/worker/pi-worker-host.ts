@@ -268,8 +268,8 @@ export async function runPiWorker(options: RunPiWorkerOptions = {}): Promise<voi
         return runtime.chat(
           String(p.text ?? ""),
           wantProgress
-            ? async (snapshot: string) => {
-                send({ kind: "event", requestId: id, event: "progress", payload: { text: snapshot } });
+            ? async (snapshot: string, meta) => {
+                send({ kind: "event", requestId: id, event: "progress", payload: { text: snapshot, ...(meta ? { meta } : {}) } });
               }
             : undefined,
           p.images as BackendImageInput[] | undefined,

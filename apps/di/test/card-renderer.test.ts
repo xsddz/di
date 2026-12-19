@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildFeishuCard, buildRequestInputCard, buildSecretInputCard, MAX_CARD_MARKDOWN_CHARS, splitOutgoingMessage } from "../src/channels/feishu/card-renderer.js";
+import { buildFeishuCard, buildPendingCard, buildRequestInputCard, buildSecretInputCard, MAX_CARD_MARKDOWN_CHARS, splitOutgoingMessage } from "../src/channels/feishu/card-renderer.js";
 
 test("Feishu final replies split without losing text and keep controls on the last card", () => {
   const text = `${"a".repeat(MAX_CARD_MARKDOWN_CHARS - 100)}\n\n${"b".repeat(500)}`;
@@ -193,4 +193,49 @@ test("Feishu picker cards render footer action buttons and shell cards format st
   assert.equal(errorCard.body.elements[0]?.tag, "div");
   assert.equal(errorCard.body.elements[0]?.text?.text_size, "heading-4");
   assert.equal(errorCard.body.elements[0]?.text?.text_color, "red");
+});
+
+test("Feishu fence-aware splitting preserves code blocks across cards and pending cards expose task-specific stop controls", () => {
+  const codeLine = "const x = '1234567890';\n";
+  const bigCode = `\`\`\`ts\n${codeLine.repeat(Math.ceil((MAX_CARD_MARKDOWN_CHARS + 400) / codeLine.length))}\`\`\``;
+  const parts = splitOutgoingMessage({ title: "AI 助手", text: bigCode });
+  assert.equal(parts.length, 2);
+  assert.match(parts[0]!.text, /^```ts\n/);
+  assert.match(parts[0]!.text, /\n```$/);
+  assert.match(parts[1]!.text, /^```ts\n/);
+  assert.match(parts[1]!.text, /\n```$/);
+
+  const shellPending = buildPendingCard({
+    text: "正在执行命令…",
+    label: "执行中",
+    abortable: true,
+    stopLabel: "停止执行",
+  }) as { body: { elements: Array<{ tag: string; content?: string; text?: { content: string }; columns?: Array<{ elements: Array<{ text: { content: string }; behaviors: Array<{ value: { action: string; value: string } }> }> }> }> } };
+  assert.equal(shellPending.body.elements[0]?.content, "正在执行命令…");
+  const stopRow = shellPending.body.elements.find((el) => el.tag === "column_set");
+  assert.equal(stopRow?.columns?.[0]?.elements[0]?.text.content, "停止执行");
+  assert.deepEqual(stopRow?.columns?.[0]?.elements[0]?.behaviors[0]?.value, {
+    action: "chat.abort",
+    value: "abort",
+  });
+  const statusDiv = shellPending.body.elements.find((el) => el.tag === "div");
+  assert.equal(statusDiv?.text?.content, "执行中");
+
+  const compactPending = buildPendingCard({
+    text: "正在压缩会话上下文…",
+    label: "压缩中",
+    abortable: false,
+  }) as { body: { elements: Array<{ tag: string }> } };
+  assert.equal(compactPending.body.elements.some((el) => el.tag === "column_set"), false);
+
+  const authSecret = buildSecretInputCard({
+    purpose: "api_key",
+    providerId: "openai",
+    title: "OpenAI API Key",
+    message: "Enter key",
+  }) as { body: { elements: Array<{ tag: string; text?: { content: string; text_size?: string; text_color?: string } }> } };
+  assert.equal(authSecret.body.elements[0]?.tag, "div");
+  assert.equal(authSecret.body.elements[0]?.text?.content, "OpenAI API Key");
+  assert.equal(authSecret.body.elements[0]?.text?.text_size, "notation");
+  assert.equal(authSecret.body.elements[0]?.text?.text_color, "grey");
 });

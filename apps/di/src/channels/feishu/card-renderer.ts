@@ -2,9 +2,34 @@ import type { ActionButton, OutgoingMessage, RequestInputRequest, SecretInputReq
 
 export const MAX_CARD_MARKDOWN_CHARS = 28_000;
 
+interface OpenFence {
+  marker: string;
+  lang: string;
+}
+
+/** 追踪 Markdown 代码围栏开闭状态，供流式截断与超长分卡保持代码块完整。 */
+function findOpenFence(text: string): OpenFence | undefined {
+  let open: OpenFence | undefined;
+  for (const line of text.split("\n")) {
+    const match = line.match(/^(`{3,}|~{3,})(.*)$/);
+    if (!match) continue;
+    const marker = match[1]!;
+    const rest = match[2]!.trim();
+    if (!open) {
+      open = { marker, lang: rest };
+    } else if (marker[0] === open.marker[0] && marker.length >= open.marker.length && rest === "") {
+      open = undefined;
+    }
+  }
+  return open;
+}
+
 function truncateMarkdown(text: string): string {
   if (text.length <= MAX_CARD_MARKDOWN_CHARS) return text;
-  return `${text.slice(0, MAX_CARD_MARKDOWN_CHARS)}\n\n> 正在生成较长内容，最终结果将分卡发送。`;
+  const clipped = text.slice(0, MAX_CARD_MARKDOWN_CHARS);
+  const open = findOpenFence(clipped);
+  const closed = open ? `${clipped}\n${open.marker}` : clipped;
+  return `${closed}\n\n> 正在生成较长内容，最终结果将分卡发送。`;
 }
 
 function escapeInline(text: string): string {
@@ -16,12 +41,21 @@ function splitText(text: string, limit: number): string[] {
   const parts: string[] = [];
   let remaining = text;
   while (remaining.length > limit) {
-    const candidate = remaining.slice(0, limit);
+    const reserve = 24;
+    const effectiveLimit = Math.max(64, limit - reserve);
+    const candidate = remaining.slice(0, effectiveLimit);
     const paragraph = candidate.lastIndexOf("\n\n");
     const line = candidate.lastIndexOf("\n");
-    const boundary = paragraph >= Math.floor(limit * 0.5) ? paragraph : line >= Math.floor(limit * 0.7) ? line : limit;
-    parts.push(remaining.slice(0, boundary).trimEnd());
-    remaining = remaining.slice(boundary).trimStart();
+    const boundary = paragraph >= Math.floor(effectiveLimit * 0.5)
+      ? paragraph
+      : line >= Math.floor(effectiveLimit * 0.7)
+        ? line
+        : effectiveLimit;
+    const rawChunk = remaining.slice(0, boundary).trimEnd();
+    const open = findOpenFence(rawChunk);
+    parts.push(open ? `${rawChunk}\n${open.marker}` : rawChunk);
+    const tail = remaining.slice(boundary).trimStart();
+    remaining = open && tail ? `${open.marker}${open.lang}\n${tail}` : tail;
   }
   if (remaining) parts.push(remaining);
   return parts;
@@ -265,8 +299,17 @@ export function buildSecretInputCard(request: SecretInputRequest): object {
       vertical_spacing: "8px",
       elements: [
         {
+          tag: "div",
+          text: {
+            tag: "plain_text",
+            content: request.title,
+            text_size: "notation",
+            text_color: "grey",
+          },
+        },
+        {
           tag: "markdown",
-          content: `**${escapeInline(request.title)}**\n\n${escapeInline(request.message)}\n\n> 输入内容仅用于本次认证，不会进入聊天消息或 Agent 上下文。`,
+          content: `${escapeInline(request.message)}\n\n> 输入内容仅用于本次认证，不会进入聊天消息或 Agent 上下文。`,
           text_size: "normal",
         },
         {
@@ -367,8 +410,17 @@ export function buildRequestInputCard(request: RequestInputRequest): object {
       vertical_spacing: "8px",
       elements: [
         {
+          tag: "div",
+          text: {
+            tag: "plain_text",
+            content: request.title,
+            text_size: "notation",
+            text_color: "grey",
+          },
+        },
+        {
           tag: "markdown",
-          content: `**${escapeInline(request.title)}**\n\n${escapeInline(request.message)}\n\n> 此输入只用于当前认证流程，不会作为聊天消息发送。`,
+          content: `${escapeInline(request.message)}\n\n> 此输入只用于当前认证流程，不会作为聊天消息发送。`,
           text_size: "normal",
         },
         inputElement,
@@ -385,10 +437,35 @@ export function buildRequestInputCard(request: RequestInputRequest): object {
   };
 }
 
-/** 收到消息后立即回复的轻量占位卡片，随后由最终结果原地替换 */
-export function buildPendingCard(): object {
+export interface PendingCardHint {
+  text: string;
+  label: string;
+  abortable?: boolean;
+  stopLabel?: string;
+}
+
+/** 收到消息后立即回复的轻量占位卡片，随后由流式或最终结果原地替换 */
+export function buildPendingCard(hint?: PendingCardHint): object {
+  const text = hint?.text ?? "正在思考…";
+  const label = hint?.label ?? "处理中";
+  const abortable = hint?.abortable ?? true;
   return buildFeishuCard({
-    text: "正在思考…",
-    status: { state: "processing", label: "", detail: "请求已接收" },
+    text,
+    status: { state: "processing", label },
+    ...(abortable
+      ? {
+          interaction: {
+            type: "actions",
+            buttons: [
+              {
+                label: hint?.stopLabel ?? "停止生成",
+                action: "chat.abort",
+                value: "abort",
+                style: "default",
+              },
+            ],
+          },
+        }
+      : {}),
   });
 }

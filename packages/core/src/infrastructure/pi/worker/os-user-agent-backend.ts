@@ -37,6 +37,7 @@ import type {
   BackendAuthEvent,
   BackendAuthPrompt,
   BackendImageInput,
+  ChatProgressMeta,
   ChatReply,
   CompactResultInfo,
   DirectShellResult,
@@ -271,7 +272,7 @@ class RemoteUserAgentRuntime implements UserAgentRuntime {
 
   async chat(
     text: string,
-    onProgress?: (text: string) => Promise<void>,
+    onProgress?: (text: string, meta?: ChatProgressMeta) => Promise<void>,
     images?: BackendImageInput[],
     expandPromptTemplates = false,
   ): Promise<ChatReply> {
@@ -288,9 +289,9 @@ class RemoteUserAgentRuntime implements UserAgentRuntime {
         ? {
             onEvent: (event, payload) => {
               if (event !== "progress") return;
-              const snapshot = (payload as { text?: string } | undefined)?.text;
-              if (snapshot) {
-                progressChain = progressChain.then(() => onProgress(snapshot)).catch(() => undefined);
+              const data = payload as { text?: string; meta?: ChatProgressMeta } | undefined;
+              if (data?.text) {
+                progressChain = progressChain.then(() => onProgress(data.text!, data.meta)).catch(() => undefined);
               }
             },
           }

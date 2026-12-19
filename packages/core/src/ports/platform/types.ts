@@ -157,6 +157,8 @@ export interface OutgoingMessage {
   interaction?: MessageInteraction;
   /** 可选出站附件；渠道不支持发送时至少显示正文中的降级提示 */
   attachments?: OutgoingAttachment[];
+  /** 可选：仅用于动作已触发原流式卡片自行更新（如 chat.abort）时，提示渠道跳过覆盖更新。 */
+  suppressUpdate?: boolean;
 }
 
 /** 渠道能力声明，供 daemon、诊断和未来动态降级使用 */
@@ -185,6 +187,8 @@ export interface PlatformCapabilities {
 export interface OutgoingProgress {
   text: string;
   status?: MessageStatus;
+  /** 可选：运行中提供的交互控件（如「停止生成」按钮），最终回复卡片会自动替换移除。 */
+  interaction?: MessageInteraction;
 }
 
 export interface RequestInputOption {

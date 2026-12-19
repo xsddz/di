@@ -32,6 +32,7 @@ import {
 import {
   extractFeishuMessageText,
   feishuConversationScope,
+  feishuPendingCardHint,
   feishuReplyOptions,
   shouldHandleFeishuMessage,
   shouldSendFeishuPendingCard,
@@ -224,7 +225,7 @@ export class FeishuAdapter implements PlatformAdapter {
       try {
         const sent = await this.channel.send(
           message.chatId,
-          { card: buildPendingCard() },
+          { card: buildPendingCard(feishuPendingCardHint(text, mediaResources.length > 0)) },
           this.replyOptions(message),
         );
         cardMessageId = sent.messageId;
@@ -375,6 +376,9 @@ export class FeishuAdapter implements PlatformAdapter {
     }
 
     await progressUpdater.flush();
+    if (result.suppressUpdate) {
+      return;
+    }
     try {
       await this.sendOutgoingAttachments(event.chatId, result, { replyTo: event.messageId });
     } catch (error) {

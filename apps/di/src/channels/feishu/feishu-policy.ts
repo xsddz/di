@@ -55,10 +55,40 @@ export function extractFeishuMessageText(
   return text;
 }
 
-/** 判断消息是否应先发送“正在思考…”占位卡片；纯本地快速命令直接回复。 */
+/** 判断消息是否应先发送占位卡片；纯本地快速命令直接回复。 */
 export function shouldSendFeishuPendingCard(text: string, hasMedia: boolean): boolean {
   if (hasMedia || !text.startsWith("/")) return true;
   if (/^\/(?:compact|export|import|reload|login|skill:)(?:\s|$)/i.test(text)) return true;
   if (/^\/provider\s+(?:add|edit|save|auth)(?:\s|$)/i.test(text)) return true;
   return !/^\/(?:init|help|new|session|abort|compact|resume|thinking|model|settings|scoped-models|provider|logout|name|fork|clone|tree|export|import|reload|admin)(?:\s|$)/i.test(text);
+}
+
+/** 按用户发送的消息类型生成贴合任务的占位提示，避免执行命令/导出时误显「正在思考…」。 */
+export function feishuPendingCardHint(
+  text: string,
+  hasMedia: boolean,
+): { text: string; label: string; abortable: boolean; stopLabel?: string } {
+  const trimmed = text.trim();
+  if (trimmed.startsWith("!")) {
+    return { text: "正在执行命令…", label: "执行中", abortable: true, stopLabel: "停止执行" };
+  }
+  if (/^\/compact(?:\s|$)/i.test(trimmed)) {
+    return { text: "正在压缩会话上下文…", label: "压缩中", abortable: false };
+  }
+  if (/^\/export(?:\s|$)/i.test(trimmed)) {
+    return { text: "正在导出会话…", label: "导出中", abortable: false };
+  }
+  if (/^\/import(?:\s|$)/i.test(trimmed)) {
+    return { text: "正在检查导入文件…", label: "处理中", abortable: false };
+  }
+  if (/^\/reload(?:\s|$)/i.test(trimmed)) {
+    return { text: "正在重载资源…", label: "重载中", abortable: false };
+  }
+  if (/^\/(?:login|provider\s+(?:add|edit|save|auth))(?:\s|$)/i.test(trimmed)) {
+    return { text: "正在准备供应商配置…", label: "处理中", abortable: false };
+  }
+  if (hasMedia) {
+    return { text: "正在处理附件并思考…", label: "处理中", abortable: true, stopLabel: "停止生成" };
+  }
+  return { text: "正在思考…", label: "处理中", abortable: true, stopLabel: "停止生成" };
 }

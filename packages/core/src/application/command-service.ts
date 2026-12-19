@@ -156,7 +156,7 @@ export class CommandService {
           if (items.length === 0) continue;
           richSections.push(
             `**${group.label}**`,
-            ...items.map((command) => `\`${command.usage}\` — ${command.description}`),
+            ...items.map((command) => `- \`/${command.name}\` — ${command.description}`),
             "",
           );
           plainSections.push(
@@ -166,21 +166,21 @@ export class CommandService {
         }
         if (this.chat.capabilities.conversation.directShell) {
           richSections.push(
-            "**直接 Shell**",
-            "`!command` — 执行 Shell 命令并将输出加入当前上下文",
-            "`!!command` — 执行 Shell 命令（仅查看输出，不进入模型上下文）",
+            "**直接终端**",
+            "- `!command` — 执行命令并将输出加入上下文",
+            "- `!!command` — 执行命令（仅展示输出，不进入上下文）",
             "",
           );
           plainSections.push(
-            "[直接 Shell]",
-            "  !command                         执行 Shell 命令并将输出加入当前上下文",
-            "  !!command                        执行 Shell 命令（仅查看输出，不进入模型上下文）",
+            "[直接终端]",
+            "  !command                         执行命令并将输出加入当前上下文",
+            "  !!command                        执行命令（仅查看输出，不进入模型上下文）",
           );
         }
         if (ctx.user.isAdmin) {
           richSections.push(
             "**管理员**",
-            "`/admin ...` — 管理全局模型、用户与运行中会话",
+            "- `/admin ...` — 管理全局模型、用户与运行中会话",
             "",
           );
           plainSections.push(
@@ -195,7 +195,7 @@ export class CommandService {
           // 静态帮助不依赖模型或凭据；runtime 不可创建时只省略动态 pi 资源命令。
         }
         const dynamicLines = dynamic.map((command) =>
-          `\`/${command.name}\` — ${command.description || (command.kind === "skill" ? "pi Skill" : command.kind === "prompt" ? "pi Prompt Template" : "pi Extension command")}`,
+          `- \`/${command.name}\` — ${command.description || (command.kind === "skill" ? "pi Skill" : command.kind === "prompt" ? "pi Prompt Template" : "pi Extension command")}`,
         );
         if (dynamicLines.length > 0) {
           richSections.push("**已加载的 pi 资源命令**", ...dynamicLines);
@@ -204,11 +204,25 @@ export class CommandService {
             ...dynamic.map((command) => `  /${command.name}  ${command.description ?? command.kind}`),
           );
         }
+        const quickButtons: ActionButton[] = [];
+        if (this.supportsCommand("model")) {
+          quickButtons.push({ label: "切换模型", action: "model.picker", value: "open", style: "primary" });
+        }
+        if (this.supportsCommand("session")) {
+          quickButtons.push({ label: "会话信息", action: "session.info", value: "open", style: "default" });
+        }
+        if (this.supportsCommand("resume")) {
+          quickButtons.push({ label: "历史会话", action: "session.resume.picker", value: "open", style: "default" });
+        }
+        if (this.supportsCommand("settings")) {
+          quickButtons.push({ label: "个人设置", action: "settings.open", value: "open", style: "default" });
+        }
         const text = richSections.join("\n").trimEnd();
         return {
           title: "支持的命令",
           text,
           fallbackText: plainSections.join("\n"),
+          ...(quickButtons.length > 0 ? { interaction: { type: "actions" as const, buttons: quickButtons } } : {}),
         };
       },
     });
@@ -276,7 +290,7 @@ export class CommandService {
 
     this.register({
       name: "tree",
-      description: "查看或切换当前会话树节点",
+      description: "查看或切换对话历史节点",
       usage: "/tree [序号|entryId]",
       group: "advanced",
       run: async (ctx) => this.handleTreeCommand(ctx),
@@ -284,7 +298,7 @@ export class CommandService {
 
     this.register({
       name: "export",
-      description: "导出当前会话到工作区",
+      description: "导出当前会话（支持一键发送到聊天）",
       usage: "/export [相对路径.html|相对路径.jsonl]",
       group: "advanced",
       run: async (ctx) => this.handleExportCommand(ctx),
@@ -293,7 +307,7 @@ export class CommandService {
     this.register({
       name: "import",
       description: "从工作区 JSONL 导入会话",
-      usage: "/import <相对路径.jsonl> [--confirm]",
+      usage: "/import <相对路径.jsonl>",
       group: "advanced",
       run: async (ctx) => this.handleImportCommand(ctx),
     });
@@ -338,14 +352,17 @@ export class CommandService {
       run: async (ctx) => {
         try {
           const result = await ctx.chat.compact(ctx.args);
+          const savedPct =
+            result.estimatedTokensAfter !== undefined && result.tokensBefore > 0
+              ? Math.max(0, Math.round(((result.tokensBefore - result.estimatedTokensAfter) / result.tokensBefore) * 100))
+              : undefined;
           return {
             title: "上下文已压缩",
             text: [
-              `压缩前：${compactTokens(result.tokensBefore)} tokens`,
               result.estimatedTokensAfter !== undefined
-                ? `压缩后估算：${compactTokens(result.estimatedTokensAfter)} tokens`
-                : "上下文摘要已写入当前会话。",
-            ].filter(Boolean).join("\n"),
+                ? `- 压缩效果：${compactTokens(result.tokensBefore)} → ${compactTokens(result.estimatedTokensAfter)} tokens${savedPct !== undefined ? `（节省 ${savedPct}%）` : ""}`
+                : `- 压缩前：${compactTokens(result.tokensBefore)} tokens（摘要已写入当前会话）`,
+            ].join("\n"),
             status: {
               state: "success",
               label: "压缩完成",
@@ -383,6 +400,25 @@ export class CommandService {
       group: "common",
       run: async (ctx) => {
         const stats = await ctx.chat.getSessionStats();
+        let activeModelText: string | undefined;
+        let thinkingText: string | undefined;
+        if (this.supportsCommand("model")) {
+          try {
+            const models = await ctx.chat.listModels();
+            const currentModel = models.find((item) => item.current);
+            if (currentModel) activeModelText = modelValue(currentModel);
+          } catch {
+            // 忽略未配置模型情况
+          }
+        }
+        if (this.supportsCommand("thinking")) {
+          try {
+            const thinking = await ctx.chat.getThinking();
+            if (thinking.supported) thinkingText = thinkingLabel(thinking.current);
+          } catch {
+            // 忽略不支持思考等级情况
+          }
+        }
         const input = stats.tokens.input + stats.tokens.cacheRead + stats.tokens.cacheWrite;
         const cacheLines = input > 0 && (stats.tokens.cacheRead > 0 || stats.tokens.cacheWrite > 0)
           ? [
@@ -410,6 +446,8 @@ export class CommandService {
           text: [
             "**概况**",
             ...(stats.sessionName ? [`- 名称：${stats.sessionName}`] : []),
+            ...(activeModelText ? [`- 模型：\`${activeModelText}\`${thinkingText ? ` · 思考 ${thinkingText}` : ""}`] : []),
+            ...(stats.contextUsage ? [`- 上下文：${contextValue(stats.contextUsage)}`] : []),
             `- ID：\`${stats.sessionId}\``,
             `- 文件：\`${sessionFile(stats.sessionFile)}\``,
             "",
@@ -631,12 +669,29 @@ export class CommandService {
         entry.stored = true;
         entries.set(credential.providerId, entry);
       }
-      const richLines = [...entries.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([id, entry]) => {
+      const sortedEntries = [...entries.entries()].sort(([a], [b]) => a.localeCompare(b));
+      const activeEntries = sortedEntries.filter(([, entry]) => Boolean(entry.configured || entry.stored));
+      const unconfiguredBuiltIns = sortedEntries.filter(([, entry]) => !entry.configured && !entry.stored);
+      const formatRichEntry = ([id, entry]: [string, { name: string; methods: string[]; configured?: ProviderInfo; stored: boolean }]) => {
         const config = entry.configured ? `自定义 · ${entry.configured.models.length} 个模型` : "内置";
         const auth = entry.stored || entry.configured?.authConfigured ? "已认证" : entry.methods.length > 0 ? `可认证：${[...new Set(entry.methods)].join("/")}` : "外部认证";
         return `- \`${id}\`（${entry.name}）· ${config} · ${auth}`;
-      });
-      const plainLines = [...entries.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([id, entry]) => {
+      };
+      const richSections: string[] = [];
+      if (activeEntries.length > 0) {
+        richSections.push("**已配置 / 已认证**", ...activeEntries.map(formatRichEntry));
+      } else {
+        richSections.push("尚未配置个人供应商或认证凭据。");
+      }
+      if (unconfiguredBuiltIns.length > 0) {
+        const sample = unconfiguredBuiltIns.slice(0, 5).map(([id]) => `\`${id}\``).join("、");
+        const more = unconfiguredBuiltIns.length > 5 ? " 等" : "";
+        richSections.push(
+          "",
+          `另有 ${unconfiguredBuiltIns.length} 个内置供应商可直接接入（${sample}${more}），点击下方「登录认证」选择即可。`,
+        );
+      }
+      const plainLines = sortedEntries.map(([id, entry]) => {
         const config = entry.configured ? `自定义 · ${entry.configured.models.length} 个模型` : "内置";
         const auth = entry.stored || entry.configured?.authConfigured ? "已认证" : entry.methods.length > 0 ? `可认证：${[...new Set(entry.methods)].join("/")}` : "外部认证";
         return `${id} · ${entry.name} · ${config} · ${auth}`;
@@ -650,7 +705,7 @@ export class CommandService {
       }
       return {
         title: "供应商管理",
-        text: richLines.length > 0 ? richLines.join("\n") : "当前没有可用供应商。",
+        text: sortedEntries.length > 0 ? richSections.join("\n") : "当前没有可用供应商。",
         fallbackText: [
           "供应商：",
           ...plainLines.map((line) => `- ${line}`),
@@ -1104,6 +1159,13 @@ export class CommandService {
         title: "思考等级已切换",
         text: [
           `当前等级：${thinkingLabel(changed.current)}`,
+          `当前模型：\`${modelValue(changed.model)}\``,
+          persist
+            ? "已保存为个人默认思考等级。"
+            : "仅本次会话生效，点击下方按钮可设为个人默认。",
+        ].join("\n"),
+        fallbackText: [
+          `当前等级：${thinkingLabel(changed.current)}`,
           `当前模型：${modelValue(changed.model)}`,
           persist
             ? "已保存为个人默认思考等级。"
@@ -1136,11 +1198,11 @@ export class CommandService {
     return {
       title: "思考等级",
       text: [
-        `当前模型：${modelValue(current.model)}`,
+        `当前模型：\`${modelValue(current.model)}\``,
         `当前等级：${thinkingLabel(current.current)}`,
         persist
           ? "请选择下方等级并保存为个人默认值。"
-          : "请选择下方等级（仅当前会话生效；设为默认请发 `/thinking --default`）。",
+          : "请选择下方等级（仅本次会话生效）。",
       ].join("\n"),
       fallbackText: [
         `当前模型：${modelValue(current.model)}`,
@@ -1464,7 +1526,7 @@ export class CommandService {
       title: "恢复历史会话",
       text: [
         current ? `当前会话：${sessionTitle(current)}` : "当前会话尚未写入消息。",
-        "请选择下方会话。也可发送 `/resume 2` 按序号恢复。",
+        "请选择下方会话进行恢复。",
       ].join("\n"),
       fallbackText: [
         "历史会话（发送 `/resume 序号` 恢复）：",
@@ -1538,7 +1600,14 @@ export class CommandService {
             selected.name && selected.name !== selected.id ? selected.name : undefined,
             persist
               ? "已保存为个人默认模型。"
-              : `仅当前会话生效（设为个人默认请发 \`/model ${modelValue(selected)} --default\`）。`,
+              : "仅本次会话生效，点击下方按钮可设为个人默认。",
+          ].filter(Boolean).join("\n"),
+          fallbackText: [
+            `当前模型：${modelValue(selected)}`,
+            selected.name && selected.name !== selected.id ? selected.name : undefined,
+            persist
+              ? "已保存为个人默认模型。"
+              : `仅当前会话生效（设为个人默认请发 /model ${modelValue(selected)} --default）。`,
           ].filter(Boolean).join("\n"),
           ...(!persist
             ? {
@@ -1577,11 +1646,11 @@ export class CommandService {
     return {
       title: filterKeyword ? `模型选择（筛选：${filterKeyword}）` : "模型选择",
       text: [
-        `当前模型：${modelValue(current)}`,
+        `当前模型：\`${modelValue(current)}\``,
         filterKeyword ? `匹配到 ${displayModels.length} 个模型：` : undefined,
         persist
           ? "请选择下方模型并保存为个人默认模型。"
-          : "请选择下方模型（仅当前会话生效；也可发 `/model <关键词>` 筛选，或 `/model --default` 设为默认）。",
+          : "请选择下方模型（仅本次会话生效；也可发 `/model <关键词>` 筛选）。",
         overflowHint,
       ].filter(Boolean).join("\n"),
       fallbackText: [

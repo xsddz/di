@@ -82,10 +82,14 @@ interface ActionsInteraction {
 | `thinking.select.default` | backend 支持的 level | 持久化设置 | 切换并保存个人默认思考等级 |
 | `models.scope.toggle` | `provider/modelId`、`__page__:N`、`__save__`、`__reset_save__` | runtime / 持久化设置 | 切换、翻页、保存或恢复模型作用域 |
 
-### 3.2 Session
+### 3.2 Session 与快捷控制台
 
 | action | value | 副作用 | 说明 |
 |--------|-------|--------|------|
+| `chat.abort` | `"abort"` | 中止生成/命令 | 中止当前运行中任务并清理等待队列；流式任务活跃时返回 `suppressUpdate: true` 由原流式卡片保留半成品并收敛 |
+| `command.help` | `"open"` | 无 | 打开 `/help` 命令列表与快捷入口卡片 |
+| `session.info` | `"open"` | 无 | 打开 `/session` 当前会话统计与模型概况 |
+| `session.resume.picker` | `"open"` | 无 | 打开 `/resume` 历史会话选择器 |
 | `session.select` | 完整 session ID | 替换活动 session | 恢复历史会话 |
 | `session.fork` | 用户消息 entry ID | 创建 session | 从指定消息前分叉 |
 | `session.tree` | session entry ID | 无，进入下一步 | 选择树节点 |
@@ -97,6 +101,7 @@ interface ActionsInteraction {
 
 | action | value | 副作用 | 说明 |
 |--------|-------|--------|------|
+| `settings.open` | `"open"` | 无 | 打开 `/settings` 个人设置卡片 |
 | `settings.toggle` | `<safe-setting>|on` 或 `off` | 持久化设置 | 修改安全白名单中的 backend 设置 |
 
 ### 3.4 认证

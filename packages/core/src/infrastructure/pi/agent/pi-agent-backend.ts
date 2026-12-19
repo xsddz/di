@@ -50,6 +50,7 @@ import type {
   AbortResult,
   BackendAuthEvent,
   BackendAuthPrompt,
+  ChatProgressMeta,
   ChatReply,
   CompactResultInfo,
   DirectShellResult,
@@ -107,6 +108,21 @@ function entryText(value: unknown): string {
     .join("")
     .replace(/\s+/g, " ")
     .trim();
+}
+
+function summarizeToolCallArgs(toolName: string, args: unknown): string | undefined {
+  if (!args || typeof args !== "object") return undefined;
+  const record = args as Record<string, unknown>;
+  const pick = (key: string): string | undefined => {
+    const raw = record[key];
+    if (typeof raw !== "string") return undefined;
+    const clean = raw.replace(/\s+/g, " ").trim();
+    if (!clean) return undefined;
+    return clean.length > 48 ? `${clean.slice(0, 48)}…` : clean;
+  };
+  if (toolName === "bash") return pick("command");
+  if (toolName === "grep") return pick("pattern") ?? pick("path");
+  return pick("path") ?? pick("file") ?? pick("query");
 }
 
 function normalizePiError(error: unknown): BackendError {
@@ -581,11 +597,11 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
     return result;
   }
 
-  /** 执行一轮对话；同一用户请求自动排队，并可上报当前 assistant 文本完整快照 */
+  /** 执行一轮对话；同一用户请求自动排队，并可上报正文快照及工具/思考阶段元信息 */
   async chat(
     userId: string,
     text: string,
-    onProgress?: (text: string) => Promise<void>,
+    onProgress?: (text: string, meta?: ChatProgressMeta) => Promise<void>,
     images?: ImageContent[],
     expandPromptTemplates = false,
   ): Promise<ChatReply> {
@@ -598,30 +614,67 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
       this.activeOperations.set(userId, "chat");
       let progressTail = Promise.resolve();
       let fileDelivery: FileDeliveryProposal | undefined;
+      let latestText = "";
+      let toolSteps = 0;
+      let completedTools = 0;
+      const pushProgress = (snapshot: string, meta?: ChatProgressMeta) => {
+        if (!onProgress || !snapshot) return;
+        progressTail = progressTail
+          .then(() => onProgress(snapshot, meta))
+          .catch(() => undefined);
+      };
       const unsubscribe = session.subscribe((event) => {
-        if (event.type === "tool_execution_end" && event.toolName === "deliver_file" && !event.isError) {
-          const details = event.result?.details as
-            | { type?: string; proposal?: FileDeliveryProposal }
-            | undefined;
-          if (details?.type === "file_delivery_proposal" && details.proposal) {
-            fileDelivery = details.proposal;
-          }
+        if (event.type === "tool_execution_start") {
+          toolSteps += 1;
+          const hint = summarizeToolCallArgs(event.toolName, event.args);
+          const body = latestText || `正在执行工具 \`${event.toolName}\`${hint ? `（${hint}）` : ""}…`;
+          pushProgress(body, {
+            stage: "tool",
+            label: `执行工具 ${event.toolName}`,
+            detail: toolSteps > 1 ? `第 ${toolSteps} 步` : hint,
+          });
           return;
         }
-        if (
-          !onProgress ||
-          event.type !== "message_update" ||
-          event.assistantMessageEvent.type !== "text_delta"
-        ) return;
+        if (event.type === "tool_execution_end") {
+          completedTools += 1;
+          if (event.toolName === "deliver_file" && !event.isError) {
+            const details = event.result?.details as
+              | { type?: string; proposal?: FileDeliveryProposal }
+              | undefined;
+            if (details?.type === "file_delivery_proposal" && details.proposal) {
+              fileDelivery = details.proposal;
+            }
+          }
+          const body = latestText || `已完成 ${completedTools} 次工具调用，正在整理结果…`;
+          pushProgress(body, {
+            stage: "thinking",
+            label: "处理工具结果",
+            detail: `已完成 ${completedTools} 步`,
+          });
+          return;
+        }
+        if (!onProgress || event.type !== "message_update") return;
+        if (event.assistantMessageEvent.type === "thinking_start") {
+          pushProgress(latestText || "正在深度思考…", {
+            stage: "thinking",
+            label: "深度思考中",
+            detail: completedTools > 0 ? `已完成 ${completedTools} 次工具调用` : undefined,
+          });
+          return;
+        }
+        if (event.assistantMessageEvent.type !== "text_delta") return;
         const snapshot = event.assistantMessageEvent.partial.content
           .filter((block) => block.type === "text")
           .map((block) => block.text)
           .join("")
           .trim();
         if (snapshot) {
-          progressTail = progressTail
-            .then(() => onProgress(snapshot))
-            .catch(() => undefined);
+          latestText = snapshot;
+          pushProgress(snapshot, {
+            stage: "responding",
+            label: "生成中",
+            detail: completedTools > 0 ? `已完成 ${completedTools} 次工具调用` : undefined,
+          });
         }
       });
       try {

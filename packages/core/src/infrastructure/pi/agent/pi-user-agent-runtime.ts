@@ -2,7 +2,7 @@ import type { UserAgentRuntime } from "../../../ports/agent/agent-backend.js";
 import type { ConversationScope } from "../../../ports/platform/types.js";
 import { backendError } from "../../../ports/agent/backend-error.js";
 import type {
-  AbortResult, AgentBackendCapabilities, BackendAuthEvent, BackendAuthPrompt, BackendImageInput, ChatReply,
+  AbortResult, AgentBackendCapabilities, BackendAuthEvent, BackendAuthPrompt, BackendImageInput, ChatProgressMeta, ChatReply,
   CompactResultInfo, DirectShellResult, ExportResultInfo, ForkPointInfo, ForkResultInfo, LoginMethodInfo, ModelInfo, ModelScopeInfo,
   ResourceCommandInfo, SafeSettingKey, SafeSettingsInfo, SavedSessionInfo, SessionStatsInfo, SessionStatusInfo,
   StoredCredentialInfo, ThinkingInfo, ThinkingLevel, TreeNavigateResultInfo, TreePointInfo,
@@ -29,7 +29,7 @@ export class PiUserAgentRuntime implements UserAgentRuntime {
     if (this.disposed) throw backendError("runtime.invalidated", "当前用户 Agent runtime 已释放。");
   }
 
-  chat(text: string, onProgress?: (text: string) => Promise<void>, images?: BackendImageInput[], expand?: boolean): Promise<ChatReply> { this.active(); return this.backend.chat(this.runtimeKey, text, onProgress, images, expand); }
+  chat(text: string, onProgress?: (text: string, meta?: ChatProgressMeta) => Promise<void>, images?: BackendImageInput[], expand?: boolean): Promise<ChatReply> { this.active(); return this.backend.chat(this.runtimeKey, text, onProgress, images, expand); }
   executeShell(command: string, excludeFromContext: boolean, onProgress?: (text: string) => Promise<void>): Promise<DirectShellResult> { this.active(); return this.backend.executeShell(this.runtimeKey, command, excludeFromContext, onProgress); }
   abort(): Promise<AbortResult> { this.active(); return this.backend.abort(this.runtimeKey); }
   compact(instructions?: string): Promise<CompactResultInfo> { this.active(); return this.backend.compact(this.runtimeKey, instructions); }

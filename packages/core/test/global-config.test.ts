@@ -217,7 +217,7 @@ test("channel instance profiles customize default model, system prompt, tools an
       platformUserId: "ou_u1",
       text: "/model",
     });
-    assert.match(defaultModelRes.text, /当前模型：p1\/m1/);
+    assert.match(defaultModelRes.text, /当前模型：`?p1\/m1`?/);
 
     // 2. Initialize user on reviewer bot -> gets reviewer profile (p1/m2, APPEND_SYSTEM.md, defaultTools, template files)
     await service.handleChannelMessage({
@@ -234,7 +234,7 @@ test("channel instance profiles customize default model, system prompt, tools an
       platformUserId: "ou_u1",
       text: "/model",
     });
-    assert.match(reviewerModelRes.text, /当前模型：p1\/m2/);
+    assert.match(reviewerModelRes.text, /当前模型：`?p1\/m2`?/);
 
     const reviewerIdentity = await service.identity.resolveIdentityOrCreate("feishu", "reviewer", "ou_u1");
     const agentDir = service.userSpace.agentDir(reviewerIdentity.user.userId);

@@ -120,6 +120,7 @@ export type {
 } from "./ports/provider/provider-management.js";
 export { extractAssistantText, treeEntryLabel } from "./infrastructure/pi/agent/pi-agent-backend.js";
 export type {
+  ChatProgressMeta,
   ChatReply,
   ContextUsageInfo,
   DirectShellResult,
