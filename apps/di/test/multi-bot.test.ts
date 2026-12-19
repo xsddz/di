@@ -270,6 +270,29 @@ test("di channel feishu CLI manages multiple bots, writes 0600 daemon.env, and a
       defaultTools: ["read", "grep", "find", "ls"],
     });
 
+    // 2b. Adding another enabled bot with the SAME App ID must be rejected
+    const dupAdd = await runCli([
+      "--data-dir", dataDir,
+      "channel", "feishu", "add", "dupbot",
+      "--app-id", "cli_default",
+      "--secret-stdin",
+    ], { input: "sec_dup_secret\n", env: cleanEnv });
+    assert.notEqual(dupAdd.exitCode, 0);
+    assert.match(dupAdd.stderr, /App ID \(cli_default\) 已被已启用实例 default 使用/);
+
+    // Adding it as --disabled succeeds, but enabling while default is active is blocked
+    assert.equal((await runCli([
+      "--data-dir", dataDir,
+      "channel", "feishu", "add", "dupbot",
+      "--disabled",
+      "--app-id", "cli_default",
+      "--secret-stdin",
+    ], { input: "sec_dup_secret\n", env: cleanEnv })).exitCode, 0);
+    const dupEnable = await runCli(["--data-dir", dataDir, "channel", "feishu", "enable", "dupbot"], { env: cleanEnv });
+    assert.notEqual(dupEnable.exitCode, 0);
+    assert.match(dupEnable.stderr, /无法启用 dupbot.*default/);
+    assert.equal((await runCli(["--data-dir", dataDir, "channel", "feishu", "remove", "dupbot", "--purge-env"], { env: cleanEnv })).exitCode, 0);
+
     // 3. List bots and check doctor WITHOUT explicit --env-file (auto-loads daemon.env!)
     const listRes = await runCli(["--data-dir", dataDir, "channel", "feishu", "list", "--json"], { env: cleanEnv });
     assert.equal(listRes.exitCode, 0, listRes.stderr);

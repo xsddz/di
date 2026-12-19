@@ -391,6 +391,59 @@ export async function mutateIsolationConfig(
   return { configPath, isolation: resolveIsolationConfig(merged) };
 }
 
+export interface DuplicateFeishuAppId {
+  domain: "feishu" | "lark";
+  appId: string;
+  instanceIds: string[];
+}
+
+/** 找出所有已启用且解析到相同 (domain, App ID) 的飞书实例组，防止同一飞书应用建立多条长连接互相抢占事件。 */
+export function findDuplicateFeishuAppIds(
+  instances: Record<string, FeishuInstanceConfig>,
+  env: NodeJS.ProcessEnv = process.env,
+): DuplicateFeishuAppId[] {
+  const groups = new Map<string, { domain: "feishu" | "lark"; appId: string; instanceIds: string[] }>();
+  for (const [instanceId, instance] of Object.entries(instances).sort(([a], [b]) => a.localeCompare(b))) {
+    if (!instance.enabled) continue;
+    const appId = env[instance.appIdEnv]?.trim();
+    if (!appId) continue;
+    const domain = instance.domain ?? "feishu";
+    const key = `${domain}:${appId}`;
+    const entry = groups.get(key) ?? { domain, appId, instanceIds: [] };
+    entry.instanceIds.push(instanceId);
+    groups.set(key, entry);
+  }
+  return [...groups.values()].filter((entry) => entry.instanceIds.length > 1);
+}
+
+/** 查找已绑定指定飞书 App ID 的其他实例名称。 */
+export function findFeishuInstancesByAppId(
+  instances: Record<string, FeishuInstanceConfig>,
+  appId: string,
+  env: NodeJS.ProcessEnv = process.env,
+  options: {
+    domain?: "feishu" | "lark";
+    excludeInstanceId?: string;
+    enabledOnly?: boolean;
+  } = {},
+): string[] {
+  const targetAppId = appId.trim();
+  if (!targetAppId) return [];
+  const targetDomain = options.domain ?? "feishu";
+  const enabledOnly = options.enabledOnly ?? true;
+  const matches: string[] = [];
+  for (const [instanceId, instance] of Object.entries(instances).sort(([a], [b]) => a.localeCompare(b))) {
+    if (options.excludeInstanceId && instanceId === options.excludeInstanceId) continue;
+    if (enabledOnly && !instance.enabled) continue;
+    const domain = instance.domain ?? "feishu";
+    if (domain !== targetDomain) continue;
+    if (env[instance.appIdEnv]?.trim() === targetAppId) {
+      matches.push(instanceId);
+    }
+  }
+  return matches;
+}
+
 export async function loadServiceConfig(input: ServiceConfigInput = {}, env: NodeJS.ProcessEnv = process.env): Promise<ServiceConfig> {
   const { dataDir, configPath } = resolveServicePaths(input, env);
   const { data: file } = await readRawServiceFile(configPath);

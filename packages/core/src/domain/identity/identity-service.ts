@@ -53,6 +53,14 @@ function newUserId(): string {
   return `u_${randomBytes(3).toString("hex")}`;
 }
 
+function normalizeAccountName(accountName: string): string {
+  const normalized = accountName.trim().normalize("NFKC");
+  if (!/^[\p{L}\p{N}][\p{L}\p{N}._-]{1,31}$/u.test(normalized)) {
+    throw new Error("账号名称须为 2–32 个字母、数字、点、下划线或连字符，并以字母或数字开头。");
+  }
+  return normalized;
+}
+
 export class IdentityService {
   private store: StoreShape | null = null;
   private storeVersion: string | null = null;
@@ -174,10 +182,7 @@ export class IdentityService {
     platformUserId: string,
     accountName: string,
   ): Promise<ResolvedIdentity> {
-    const normalized = accountName.trim().normalize("NFKC");
-    if (!/^[\p{L}\p{N}][\p{L}\p{N}._-]{1,31}$/u.test(normalized)) {
-      throw new Error("账号名称须为 2–32 个字母、数字、点、下划线或连字符，并以字母或数字开头。");
-    }
+    const normalized = normalizeAccountName(accountName);
     return this.exclusive(async () => {
       const resolved = await this.resolveIdentityOrCreateUnlocked(platform, channelInstanceId, platformUserId);
       const store = await this.load();
@@ -191,6 +196,83 @@ export class IdentityService {
       resolved.identity.accountName = normalized;
       await this.persist(store);
       return resolved;
+    });
+  }
+
+  /** 修改指定内部用户的渠道账号名称（保留 userId、家目录与会话）。 */
+  async renameAccount(
+    userId: string,
+    accountName: string,
+    filter?: { platform?: string; channelInstanceId?: string },
+  ): Promise<{ accountName: string; updatedIdentities: IdentityRecord[] }> {
+    const normalized = normalizeAccountName(accountName);
+    return this.exclusive(async () => {
+      const store = await this.load();
+      const user = store.users.find((item) => item.userId === userId);
+      if (!user) throw new Error(`用户不存在: ${userId}`);
+      const targets = store.identities.filter((item) =>
+        item.userId === userId &&
+        (!filter?.platform || item.platform === filter.platform) &&
+        (!filter?.channelInstanceId || item.channelInstanceId === filter.channelInstanceId),
+      );
+      if (targets.length === 0) {
+        throw new Error(
+          filter?.channelInstanceId
+            ? `用户 ${userId} 未绑定渠道实例 ${filter.platform ?? "*"}:${filter.channelInstanceId}。`
+            : `用户 ${userId} 没有任何渠道身份绑定。`,
+        );
+      }
+      for (const target of targets) {
+        const duplicate = store.identities.find((other) =>
+          other !== target &&
+          other.platform === target.platform &&
+          other.channelInstanceId === target.channelInstanceId &&
+          other.accountName?.toLowerCase() === normalized.toLowerCase(),
+        );
+        if (duplicate) {
+          throw new Error(`账号名称已被 ${target.platform}:${target.channelInstanceId} 中的其他用户使用: ${normalized}`);
+        }
+      }
+      for (const target of targets) {
+        target.accountName = normalized;
+      }
+      await this.persist(store);
+      return {
+        accountName: normalized,
+        updatedIdentities: targets.map((item) => ({ ...item })),
+      };
+    });
+  }
+
+  /** 解绑指定内部用户的渠道身份（保留历史 userId 与家目录，渠道用户下次发消息可重新 /init）。 */
+  async unbindIdentities(
+    userId: string,
+    filter?: { platform?: string; channelInstanceId?: string },
+  ): Promise<{ removedIdentities: IdentityRecord[] }> {
+    return this.exclusive(async () => {
+      const store = await this.load();
+      const user = store.users.find((item) => item.userId === userId);
+      if (!user) throw new Error(`用户不存在: ${userId}`);
+      const removed: IdentityRecord[] = [];
+      const kept: IdentityRecord[] = [];
+      for (const item of store.identities) {
+        const matches =
+          item.userId === userId &&
+          (!filter?.platform || item.platform === filter.platform) &&
+          (!filter?.channelInstanceId || item.channelInstanceId === filter.channelInstanceId);
+        if (matches) removed.push({ ...item });
+        else kept.push(item);
+      }
+      if (removed.length === 0) {
+        throw new Error(
+          filter?.channelInstanceId
+            ? `用户 ${userId} 未绑定渠道实例 ${filter.platform ?? "*"}:${filter.channelInstanceId}。`
+            : `用户 ${userId} 没有任何可解绑的渠道身份。`,
+        );
+      }
+      store.identities = kept;
+      await this.persist(store);
+      return { removedIdentities: removed };
     });
   }
 

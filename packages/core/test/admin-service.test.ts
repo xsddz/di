@@ -82,3 +82,44 @@ test("AdminService userList displays multi-bot identity bindings", async () => {
     await rm(dataDir, { recursive: true, force: true });
   }
 });
+
+test("AdminService user rename and user unbind allow renaming or clean re-initialization", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "di-admin-rename-unbind-"));
+  const identity = new IdentityService(join(dataDir, "users.json"));
+  const runtimeCalls: string[] = [];
+  const runtimes: RuntimeAdministration = {
+    async listActiveRuntimes() { return []; },
+    async abortUser(userId) { runtimeCalls.push(`abort:${userId}`); return { userId, aborted: false, clearedQueuedRequests: false }; },
+    async invalidateUser(userId) { runtimeCalls.push(`invalidate:${userId}`); return true; },
+  };
+  const admin = new AdminService(identity, models, runtimes);
+  try {
+    const first = await identity.initializeAccount("feishu", "abc", "ou_user1", "旧名字");
+    await identity.initializeAccount("feishu", "abc", "ou_user2", "bob");
+
+    // Duplicate name inside same instance must be rejected
+    await assert.rejects(() => admin.execute(`user rename ${first.user.userId} bob`), /已被.*使用/);
+
+    // Rename succeeds and preserves userId
+    const renamedOut = await admin.execute(`user rename ${first.user.userId} alice`);
+    assert.match(renamedOut, /alice/);
+    const afterRename = await identity.resolveIdentityOrCreate("feishu", "abc", "ou_user1");
+    assert.equal(afterRename.user.userId, first.user.userId);
+    assert.equal(afterRename.identity.accountName, "alice");
+
+    // Unbind removes channel identity, aborts/invalidates runtime, and lets same Feishu user re-init cleanly
+    const unbindOut = await admin.execute(`user unbind ${first.user.userId} feishu:abc`);
+    assert.match(unbindOut, /已解绑.*feishu:abc/);
+    assert.deepEqual(runtimeCalls, [`abort:${first.user.userId}`, `invalidate:${first.user.userId}`]);
+
+    const reResolved = await identity.resolveIdentityOrCreate("feishu", "abc", "ou_user1");
+    assert.notEqual(reResolved.user.userId, first.user.userId);
+    assert.equal(reResolved.identity.accountName, undefined);
+
+    const reInitialized = await identity.initializeAccount("feishu", "abc", "ou_user1", "abcde");
+    assert.equal(reInitialized.identity.accountName, "abcde");
+    assert.equal(reInitialized.user.userId, reResolved.user.userId);
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});

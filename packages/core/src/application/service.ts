@@ -167,7 +167,7 @@ export class CoreService {
     ) {
       return {
         title: "账号已初始化",
-        text: `当前账号已完成初始化（账号名称：${resolved.identity.accountName}），无需重复执行 /init，直接发送消息即可使用。`,
+        text: `当前账号已完成初始化（账号名称：${resolved.identity.accountName}），无需重复执行 /init，直接发送消息即可使用。如需改名或重新初始化，请联系管理员执行 di admin user rename / unbind。`,
       };
     }
     await this.userSpace.ensureHome(user.userId);

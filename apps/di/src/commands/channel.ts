@@ -16,6 +16,8 @@ import {
   ALLOWED_DEFAULT_TOOLS,
   defaultFeishuEnvNames,
   ENV_VAR_NAME_PATTERN,
+  findDuplicateFeishuAppIds,
+  findFeishuInstancesByAppId,
   loadServiceConfig,
   mutateFeishuInstanceConfig,
   resolveServicePaths,
@@ -77,18 +79,27 @@ interface FeishuListEntry {
   hasSystemPrompt: boolean;
   defaultTools?: string[];
   templateDir?: string;
+  duplicateAppIdWith?: string[];
 }
 
 function summarizeFeishuInstances(
   instances: Record<string, FeishuInstanceConfig>,
   env: NodeJS.ProcessEnv,
 ): FeishuListEntry[] {
+  const duplicates = findDuplicateFeishuAppIds(instances, env);
+  const conflictMap = new Map<string, string[]>();
+  for (const dup of duplicates) {
+    for (const id of dup.instanceIds) {
+      conflictMap.set(id, dup.instanceIds.filter((other) => other !== id));
+    }
+  }
   return Object.entries(instances)
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([name, instance]) => {
       const missingEnv: string[] = [];
       if (!env[instance.appIdEnv]?.trim()) missingEnv.push(instance.appIdEnv);
       if (!env[instance.appSecretEnv]?.trim()) missingEnv.push(instance.appSecretEnv);
+      const duplicateAppIdWith = conflictMap.get(name);
       return {
         name,
         enabled: instance.enabled,
@@ -104,6 +115,7 @@ function summarizeFeishuInstances(
         hasSystemPrompt: Boolean(instance.systemPrompt),
         ...(instance.defaultTools ? { defaultTools: instance.defaultTools } : {}),
         ...(instance.templateDir ? { templateDir: instance.templateDir } : {}),
+        ...(duplicateAppIdWith?.length ? { duplicateAppIdWith } : {}),
       };
     });
 }
@@ -122,6 +134,9 @@ function printFeishuList(entries: FeishuListEntry[], envFileUsed?: string): void
     console.log(`  ${item.name} [${state} · ${cred}]${desc}`);
     console.log(`    区域: ${item.domain} · 群聊: ${item.groupMode} · 话题回复: ${item.replyInThread ? "是" : "否"}`);
     console.log(`    凭据变量: ${item.appIdEnv}, ${item.appSecretEnv}`);
+    if (item.duplicateAppIdWith?.length) {
+      console.log(`    警告: 与 ${item.duplicateAppIdWith.join("、")} 共用同一 App ID，请停用或移除多余实例！`);
+    }
     const extras: string[] = [];
     if (item.defaultModel) extras.push(`默认模型: ${item.defaultModel}`);
     if (item.hasSystemPrompt) extras.push("角色提示词: 已配置");
@@ -392,14 +407,13 @@ export function registerChannelCommand(program: Command): void {
         ...(templateDir ? { templateDir } : {}),
       };
 
-      const { configPath, current } = await mutateFeishuInstanceConfig(paths, instanceName, (existing) => {
-        if (existing && !options.force) {
-          throw new Error(`飞书实例已存在: ${instanceName}。如需修改请使用 di channel feishu update ${instanceName}，或加 --force 覆盖。`);
-        }
-        return entry;
-      });
+      const existingConfig = await loadServiceConfig(paths);
+      if (existingConfig.channels.feishu.instances[instanceName] && !options.force) {
+        throw new Error(`飞书实例已存在: ${instanceName}。如需修改请使用 di channel feishu update ${instanceName}，或加 --force 覆盖。`);
+      }
 
       const targetEnvFile = resolve(options.envFile ?? defaultEnvFilePath(dataDir));
+      const envLoaded = await loadEffectiveEnv({ dataDir, envFile: options.envFile });
       let savedCreds: { appId: string; appSecret: string } | undefined;
       if (!options.skipAuth) {
         savedCreds = await collectCredentials({
@@ -410,12 +424,34 @@ export function registerChannelCommand(program: Command): void {
           secretFromEnv: options.secretFromEnv,
           allowSkipInTty: true,
         });
-        if (savedCreds) {
-          await upsertEnvFile(targetEnvFile, {
-            [appIdEnv]: savedCreds.appId,
-            [appSecretEnv]: savedCreds.appSecret,
-          });
+      }
+
+      const effectiveAppId = savedCreds?.appId ?? envLoaded.env[appIdEnv]?.trim();
+      if (entry.enabled && effectiveAppId) {
+        const conflicts = findFeishuInstancesByAppId(existingConfig.channels.feishu.instances, effectiveAppId, envLoaded.env, {
+          domain: finalDomain,
+          excludeInstanceId: instanceName,
+          enabledOnly: true,
+        });
+        if (conflicts.length > 0) {
+          throw new Error(
+            `飞书 App ID (${effectiveAppId}) 已被已启用实例 ${conflicts.join("、")} 使用。同一飞书应用不能同时启用多个实例；请先执行 di channel feishu remove ${conflicts[0]}（或 disable），或添加 --disabled 参数。`,
+          );
         }
+      }
+
+      const { configPath, current } = await mutateFeishuInstanceConfig(paths, instanceName, (existing) => {
+        if (existing && !options.force) {
+          throw new Error(`飞书实例已存在: ${instanceName}。如需修改请使用 di channel feishu update ${instanceName}，或加 --force 覆盖。`);
+        }
+        return entry;
+      });
+
+      if (savedCreds) {
+        await upsertEnvFile(targetEnvFile, {
+          [appIdEnv]: savedCreds.appId,
+          [appSecretEnv]: savedCreds.appSecret,
+        });
       }
 
       console.log(`已保存飞书实例：${instanceName}（${configPath}）`);
@@ -551,6 +587,20 @@ export function registerChannelCommand(program: Command): void {
       });
       if (!creds) throw new Error("未提供凭据。");
 
+      const envLoaded = await loadEffectiveEnv({ dataDir: config.dataDir, envFile: options.envFile });
+      if (instance.enabled) {
+        const conflicts = findFeishuInstancesByAppId(config.channels.feishu.instances, creds.appId, envLoaded.env, {
+          domain: instance.domain ?? "feishu",
+          excludeInstanceId: name,
+          enabledOnly: true,
+        });
+        if (conflicts.length > 0) {
+          throw new Error(
+            `飞书 App ID (${creds.appId}) 已被已启用实例 ${conflicts.join("、")} 使用。同一飞书应用不能同时启用多个实例；请先停用或移除 ${conflicts[0]}。`,
+          );
+        }
+      }
+
       const targetEnvFile = resolve(options.envFile ?? defaultEnvFilePath(config.dataDir));
       await upsertEnvFile(targetEnvFile, {
         [instance.appIdEnv]: creds.appId,
@@ -575,6 +625,23 @@ export function registerChannelCommand(program: Command): void {
     .argument("<name>", "实例名称")
     .action(async function (this: Command, name: string) {
       const paths = globalPaths(this, {});
+      const envLoaded = await loadEffectiveEnv({ dataDir: paths.dataDir });
+      const config = await loadServiceConfig(paths, envLoaded.env);
+      const target = config.channels.feishu.instances[name];
+      if (!target) throw new Error(`飞书实例不存在: ${name}`);
+      const appId = envLoaded.env[target.appIdEnv]?.trim();
+      if (appId) {
+        const conflicts = findFeishuInstancesByAppId(config.channels.feishu.instances, appId, envLoaded.env, {
+          domain: target.domain ?? "feishu",
+          excludeInstanceId: name,
+          enabledOnly: true,
+        });
+        if (conflicts.length > 0) {
+          throw new Error(
+            `无法启用 ${name}：飞书 App ID (${appId}) 已被已启用实例 ${conflicts.join("、")} 使用，请先停用或移除 ${conflicts[0]}。`,
+          );
+        }
+      }
       const { configPath } = await mutateFeishuInstanceConfig(paths, name, (existing) => {
         if (!existing) throw new Error(`飞书实例不存在: ${name}`);
         return { ...existing, enabled: true };

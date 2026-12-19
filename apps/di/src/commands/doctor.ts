@@ -5,6 +5,7 @@ import { LinuxUserProvisioner, PiService } from "@di/core";
 import { probeFeishuCredentials } from "../channels/feishu/feishu-probe.js";
 import { applyEffectiveEnvToProcess } from "../config/env-file.js";
 import {
+  findDuplicateFeishuAppIds,
   loadServiceConfig,
   resolveFeishuInstanceProfile,
   resolveServicePaths,
@@ -346,6 +347,16 @@ export async function runDoctor(input: DoctorInput = {}): Promise<DoctorReport> 
           status,
           detail: `飞书实例 ${instanceId}${desc} 凭据与策略就绪（${notes.join(", ")}）`,
           ...(hint ? { hint } : {}),
+        });
+      }
+
+      const duplicates = findDuplicateFeishuAppIds(serviceConfig.channels.feishu.instances, process.env);
+      for (const dup of duplicates) {
+        checks.push({
+          name: "feishu-duplicate-app-id",
+          status: "error",
+          detail: `飞书 App ID (${dup.appId}) 同时绑定到多个已启用实例：${dup.instanceIds.join("、")}（同一飞书应用多条长连接会互相抢占消息事件）`,
+          hint: `请移除或停用多余实例，例如 di channel feishu remove ${dup.instanceIds[0]} --purge-env`,
         });
       }
     }

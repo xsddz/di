@@ -31,6 +31,19 @@ function parseProtocol(value: string): ProviderProtocol {
   return protocol;
 }
 
+function parseChannelFilter(spec?: string): { platform?: string; channelInstanceId?: string } | undefined {
+  if (!spec) return undefined;
+  const trimmed = spec.trim();
+  const colon = trimmed.indexOf(":");
+  if (colon <= 0 || colon === trimmed.length - 1) {
+    throw new Error(`渠道实例格式无效: ${spec}（应为 <platform>:<instanceId>，例如 feishu:default）`);
+  }
+  return {
+    platform: trimmed.slice(0, colon),
+    channelInstanceId: trimmed.slice(colon + 1),
+  };
+}
+
 export class AdminService {
   constructor(
     private readonly identity: IdentityService,
@@ -63,8 +76,14 @@ export class AdminService {
     if (group === "user") {
       if (action === "list") return this.userList();
       if (action === "merge" && rest.length === 2) return this.userMerge(rest[0]!, rest[1]!);
+      if (action === "rename" && (rest.length === 2 || rest.length === 3)) {
+        return this.userRename(rest[0]!, rest[1]!, rest[2]);
+      }
+      if (action === "unbind" && (rest.length === 1 || rest.length === 2)) {
+        return this.userUnbind(rest[0]!, rest[1]);
+      }
       if ((action === "enable" || action === "disable") && rest.length === 1) return this.userStatus(rest[0]!, action === "enable" ? "active" : "disabled");
-      return "用法: user list | user merge <from> <to> | user enable|disable <userId>";
+      return "用法: user list | user merge <from> <to> | user rename <userId> <newName> [platform:instance] | user unbind <userId> [platform:instance] | user enable|disable <userId>";
     }
     if (group === "admin") {
       if ((action === "grant" || action === "revoke") && rest.length === 1) return this.setAdmin(rest[0]!, action === "grant");
@@ -91,6 +110,8 @@ export class AdminService {
       "  auth list | auth remove <providerId>",
       "  user list",
       "  user merge <from> <to>",
+      "  user rename <userId> <newName> [platform:instance]",
+      "  user unbind <userId> [platform:instance]",
       "  user enable|disable <userId>",
       "  admin grant|revoke <userId>",
       "  runtime list",
@@ -353,6 +374,20 @@ export class AdminService {
     await this.identity.mergeUsers(from, to);
     await this.runtimes?.invalidateUser(from);
     return `已将 ${from} 的身份绑定合并到 ${to}（家目录跟随 ${to}）。`;
+  }
+
+  private async userRename(userId: string, accountName: string, channelSpec?: string): Promise<string> {
+    const result = await this.identity.renameAccount(userId, accountName, parseChannelFilter(channelSpec));
+    const scopes = result.updatedIdentities.map((item) => `${item.platform}:${item.channelInstanceId}`).join(", ");
+    return `已将 ${userId} 在 ${scopes} 的账号名称修改为 ${result.accountName}（家目录与会话保持不变）。`;
+  }
+
+  private async userUnbind(userId: string, channelSpec?: string): Promise<string> {
+    const result = await this.identity.unbindIdentities(userId, parseChannelFilter(channelSpec));
+    await this.runtimes?.abortUser(userId);
+    await this.runtimes?.invalidateUser(userId);
+    const scopes = result.removedIdentities.map((item) => `${item.platform}:${item.channelInstanceId}`).join(", ");
+    return `已解绑 ${userId} 的渠道身份（${scopes}）。原家目录保留在磁盘上；该渠道用户下次发送消息时可重新执行 /init 初始化新账号。`;
   }
 
   private async userStatus(userId: string, status: "active" | "disabled"): Promise<string> {

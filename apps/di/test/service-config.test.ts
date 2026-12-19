@@ -3,9 +3,14 @@ import test from "node:test";
 import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
-import { loadServiceConfig } from "../src/config/service-config.js";
+import {
+  findDuplicateFeishuAppIds,
+  findFeishuInstancesByAppId,
+  loadServiceConfig,
+} from "../src/config/service-config.js";
 import { loadEnvFile, parseEnvFile } from "../src/config/env-file.js";
 import { createChannelRegistry } from "../src/channels/channel-registry.js";
+import { runDoctor } from "../src/commands/doctor.js";
 
 async function dataDirWithConfig(config: unknown): Promise<string> {
   const dataDir = await mkdtemp(resolve(tmpdir(), "di-service-config-"));
@@ -98,6 +103,63 @@ test("channel registry requires explicit instance enablement and instance secret
     FEISHU_RESEARCH_APP_SECRET: "secret",
   });
   assert.deepEqual(registry.map((item) => item.name), ["feishu:research"]);
+});
+
+test("channel registry rejects multiple enabled Feishu instances sharing the same App ID", async () => {
+  const config = await loadServiceConfig({
+    dataDir: await dataDirWithConfig({
+      channels: {
+        feishu: {
+          instances: {
+            abc: { enabled: true },
+            bot2: { enabled: true },
+            dormant: { enabled: false },
+          },
+        },
+      },
+    }),
+  }, {});
+  const env = {
+    FEISHU_ABC_APP_ID: "cli_same",
+    FEISHU_ABC_APP_SECRET: "sec_1",
+    FEISHU_BOT2_APP_ID: "cli_same",
+    FEISHU_BOT2_APP_SECRET: "sec_2",
+    FEISHU_DORMANT_APP_ID: "cli_same",
+    FEISHU_DORMANT_APP_SECRET: "sec_3",
+  };
+  assert.deepEqual(findDuplicateFeishuAppIds(config.channels.feishu.instances, env), [
+    { domain: "feishu", appId: "cli_same", instanceIds: ["abc", "bot2"] },
+  ]);
+  assert.deepEqual(
+    findFeishuInstancesByAppId(config.channels.feishu.instances, "cli_same", env, { excludeInstanceId: "bot2" }),
+    ["abc"],
+  );
+  assert.throws(() => createChannelRegistry(config, env), /App ID \(cli_same\).*abc.*bot2/);
+
+  const savedEnv = {
+    FEISHU_ABC_APP_ID: process.env.FEISHU_ABC_APP_ID,
+    FEISHU_ABC_APP_SECRET: process.env.FEISHU_ABC_APP_SECRET,
+    FEISHU_BOT2_APP_ID: process.env.FEISHU_BOT2_APP_ID,
+    FEISHU_BOT2_APP_SECRET: process.env.FEISHU_BOT2_APP_SECRET,
+  };
+  Object.assign(process.env, {
+    FEISHU_ABC_APP_ID: "cli_same",
+    FEISHU_ABC_APP_SECRET: "sec_1",
+    FEISHU_BOT2_APP_ID: "cli_same",
+    FEISHU_BOT2_APP_SECRET: "sec_2",
+  });
+  try {
+    const report = await runDoctor({ dataDir: config.dataDir });
+    assert.equal(report.ok, false);
+    const dupCheck = report.checks.find((check) => check.name === "feishu-duplicate-app-id");
+    assert.equal(dupCheck?.status, "error");
+    assert.match(dupCheck?.detail ?? "", /cli_same.*abc.*bot2/);
+  } finally {
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
 });
 
 test("service config validates optional Feishu domain and env-file loader preserves explicit process env", async () => {

@@ -277,6 +277,23 @@ export function registerAdminCommand(program: Command): void {
     .action(async function (this: Command, from: string, to: string) {
       await executeAdmin(this, `user merge ${from} ${to}`);
     });
+  user.command("rename")
+    .description("修改用户的渠道账号名称（保留 userId、家目录与会话）")
+    .argument("<userId>", "用户 ID")
+    .argument("<newName>", "新的账号名称")
+    .option("--instance <platform:instance>", "仅修改指定渠道实例（例如 feishu:default）")
+    .action(async function (this: Command, userId: string, newName: string, options: { instance?: string }) {
+      const suffix = options.instance ? ` ${options.instance}` : "";
+      await executeAdmin(this, `user rename ${userId} ${newName}${suffix}`);
+    });
+  user.command("unbind")
+    .description("解绑用户的渠道身份以便其重新 /init（保留原家目录数据）")
+    .argument("<userId>", "用户 ID")
+    .option("--instance <platform:instance>", "仅解绑指定渠道实例（例如 feishu:default）")
+    .action(async function (this: Command, userId: string, options: { instance?: string }) {
+      const suffix = options.instance ? ` ${options.instance}` : "";
+      await executeAdmin(this, `user unbind ${userId}${suffix}`);
+    });
   user.command("enable")
     .description("启用用户")
     .argument("<userId>", "用户 ID")

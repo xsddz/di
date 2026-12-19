@@ -262,6 +262,8 @@ test("di setup wizard configures custom provider, avoids orphan default bot, ver
     PI_SERVICE_DATA_DIR: undefined,
     FEISHU_ABC_APP_ID: undefined,
     FEISHU_ABC_APP_SECRET: undefined,
+    FEISHU_BOT2_APP_ID: undefined,
+    FEISHU_BOT2_APP_SECRET: undefined,
   };
 
   assert.equal(isLikelyPrivateBaseUrl("http://127.0.0.1:11434/v1"), true);
@@ -362,9 +364,9 @@ test("di setup wizard configures custom provider, avoids orphan default bot, ver
       ],
       selects: [
         "", // default choice "skip": keep existing models
+        "", // default choice "keep": keep existing feishu config
       ],
       confirms: [
-        true, // keep existing feishu config
         false, // skip live smoke chat
         true, // install service and test failed liveness reporting
       ],
@@ -386,6 +388,39 @@ test("di setup wizard configures custom provider, avoids orphan default bot, ver
     assert.equal(rerunResult.serviceInstalled, true);
     assert.equal(rerunResult.serviceActive, false);
     assert.ok(rerun.logs.some((line) => line.includes("未保持运行状态")));
+
+    // Re-running setup and adding a new instance name with the SAME App ID disables the old instance cleanly
+    const replaceRun = createScriptedPrompter({
+      asks: [
+        "", // accept saved dataDir
+        "bot2", // new instance name
+        "cli_good", // SAME App ID as abc
+      ],
+      selects: [
+        "skip", // keep existing model
+        "add", // add new Feishu instance
+        "feishu", // domain
+        "mention", // groupMode
+        "replace", // disable conflicting old instance abc and enable bot2
+      ],
+      confirms: [
+        false, // skip smoke chat
+      ],
+      secrets: [
+        "sec_good", // Feishu secret
+      ],
+    });
+    const replaceResult = await runSetupWizard(
+      replaceRun.prompter,
+      { env: isolatedEnv, isolationMode: "none", skipService: true },
+      {
+        probeFeishu: async ({ domain }) => ({ ok: true, domain: domain ?? "feishu", elapsedMs: 9, botName: "DI Bot" }),
+      },
+    );
+    assert.equal(replaceResult.doctorOk, true);
+    const afterReplace = await loadServiceConfig({ dataDir }, isolatedEnv);
+    assert.equal(afterReplace.channels.feishu.instances.abc?.enabled, false);
+    assert.equal(afterReplace.channels.feishu.instances.bot2?.enabled, true);
 
     // Verify isolation section persists across Feishu instance mutations and Linux wizard selects os-user
     const isoDir = join(root, "iso-data");
@@ -420,6 +455,8 @@ test("di setup wizard configures custom provider, avoids orphan default bot, ver
     else process.env.FEISHU_ABC_APP_ID = savedAppId;
     if (savedAppSecret === undefined) delete process.env.FEISHU_ABC_APP_SECRET;
     else process.env.FEISHU_ABC_APP_SECRET = savedAppSecret;
+    delete process.env.FEISHU_BOT2_APP_ID;
+    delete process.env.FEISHU_BOT2_APP_SECRET;
     if (savedDataDirEnv === undefined) delete process.env.PI_SERVICE_DATA_DIR;
     else process.env.PI_SERVICE_DATA_DIR = savedDataDirEnv;
     await rm(root, { recursive: true, force: true });

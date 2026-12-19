@@ -21,6 +21,7 @@ import {
 } from "../config/env-file.js";
 import {
   defaultFeishuEnvNames,
+  findFeishuInstancesByAppId,
   loadServiceConfig,
   mutateFeishuInstanceConfig,
   mutateIsolationConfig,
@@ -76,19 +77,19 @@ export interface SetupWizardResult {
 }
 
 const POPULAR_BUILTIN_PROVIDERS = [
-  { value: "anthropic", label: "Anthropic", description: "Claude 系列" },
-  { value: "openai", label: "OpenAI", description: "GPT 系列" },
-  { value: "google", label: "Google Gemini", description: "Gemini 系列" },
-  { value: "deepseek", label: "DeepSeek", description: "DeepSeek 官方接口" },
-  { value: "openrouter", label: "OpenRouter", description: "多模型聚合" },
-  { value: "__other__", label: "其他内置供应商", description: "手动输入 ID（如 mistral、groq、xai）" },
+  { value: "anthropic", label: "anthropic", description: "Claude" },
+  { value: "openai", label: "openai", description: "GPT" },
+  { value: "google", label: "google", description: "Gemini" },
+  { value: "deepseek", label: "deepseek", description: "DeepSeek" },
+  { value: "openrouter", label: "openrouter", description: "OpenRouter" },
+  { value: "__other__", label: "其他 Provider", description: "手动输入 ID（如 mistral、groq、xai）" },
 ] as const;
 
 const PROTOCOL_OPTIONS: Array<{ value: ProviderProtocol; label: string; description: string }> = [
-  { value: "openai-completions", label: "OpenAI 兼容（推荐）", description: "适用于大多数中转 / Ollama / vLLM" },
-  { value: "openai-responses", label: "OpenAI Responses", description: "OpenAI 新版 Responses 接口" },
-  { value: "anthropic-messages", label: "Anthropic 兼容", description: "Claude 协议中转" },
-  { value: "google-generative-ai", label: "Google Gemini", description: "Gemini 原生接口" },
+  { value: "openai-completions", label: "openai-completions", description: "推荐 · 适用于大多数中转 / Ollama / vLLM" },
+  { value: "openai-responses", label: "openai-responses", description: "OpenAI Responses API" },
+  { value: "anthropic-messages", label: "anthropic-messages", description: "Anthropic Messages API" },
+  { value: "google-generative-ai", label: "google-generative-ai", description: "Google Gemini API" },
 ];
 
 const MAX_DISCOVERED_MODELS = 200;
@@ -228,15 +229,15 @@ async function chooseModelFromList(
 
 async function configureBuiltInProvider(prompter: SetupPrompter, service: PiService): Promise<string | undefined> {
   const picked = await prompter.select({
-    title: "供应商",
+    title: "Provider",
     options: POPULAR_BUILTIN_PROVIDERS,
     defaultValue: "anthropic",
   });
   let providerId = picked;
   if (picked === "__other__") {
-    providerId = (await prompter.ask("供应商 ID（如 mistral、groq、xai）")).trim().toLowerCase();
+    providerId = (await prompter.ask("Provider ID（如 mistral、groq、xai）")).trim().toLowerCase();
   }
-  if (!providerId) throw new Error("供应商 ID 不能为空。");
+  if (!providerId) throw new Error("Provider ID 不能为空。");
 
   const known = (await service.config.listKnownProviders()).find((item) => item.id === providerId);
   let needKey = true;
@@ -249,10 +250,10 @@ async function configureBuiltInProvider(prompter: SetupPrompter, service: PiServ
     prompter.log(ui.ok(`已保存凭据（可用模型 ${saved.availableModelsCount} 个）`));
   }
 
-  const proxyUrl = (await prompter.ask("代理地址（直连官方请直接回车）", "")).trim();
+  const proxyUrl = (await prompter.ask("Base URL 覆盖（直连官方请直接回车）", "")).trim();
   if (proxyUrl) {
     await service.admin.setBuiltInOverride(providerId, proxyUrl);
-    prompter.log(ui.ok(`已设置代理地址：${proxyUrl}`));
+    prompter.log(ui.ok(`已设置 Base URL：${proxyUrl}`));
   }
 
   const runtime = await service.config.createGlobalModelRuntime();
@@ -269,7 +270,7 @@ async function configureBuiltInProvider(prompter: SetupPrompter, service: PiServ
 async function configureCustomProvider(prompter: SetupPrompter, service: PiService): Promise<string | undefined> {
   let providerId = "";
   for (;;) {
-    const raw = (await prompter.ask("供应商标识（小写字母/数字）", "my-proxy")).trim().toLowerCase();
+    const raw = (await prompter.ask("Provider ID（小写字母/数字）", "my-proxy")).trim().toLowerCase();
     if (PROVIDER_ID_PATTERN.test(raw)) {
       providerId = raw;
       break;
@@ -278,14 +279,14 @@ async function configureCustomProvider(prompter: SetupPrompter, service: PiServi
   }
 
   const protocol = (await prompter.select({
-    title: "接口协议",
+    title: "API 协议",
     options: PROTOCOL_OPTIONS,
     defaultValue: "openai-completions",
   })) as ProviderProtocol;
 
   let baseUrl = "";
   for (;;) {
-    const raw = (await prompter.ask("接口地址（如 https://api.example.com/v1）")).trim();
+    const raw = (await prompter.ask("Base URL（如 https://api.example.com/v1）")).trim();
     try {
       const parsed = new URL(raw);
       if (parsed.protocol === "http:" || parsed.protocol === "https:") {
@@ -339,8 +340,8 @@ async function configureCustomProvider(prompter: SetupPrompter, service: PiServi
       if (rawIds.split(",").map((s) => s.trim()).filter(Boolean).length > 0) break;
       prompter.log(ui.warn("至少填写一个模型 ID"));
     }
-    const reasoning = await prompter.confirm("支持深度思考 (reasoning)？", false);
-    const vision = await prompter.confirm("支持图片输入 (vision)？", true);
+    const reasoning = await prompter.confirm("支持 reasoning？", false);
+    const vision = await prompter.confirm("支持 vision？", true);
     const ids = [...new Set(rawIds.split(",").map((s) => s.trim()).filter(Boolean))];
     models = ids.map((id) => ({
       id,
@@ -374,10 +375,38 @@ async function configureFeishuStep(
     ([, item]) => item.enabled && Boolean(envLoaded.env[item.appIdEnv]?.trim()) && Boolean(envLoaded.env[item.appSecretEnv]?.trim()),
   );
 
+  let mode: "add" | "edit" = "add";
+  let instanceName = "default";
+
   if (existingReady.length > 0) {
-    prompter.log(ui.note(`已配置机器人：${existingReady.map(([name]) => name).join("、")}`));
-    const keep = await prompter.confirm("保留现有飞书配置？", true);
-    if (keep) return true;
+    prompter.log(ui.note(`已启用实例：${existingReady.map(([name]) => name).join("、")}`));
+    const action = await prompter.select({
+      title: "飞书配置",
+      defaultValue: "keep",
+      options: [
+        { value: "keep", label: "保持现有配置" },
+        { value: "edit", label: "修改现有实例", description: "更新已有机器人的策略或凭据" },
+        { value: "add", label: "新增另一个实例", description: "使用新飞书 App ID 接入第二个机器人" },
+      ],
+    });
+    if (action === "keep") return true;
+    if (action === "edit") {
+      mode = "edit";
+      if (existingReady.length === 1) {
+        instanceName = existingReady[0]![0];
+        prompter.log(ui.note(`正在修改实例：${instanceName}`));
+      } else {
+        instanceName = await prompter.select({
+          title: "选择要修改的实例",
+          defaultValue: existingReady[0]![0],
+          options: existingReady.map(([name, item]) => ({
+            value: name,
+            label: name,
+            description: `${item.domain ?? "feishu"} · ${item.groupMode}`,
+          })),
+        });
+      }
+    }
   } else {
     const setupFeishu = await prompter.confirm("现在接入飞书机器人？", true);
     if (!setupFeishu) return false;
@@ -385,47 +414,80 @@ async function configureFeishuStep(
 
   prompter.log(ui.note("飞书开放平台需开启「机器人」、选择「长连接接收事件」、订阅 im.message.receive_v1 与 card.action.trigger 并发布"));
 
-  let instanceName = "default";
-  for (;;) {
-    const raw = (await prompter.ask("机器人标识（仅小写字母/数字）", "default")).trim().toLowerCase();
-    try {
-      validateFeishuInstanceName(raw);
-      instanceName = raw;
-      break;
-    } catch (error) {
-      prompter.log(ui.warn(error instanceof Error ? error.message : String(error)));
+  if (mode === "add") {
+    const defaultName = config.channels.feishu.instances.default ? "" : "default";
+    for (;;) {
+      const raw = (await prompter.ask("实例名称（小写字母/数字）", defaultName)).trim().toLowerCase();
+      try {
+        validateFeishuInstanceName(raw);
+        instanceName = raw;
+        break;
+      } catch (error) {
+        prompter.log(ui.warn(error instanceof Error ? error.message : String(error)));
+      }
     }
   }
 
+  const existingInstance = config.channels.feishu.instances[instanceName];
   const domain = (await prompter.select({
     title: "服务区域",
-    defaultValue: "feishu",
+    defaultValue: existingInstance?.domain ?? "feishu",
     options: [
-      { value: "feishu", label: "飞书（中国大陆）" },
-      { value: "lark", label: "Lark（国际版）" },
+      { value: "feishu", label: "feishu", description: "飞书（中国大陆）" },
+      { value: "lark", label: "lark", description: "Lark（国际版）" },
     ],
   })) as "feishu" | "lark";
 
   const groupMode = (await prompter.select({
-    title: "群聊响应",
-    defaultValue: "mention",
+    title: "群聊策略 (groupMode)",
+    defaultValue: existingInstance?.groupMode ?? "mention",
     options: [
-      { value: "mention", label: "仅 @ 触发（推荐）", description: "群里 @ 机器人才回复" },
-      { value: "disabled", label: "仅私聊", description: "不响应群聊消息" },
-      { value: "open", label: "全部响应", description: "响应群内所有消息" },
+      { value: "mention", label: "mention", description: "推荐 · 群聊仅 @ 机器人时回复" },
+      { value: "disabled", label: "disabled", description: "仅私聊，不响应群消息" },
+      { value: "open", label: "open", description: "响应群内全部消息" },
     ],
   })) as "disabled" | "mention" | "open";
 
-  const { appIdEnv, appSecretEnv } = defaultFeishuEnvNames(instanceName);
+  const defaults = defaultFeishuEnvNames(instanceName);
+  const appIdEnv = existingInstance?.appIdEnv ?? defaults.appIdEnv;
+  const appSecretEnv = existingInstance?.appSecretEnv ?? defaults.appSecretEnv;
+  const existingAppId = envLoaded.env[appIdEnv]?.trim();
   const envFilePath = defaultEnvFilePath(dataDir);
 
   for (;;) {
-    const appId = (await prompter.ask("App ID")).trim();
+    const appId = (await prompter.ask("App ID", mode === "edit" ? existingAppId : undefined)).trim();
     if (!appId) {
       const skip = await prompter.confirm("未输入 App ID，跳过飞书配置？", false);
-      if (skip) return false;
+      if (skip) return existingReady.length > 0;
       continue;
     }
+
+    const conflicts = findFeishuInstancesByAppId(config.channels.feishu.instances, appId, envLoaded.env, {
+      domain,
+      excludeInstanceId: instanceName,
+      enabledOnly: true,
+    });
+    let disableConflicts: string[] = [];
+    if (conflicts.length > 0) {
+      prompter.log(ui.warn(`App ID (${appId}) 已被已启用实例 ${conflicts.join("、")} 使用；同一飞书应用不能同时启用多个实例`));
+      const resolution = await prompter.select({
+        title: "处理方式",
+        defaultValue: "replace",
+        options: [
+          {
+            value: "replace",
+            label: `停用旧实例（${conflicts.join("、")}）并启用 ${instanceName}`,
+            description: "避免同一飞书应用多条长连接互相抢占消息",
+          },
+          { value: "retry", label: "重新输入其他 App ID" },
+          { value: "skip", label: "跳过飞书配置" },
+        ],
+      });
+      if (resolution === "retry") continue;
+      if (resolution === "skip") return existingReady.length > 0;
+      disableConflicts = conflicts;
+    }
+
     const appSecret = await prompter.secret("App Secret");
 
     prompter.log(ui.note("正在校验飞书凭据…"));
@@ -446,24 +508,41 @@ async function configureFeishuStep(
         ],
       });
       if (next === "retry") continue;
-      if (next === "skip") return false;
+      if (next === "skip") return existingReady.length > 0;
     }
 
-    await mutateFeishuInstanceConfig({ dataDir }, instanceName, (current) => ({
-      ...(current ?? {}),
-      enabled: true,
-      groupMode,
-      replyInThread: current?.replyInThread ?? true,
-      appIdEnv: current?.appIdEnv ?? appIdEnv,
-      appSecretEnv: current?.appSecretEnv ?? appSecretEnv,
-      ...(domain !== "feishu" ? { domain } : {}),
-    }));
+    for (const conflictId of disableConflicts) {
+      await mutateFeishuInstanceConfig(
+        { dataDir },
+        conflictId,
+        (current) => (current ? { ...current, enabled: false } : current),
+        env,
+      );
+    }
+    if (disableConflicts.length > 0) {
+      prompter.log(ui.ok(`已停用旧实例：${disableConflicts.join("、")}`));
+    }
+
+    await mutateFeishuInstanceConfig(
+      { dataDir },
+      instanceName,
+      (current) => ({
+        ...(current ?? {}),
+        enabled: true,
+        groupMode,
+        replyInThread: current?.replyInThread ?? true,
+        appIdEnv,
+        appSecretEnv,
+        ...(domain !== "feishu" ? { domain } : {}),
+      }),
+      env,
+    );
     await upsertEnvFile(envFilePath, {
       PI_SERVICE_DATA_DIR: dataDir,
       [appIdEnv]: appId,
       [appSecretEnv]: appSecret,
     });
-    prompter.log(ui.ok(`已保存飞书机器人 ${instanceName}`));
+    prompter.log(ui.ok(`已保存飞书实例：${instanceName}`));
     return true;
   }
 }
@@ -491,18 +570,18 @@ export async function runSetupWizard(
   let isolationMode: IsolationMode = options.isolationMode ?? "none";
   if (options.isolationMode === undefined && platform === "linux") {
     isolationMode = (await prompter.select({
-      title: "运行模式",
+      title: "隔离模式 (isolation)",
       defaultValue: "os-user",
       options: [
         {
           value: "os-user",
-          label: "Linux 系统用户隔离（推荐）",
-          description: "每用户独立系统账号与私密家目录，全局密钥零暴露",
+          label: "os-user",
+          description: "推荐 · 每用户独立 Linux 系统账号与 0700 家目录，隔离全局密钥",
         },
         {
           value: "none",
-          label: "单目录轻量模式",
-          description: "数据集中存放，免 root、易打包迁移",
+          label: "none",
+          description: "单目录轻量模式，免 root、易打包迁移",
         },
       ],
     })) as IsolationMode;
@@ -569,8 +648,8 @@ export async function runSetupWizard(
       title: "接入方式",
       defaultValue: hasReadyModel ? "skip" : "builtin",
       options: [
-        { value: "builtin", label: "官方供应商", description: "Anthropic / OpenAI / Google / DeepSeek / OpenRouter" },
-        { value: "custom", label: "自定义中转 / 本地模型", description: "兼容网关、Ollama、vLLM 等" },
+        { value: "builtin", label: "内置 Provider", description: "anthropic / openai / google / deepseek / openrouter" },
+        { value: "custom", label: "自定义 Provider", description: "中转网关 / Ollama / vLLM" },
         { value: "skip", label: hasReadyModel ? "保持现有配置" : "暂时跳过" },
       ],
     });
@@ -672,7 +751,7 @@ export async function runSetupWizard(
   prompter.log("");
   prompter.log(ui.title(serviceActive === false ? "配置已保存（后台服务需排查）" : "配置完成！"));
   if (feishuConfigured && serviceActive !== false) {
-    prompter.log(`下一步：打开飞书，私聊机器人发送 ${ui.accent("/init <你的名字>")} 即可开始对话。`);
+    prompter.log(`下一步：打开飞书，私聊机器人发送 ${ui.accent("/init <账号名>")}（例如 ${ui.accent("/init alice")}）即可开始对话。`);
   }
   prompter.log("");
   prompter.log(ui.dim("常用命令（免输 --data-dir）："));
