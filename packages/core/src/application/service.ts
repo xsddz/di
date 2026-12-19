@@ -74,6 +74,25 @@ function formatContextUsage(context: {
   return `${compactTokens(context.tokens)}/${compactTokens(context.contextWindow)}${percent}`;
 }
 
+function stripAnsi(text: string): string {
+  return text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "");
+}
+
+function formatFencedCodeBlock(content: string, lang = "text"): string {
+  const cleaned = stripAnsi(content).replace(/\r\n/g, "\n");
+  let maxTicks = 2;
+  for (const match of cleaned.matchAll(/`+/g)) {
+    if (match[0].length > maxTicks) maxTicks = match[0].length;
+  }
+  const fence = "`".repeat(maxTicks + 1);
+  return `${fence}${lang}\n${cleaned}\n${fence}`;
+}
+
+function formatTerminalBlock(command: string, output: string): string {
+  const body = output.trimEnd();
+  return formatFencedCodeBlock(`$ ${command}\n${body || "（无输出）"}`);
+}
+
 function logOperationError(operation: "command" | "shell" | "chat", userId: string, error: unknown): void {
   if (error instanceof BackendError) {
     console.error(`[${operation}] user=${userId} code=${error.code} message=${error.message}`);
@@ -105,7 +124,7 @@ export class CoreService {
     this.fileDelivery = options.fileDelivery;
     this.provider = options.provider;
     this.chat = options.backend;
-    this.command = new CommandService(this.chat, this.userSpace, this.provider);
+    this.command = new CommandService(this.chat, this.userSpace, this.provider, this.fileDelivery);
     this.admin = new AdminService(this.identity, options.globalModels, options.runtimeAdministration);
     this.resolveInstanceProfile = options.resolveInstanceProfile;
   }
@@ -296,6 +315,15 @@ export class CoreService {
         const mode = value.slice(separator + 1);
         return execute(`/tree ${entryId} ${mode}`, context);
       }
+      case "session.import.confirm":
+        return this.command.confirmPendingImport(user, value, conversationScope, preferredDefaultModel);
+      case "session.import.cancel":
+        return {
+          title: "导入会话",
+          text: this.command.cancelPendingImport(user.userId, value)
+            ? "已取消导入。"
+            : "导入确认请求不存在或已过期。",
+        };
       case "file.delivery.confirm": {
         try {
           const attachment = await this.fileDelivery.confirm(user.userId, value);
@@ -334,6 +362,10 @@ export class CoreService {
         if (value === "__save__") return execute("/scoped-models save");
         if (value === "__reset_save__") return execute("/scoped-models reset --save");
         return execute(`/scoped-models toggle ${value}`);
+      case "provider.auth.picker":
+        return execute("/provider auth", context);
+      case "provider.logout.picker":
+        return execute("/provider logout");
       case "provider.auth.select":
         return execute(`/provider auth ${value}`, context);
       case "provider.logout.select":
@@ -342,6 +374,14 @@ export class CoreService {
         return execute(`/provider logout ${value} --confirm`);
       case "provider.logout.cancel":
         return { title: "供应商认证", text: "已取消。" };
+      case "provider.remove.confirm":
+        return execute(`/provider remove ${value} --confirm`);
+      case "provider.remove.cancel":
+        return { title: "删除供应商", text: "已取消。" };
+      case "provider.reset.confirm":
+        return execute(`/provider reset ${value} --confirm`);
+      case "provider.reset.cancel":
+        return { title: "重置供应商", text: "已取消。" };
       case "provider.protocol": {
         const separator = value.lastIndexOf("|");
         if (separator <= 0) return { title: "不支持的操作", text: "供应商协议选择参数无效。" };
@@ -386,9 +426,11 @@ export class CoreService {
         };
       }
       const args = trimmed.slice("/admin".length);
+      const output = await this.admin.execute(args);
       return {
         title: "管理命令",
-        text: await this.admin.execute(args),
+        text: formatFencedCodeBlock(output),
+        fallbackText: output,
       };
     }
 
@@ -451,24 +493,26 @@ export class CoreService {
         ? async (chunk) => {
             snapshot += chunk;
             await context.onProgress?.({
-              text: snapshot || "命令执行中…",
+              text: formatTerminalBlock(command, snapshot.trimEnd() || "（等待输出…）"),
               status: { state: "processing", label: "执行中" },
             });
           }
         : undefined);
-      const status = result.cancelled
-        ? "命令已取消"
-        : result.exitCode === undefined || result.exitCode === 0
-          ? "命令执行完成"
-          : `命令退出，状态码 ${result.exitCode}`;
+      const rawOutput = [
+        result.output.trimEnd() || "（无输出）",
+        result.truncated ? "[输出已截断]" : "",
+      ].filter(Boolean).join("\n");
+      const contextTag = excludeFromContext ? "仅展示" : "已入上下文";
+      const exitCode = result.exitCode ?? 0;
       return {
         title: excludeFromContext ? "Shell（不进入模型上下文）" : "Shell",
-        text: [result.output || "（无输出）", result.truncated ? "\n[输出已截断]" : "", `\n${status}`].join("").trim(),
+        text: formatTerminalBlock(command, rawOutput),
+        fallbackText: rawOutput,
         status: result.cancelled
-          ? { state: "info", label: "已取消" }
-          : result.exitCode === undefined || result.exitCode === 0
-            ? { state: "success", label: "已完成" }
-            : { state: "error", label: `退出 ${result.exitCode}` },
+          ? { state: "info", label: "已取消", detail: contextTag }
+          : exitCode === 0
+            ? { state: "success", label: "已完成", detail: `退出 0 · ${contextTag}` }
+            : { state: "error", label: `退出 ${exitCode}`, detail: contextTag },
       };
     } catch (error) {
       logOperationError("shell", user.userId, error);

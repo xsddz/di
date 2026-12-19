@@ -31,6 +31,8 @@ interface PickerInteraction {
   placeholder: string;
   options: Array<{ label: string; value: string }>;
   selectedValue?: string;
+  /** 可选底部操作按钮（如翻页、保存、重置），渲染在下拉选择器正下方，与 options 语义解耦。 */
+  actions?: ActionButton[];
 }
 
 interface ConfirmationInteraction {
@@ -42,14 +44,16 @@ interface ConfirmationInteraction {
   cancelLabel: string;
 }
 
+interface ActionButton {
+  label: string;
+  action: string;
+  value: string;
+  style?: "primary" | "default" | "danger";
+}
+
 interface ActionsInteraction {
   type: "actions";
-  buttons: Array<{
-    label: string;
-    action: string;
-    value: string;
-    style?: "primary" | "default" | "danger";
-  }>;
+  buttons: ActionButton[];
 }
 ```
 
@@ -86,6 +90,8 @@ interface ActionsInteraction {
 | `session.fork` | 用户消息 entry ID | 创建 session | 从指定消息前分叉 |
 | `session.tree` | session entry ID | 无，进入下一步 | 选择树节点 |
 | `session.tree.confirm` | `<entryId>|no-summary` 或 `<entryId>|summarize` | 导航/可选模型调用 | 切换树节点并决定是否摘要 |
+| `session.import.confirm` | 一次性 import token | 替换活动 session | 确认导入工作区 `.jsonl` 会话文件 |
+| `session.import.cancel` | 一次性 import token | 失效 token | 取消导入会话 |
 
 ### 3.3 设置
 
@@ -97,6 +103,8 @@ interface ActionsInteraction {
 
 | action | value | 副作用 | 说明 |
 |--------|-------|--------|------|
+| `provider.auth.picker` | `"open"` | 无 | 从 `/provider` 列表快捷打开供应商认证选择卡片 |
+| `provider.logout.picker` | `"open"` | 无 | 从 `/provider` 列表快捷打开退出登录选择卡片 |
 | `provider.auth.select` | provider ID | 认证流程 | 统一供应商入口中选择要认证的供应商，调用 backend login |
 | `provider.logout.select` | provider ID | 无，进入确认 | 选择当前用户已保存凭据 |
 | `provider.logout.confirm` | provider ID | 删除用户凭据 | 调用 backend logout |
@@ -111,6 +119,10 @@ interface ActionsInteraction {
 | `provider.protocol` | `<token>|<protocol-alias>` | 更新临时草案 | 自定义端点无法判断时选择兼容协议 |
 | `provider.save` | 一次性 proposal token | 写用户 models 配置 | 确认保存供应商定义 |
 | `provider.cancel` | 一次性 proposal token | 失效草案 | 取消保存 |
+| `provider.remove.confirm` | provider ID | 删除用户 models 配置 | 确认删除用户自定义供应商 |
+| `provider.remove.cancel` | provider ID | 无 | 取消删除供应商 |
+| `provider.reset.confirm` | provider ID | 删除用户级覆盖 | 确认重置内置供应商用户覆盖 |
+| `provider.reset.cancel` | provider ID | 无 | 取消重置供应商 |
 
 底层 `api` 枚举不应直接出现在普通用户输入流程；value 使用 Core 定义的稳定别名。
 

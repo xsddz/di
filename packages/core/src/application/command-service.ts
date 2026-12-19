@@ -3,10 +3,12 @@
  *
  * 核心返回结构化结果；飞书将 picker 渲染为原生下拉卡片，CLI 则使用文本。
  */
-import type { ConversationScope, OutgoingMessage, PlatformRequestContext } from "../ports/platform/types.js";
+import { randomUUID } from "node:crypto";
+import type { ActionButton, ConversationScope, OutgoingMessage, PlatformRequestContext } from "../ports/platform/types.js";
 import type { AgentBackend, UserAgentRuntime } from "../ports/agent/agent-backend.js";
 import type { BackendAuthEvent, ModelInfo } from "../ports/agent/types.js";
 import { requestAuthenticationInput } from "./auth-input.js";
+import type { FileDeliveryService } from "../domain/delivery/file-delivery-service.js";
 import type { UserRecord } from "../domain/identity/identity-service.js";
 import type {
   ProviderDraft,
@@ -123,13 +125,17 @@ function localDate(date: Date): string {
   }).format(date);
 }
 
+const IMPORT_CONFIRM_TTL_MS = 10 * 60 * 1000;
+
 export class CommandService {
   private commands = new Map<string, CommandDef>();
+  private readonly pendingImports = new Map<string, { userId: string; relativePath: string; expiresAt: number }>();
 
   constructor(
     private readonly chat: AgentBackend,
     private readonly userSpace: UserSpace,
     private readonly provider: ProviderManagement,
+    private readonly fileDelivery?: FileDeliveryService,
   ) {
     this.register({
       name: "help",
@@ -260,9 +266,9 @@ export class CommandService {
         return {
           title: "会话已克隆",
           text: [
-            `会话 ID：${cloned.id}`,
-            `模型：${modelValue(cloned.model)}`,
-            `上下文：${contextValue(cloned.context)}`,
+            `- 会话 ID：\`${cloned.id}\``,
+            `- 模型：\`${modelValue(cloned.model)}\``,
+            `- 上下文：${contextValue(cloned.context)}`,
           ].join("\n"),
         };
       },
@@ -380,8 +386,8 @@ export class CommandService {
         const input = stats.tokens.input + stats.tokens.cacheRead + stats.tokens.cacheWrite;
         const cacheLines = input > 0 && (stats.tokens.cacheRead > 0 || stats.tokens.cacheWrite > 0)
           ? [
-              `  已缓存：${stats.tokens.cacheRead.toLocaleString()}（${((stats.tokens.cacheRead / input) * 100).toFixed(1)}%）`,
-              `  未缓存：${(stats.tokens.input + stats.tokens.cacheWrite).toLocaleString()}${stats.tokens.cacheWrite > 0 ? `（其中写入缓存 ${stats.tokens.cacheWrite.toLocaleString()}）` : ""}`,
+              `  - 已缓存：${stats.tokens.cacheRead.toLocaleString()}（${((stats.tokens.cacheRead / input) * 100).toFixed(1)}%）`,
+              `  - 未缓存：${(stats.tokens.input + stats.tokens.cacheWrite).toLocaleString()}${stats.tokens.cacheWrite > 0 ? `（含写入缓存 ${stats.tokens.cacheWrite.toLocaleString()}）` : ""}`,
             ]
           : [];
         const breakdown = stats.usageBreakdown ?? [];
@@ -389,34 +395,33 @@ export class CommandService {
         const costLines = stats.cost > 0 || (cacheWaste?.missedTokens ?? 0) > 0
           ? [
               "",
-              "费用",
-              `总计：$${stats.cost.toFixed(3)}`,
+              "**费用**",
+              `- 总计：\`$${stats.cost.toFixed(3)}\``,
               ...(breakdown.length > 1
-                ? breakdown.map((item) => `  ${item.key}：$${item.cost.toFixed(3)}（${compactTokens(item.tokens)} tokens）`)
+                ? breakdown.map((item) => `  - \`${item.key}\`：\`$${item.cost.toFixed(3)}\`（${compactTokens(item.tokens)} tokens）`)
                 : []),
               ...((cacheWaste?.missedTokens ?? 0) > 0
-                ? [`缓存重复计费：${cacheWaste!.missedCost >= 0.0001 ? `$${cacheWaste!.missedCost.toFixed(3)}，` : ""}${cacheWaste!.missedTokens.toLocaleString()} tokens，${cacheWaste!.missCount} 次`]
+                ? [`- 缓存重复计费：${cacheWaste!.missedCost >= 0.0001 ? `\`$${cacheWaste!.missedCost.toFixed(3)}\`，` : ""}${cacheWaste!.missedTokens.toLocaleString()} tokens（${cacheWaste!.missCount} 次）`]
                 : []),
             ]
           : [];
         return {
           title: "会话信息",
           text: [
-            ...(stats.sessionName ? [`名称：${stats.sessionName}`] : []),
-            ...(stats.sessionFile ? [`文件：${sessionFile(stats.sessionFile)}`] : ["文件：内存会话"]),
-            `ID：${stats.sessionId}`,
+            "**概况**",
+            ...(stats.sessionName ? [`- 名称：${stats.sessionName}`] : []),
+            `- ID：\`${stats.sessionId}\``,
+            `- 文件：\`${sessionFile(stats.sessionFile)}\``,
             "",
-            "消息",
-            `总计：${stats.totalMessages}`,
-            `用户：${stats.userMessages}`,
-            `助手：${stats.assistantMessages}`,
-            `工具：${stats.toolCalls} 次调用，${stats.toolResults} 条结果`,
+            "**消息**",
+            `- 总计：${stats.totalMessages}（用户 ${stats.userMessages} · 助手 ${stats.assistantMessages}）`,
+            `- 工具：${stats.toolCalls} 次调用 / ${stats.toolResults} 条结果`,
             "",
-            "Tokens",
-            `输入：${input.toLocaleString()}`,
+            "**Tokens**",
+            `- 输入：${input.toLocaleString()}`,
             ...cacheLines,
-            `输出：${stats.tokens.output.toLocaleString()}`,
-            `总计：${stats.tokens.total.toLocaleString()}`,
+            `- 输出：${stats.tokens.output.toLocaleString()}`,
+            `- 总计：${stats.tokens.total.toLocaleString()}`,
             ...costLines,
           ].join("\n"),
         };
@@ -626,22 +631,35 @@ export class CommandService {
         entry.stored = true;
         entries.set(credential.providerId, entry);
       }
-      const lines = [...entries.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([id, entry]) => {
-        const config = entry.configured ? `用户配置 · ${entry.configured.models.length} 个模型` : "pi 内置/注册";
+      const richLines = [...entries.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([id, entry]) => {
+        const config = entry.configured ? `自定义 · ${entry.configured.models.length} 个模型` : "内置";
+        const auth = entry.stored || entry.configured?.authConfigured ? "已认证" : entry.methods.length > 0 ? `可认证：${[...new Set(entry.methods)].join("/")}` : "外部认证";
+        return `- \`${id}\`（${entry.name}）· ${config} · ${auth}`;
+      });
+      const plainLines = [...entries.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([id, entry]) => {
+        const config = entry.configured ? `自定义 · ${entry.configured.models.length} 个模型` : "内置";
         const auth = entry.stored || entry.configured?.authConfigured ? "已认证" : entry.methods.length > 0 ? `可认证：${[...new Set(entry.methods)].join("/")}` : "外部认证";
         return `${id} · ${entry.name} · ${config} · ${auth}`;
       });
+      const quickButtons: ActionButton[] = [];
+      if (methods.length > 0) {
+        quickButtons.push({ label: "登录认证", action: "provider.auth.picker", value: "open", style: "primary" });
+      }
+      if (credentials.length > 0) {
+        quickButtons.push({ label: "退出登录", action: "provider.logout.picker", value: "open", style: "default" });
+      }
       return {
         title: "供应商管理",
-        text: lines.length > 0 ? lines.join("\n") : "当前没有可用供应商。",
+        text: richLines.length > 0 ? richLines.join("\n") : "当前没有可用供应商。",
         fallbackText: [
           "供应商：",
-          ...lines.map((line) => `- ${line}`),
+          ...plainLines.map((line) => `- ${line}`),
           "",
-          "认证：/provider auth <provider>",
-          "退出：/provider logout <provider>",
+          "认证：/provider auth <provider>（或 /login）",
+          "退出：/provider logout <provider>（或 /logout）",
           "添加：/provider add <名称> <Base URL> [模型ID,模型ID]",
         ].join("\n"),
+        ...(quickButtons.length > 0 ? { interaction: { type: "actions" as const, buttons: quickButtons } } : {}),
       };
     }
     if (subcommand === "protocol") {
@@ -687,7 +705,25 @@ export class CommandService {
       if (!confirmed) {
         return {
           title: "确认重置供应商",
-          text: [`供应商：${providerId}`, "将删除用户级 Base URL 覆盖并恢复 pi 内置配置。", `确认后发送：\`/provider reset ${providerId} --confirm\``].join("\n"),
+          text: [
+            `- Provider：\`${providerId}\``,
+            "将删除用户级 Base URL 覆盖并恢复 pi 内置配置，个人凭据不受影响。",
+          ].join("\n"),
+          fallbackText: [
+            `确认重置供应商：${providerId}`,
+            "将删除用户级 Base URL 覆盖并恢复 pi 内置配置。",
+            `确认后发送：/provider reset ${providerId} --confirm`,
+          ].join("\n"),
+          interaction: {
+            type: "confirmation",
+            confirmAction: "provider.reset.confirm",
+            cancelAction: "provider.reset.cancel",
+            token: providerId,
+            confirmLabel: "确认重置",
+            cancelLabel: "取消",
+            confirmTitle: "确认重置供应商",
+            confirmText: `确认删除 ${providerId} 的用户级覆盖并恢复 pi 内置配置？`,
+          },
         };
       }
       await this.provider.reset(ctx.user.userId, providerId);
@@ -703,7 +739,25 @@ export class CommandService {
       if (!confirmed) {
         return {
           title: "确认删除供应商",
-          text: [`供应商：${providerId}`, `模型：${current.models.length} 个`, `确认后发送：\`/provider remove ${providerId} --confirm\``].join("\n"),
+          text: [
+            `- Provider：\`${providerId}\``,
+            `- 模型数：${current.models.length} 个`,
+            "删除后用户个人凭据不受影响。",
+          ].join("\n"),
+          fallbackText: [
+            `确认删除供应商：${providerId}（${current.models.length} 个模型）`,
+            `确认后发送：/provider remove ${providerId} --confirm`,
+          ].join("\n"),
+          interaction: {
+            type: "confirmation",
+            confirmAction: "provider.remove.confirm",
+            cancelAction: "provider.remove.cancel",
+            token: providerId,
+            confirmLabel: "确认删除",
+            cancelLabel: "取消",
+            confirmTitle: "确认删除供应商",
+            confirmText: `确认删除个人供应商 ${providerId} 的配置？`,
+          },
         };
       }
       await this.provider.remove(ctx.user.userId, providerId);
@@ -783,19 +837,25 @@ export class CommandService {
 
   private modelScopeResult(scope: Awaited<ReturnType<UserAgentRuntime["getModelScope"]>>, page = 1): CommandResult {
     const enabledCount = scope.models.filter((model) => model.enabled).length;
-    const pageSize = 96;
+    const pageSize = 100;
     const pageCount = Math.max(1, Math.ceil(scope.models.length / pageSize));
     const currentPage = Math.min(Math.max(1, page), pageCount);
     const pageModels = scope.models.slice((currentPage - 1) * pageSize, currentPage * pageSize);
     const lines = scope.models.map((model, index) =>
       `${String(index + 1).padStart(2, "0")}. ${model.enabled ? "✓" : "○"} ${modelValue(model)}${model.current ? " · 当前" : ""}`,
     );
+    const footerActions: ActionButton[] = [
+      ...(currentPage > 1 ? [{ label: "上一页", action: "models.scope.toggle", value: `__page__:${currentPage - 1}`, style: "default" as const }] : []),
+      ...(currentPage < pageCount ? [{ label: "下一页", action: "models.scope.toggle", value: `__page__:${currentPage + 1}`, style: "default" as const }] : []),
+      { label: "保存当前选择", action: "models.scope.toggle", value: "__save__", style: "primary" },
+      { label: "恢复全部模型", action: "models.scope.toggle", value: "__reset_save__", style: "default" },
+    ];
     return {
       title: "常用模型筛选",
       text: [
         scope.allEnabled ? `已启用全部 ${scope.models.length} 个模型。` : `已启用 ${enabledCount}/${scope.models.length} 个模型。`,
         ...(pageCount > 1 ? [`第 ${currentPage}/${pageCount} 页。`] : []),
-        "选择一个模型可立即切换启用状态；修改后点击“保存当前选择”以持久化 /model 可选列表。",
+        "在下拉框中选择模型可即时切换启用状态，调整完成后点击下方「保存当前选择」。",
         ...(scope.diagnostics.length > 0 ? [`配置提示：${scope.diagnostics.join("；")}`] : []),
       ].join("\n"),
       fallbackText: [
@@ -809,17 +869,12 @@ export class CommandService {
       interaction: {
         type: "picker",
         action: "models.scope.toggle",
-        placeholder: "切换模型启用状态",
-        options: [
-          ...pageModels.map((model, index) => ({
-            label: `${model.enabled ? "✓" : "○"} ${String((currentPage - 1) * pageSize + index + 1).padStart(2, "0")} · [${model.provider}] ${model.name || model.id}`,
-            value: modelValue(model),
-          })),
-          ...(currentPage > 1 ? [{ label: "上一页", value: `__page__:${currentPage - 1}` }] : []),
-          ...(currentPage < pageCount ? [{ label: "下一页", value: `__page__:${currentPage + 1}` }] : []),
-          { label: "保存当前选择", value: "__save__" },
-          { label: "恢复并保存全部模型", value: "__reset_save__" },
-        ],
+        placeholder: "选择模型切换启用状态",
+        options: pageModels.map((model, index) => ({
+          label: `${model.enabled ? "✓" : "○"} ${String((currentPage - 1) * pageSize + index + 1).padStart(2, "0")} · [${model.provider}] ${model.name || model.id}`,
+          value: modelValue(model),
+        })),
+        actions: footerActions,
       },
     };
   }
@@ -937,7 +992,14 @@ export class CommandService {
     }
     return {
       title: resultOptions?.title ?? "供应商认证成功",
-      text: [...(resultOptions?.prefix ?? []), `已通过 pi 认证 ${loggedIn.providerName}。可使用 /model 选择模型。`].join("\n"),
+      text: [...(resultOptions?.prefix ?? []), `已完成 \`${loggedIn.providerName}\` 认证，可点击下方按钮直接选择模型。`].join("\n"),
+      fallbackText: [...(resultOptions?.prefix ?? []), `已完成 ${loggedIn.providerName} 认证，可使用 /model 选择模型。`].join("\n"),
+      interaction: {
+        type: "actions",
+        buttons: [
+          { label: "选择模型", action: "model.picker", value: "open", style: "primary" },
+        ],
+      },
     };
   }
 
@@ -1250,14 +1312,78 @@ export class CommandService {
     const outputPath = arg || `exports/session-${timestamp}.html`;
     const format = outputPath.toLowerCase().endsWith(".jsonl") ? "jsonl" : "html";
     const result = await ctx.chat.exportSession(outputPath, format);
+    let proposal: Awaited<ReturnType<FileDeliveryService["propose"]>> | undefined;
+    if (this.fileDelivery) {
+      try {
+        proposal = await this.fileDelivery.propose(ctx.user.userId, result.relativePath);
+      } catch {
+        // 文件超大小上限等情况自动降级为仅保留工作区路径提示
+      }
+    }
     return {
       title: "会话已导出",
       text: [
-        `文件：${result.relativePath}`,
-        `格式：${result.format.toUpperCase()}`,
-        `如需发送，直接告诉助手“把 ${result.relativePath} 发给我”。`,
+        `- 文件：\`${result.relativePath}\``,
+        `- 格式：\`${result.format.toUpperCase()}\``,
+        proposal
+          ? `- 大小：${fileSize(proposal.size)}（可点击下方按钮发送到当前聊天）`
+          : `如需发送，可直接告诉助手“把 ${result.relativePath} 发给我”。`,
       ].join("\n"),
+      fallbackText: [
+        `会话已导出：${result.relativePath} (${result.format.toUpperCase()})`,
+        `如需发送，请告诉助手“把 ${result.relativePath} 发给我”。`,
+      ].join("\n"),
+      ...(proposal
+        ? {
+            interaction: {
+              type: "confirmation" as const,
+              confirmAction: "file.delivery.confirm",
+              cancelAction: "file.delivery.cancel",
+              token: proposal.token,
+              confirmLabel: "发送到聊天",
+              cancelLabel: "暂不发送",
+              confirmTitle: "确认发送导出文件",
+              confirmText: `确认将 ${result.relativePath} 发送到当前会话？`,
+            },
+          }
+        : {}),
     };
+  }
+
+  private pruneExpiredImports(): void {
+    const now = Date.now();
+    for (const [token, item] of this.pendingImports) {
+      if (item.expiresAt <= now) this.pendingImports.delete(token);
+    }
+  }
+
+  private createPendingImport(userId: string, relativePath: string): string {
+    this.pruneExpiredImports();
+    const token = `imp_${randomUUID().slice(0, 12)}`;
+    this.pendingImports.set(token, { userId, relativePath, expiresAt: Date.now() + IMPORT_CONFIRM_TTL_MS });
+    return token;
+  }
+
+  cancelPendingImport(userId: string, token: string): boolean {
+    this.pruneExpiredImports();
+    const pending = this.pendingImports.get(token);
+    if (!pending || pending.userId !== userId) return false;
+    return this.pendingImports.delete(token);
+  }
+
+  async confirmPendingImport(
+    user: UserRecord,
+    token: string,
+    conversationScope?: ConversationScope,
+    preferredDefaultModel?: string,
+  ): Promise<CommandResult> {
+    this.pruneExpiredImports();
+    const pending = this.pendingImports.get(token);
+    if (!pending || pending.userId !== user.userId) {
+      return { title: "导入会话", text: "导入确认请求不存在或已过期，请重新发送 `/import <路径.jsonl>`。" };
+    }
+    this.pendingImports.delete(token);
+    return this.execute(user, `/import ${pending.relativePath} --confirm`, undefined, conversationScope, preferredDefaultModel);
   }
 
   private async handleImportCommand(ctx: CommandContext): Promise<CommandResult> {
@@ -1270,23 +1396,38 @@ export class CommandService {
     }
     const input = await ctx.userSpace.readWorkspaceFile(ctx.user.userId, relativePath);
     if (!confirmed) {
+      const token = this.createPendingImport(ctx.user.userId, input.relativePath);
       return {
         title: "确认导入会话",
         text: [
-          `文件：${input.relativePath}`,
-          `大小：${fileSize(input.size)}`,
-          "导入会替换当前活动会话。确认后发送：",
-          `\`/import ${input.relativePath} --confirm\``,
+          `- 文件：\`${input.relativePath}\``,
+          `- 大小：${fileSize(input.size)}`,
+          "导入会替换当前活动会话，请确认是否继续。",
         ].join("\n"),
+        fallbackText: [
+          `确认导入会话：${input.relativePath} (${fileSize(input.size)})`,
+          "导入会替换当前活动会话。确认后发送：",
+          `/import ${input.relativePath} --confirm`,
+        ].join("\n"),
+        interaction: {
+          type: "confirmation",
+          confirmAction: "session.import.confirm",
+          cancelAction: "session.import.cancel",
+          token,
+          confirmLabel: "确认导入",
+          cancelLabel: "取消",
+          confirmTitle: "确认导入会话",
+          confirmText: `导入 ${input.relativePath} 将替换当前活动会话，确认继续？`,
+        },
       };
     }
     const imported = await ctx.chat.importSession(input.relativePath);
     return {
       title: "会话已导入",
       text: [
-        `会话 ID：${imported.id}`,
-        `模型：${modelValue(imported.model)}`,
-        `上下文：${contextValue(imported.context)}`,
+        `- 会话 ID：\`${imported.id}\``,
+        `- 模型：\`${modelValue(imported.model)}\``,
+        `- 上下文：${contextValue(imported.context)}`,
       ].join("\n"),
     };
   }
@@ -1307,10 +1448,10 @@ export class CommandService {
       return {
         title: "会话已恢复",
         text: [
-          `会话：${sessionTitle(selected)}`,
-          `会话 ID：${resumed.id}`,
-          `模型：${modelValue(resumed.model)}`,
-          `上下文：${contextValue(resumed.context)}`,
+          `- 会话：${sessionTitle(selected)}`,
+          `- 会话 ID：\`${resumed.id}\``,
+          `- 模型：\`${modelValue(resumed.model)}\``,
+          `- 上下文：${contextValue(resumed.context)}`,
         ].join("\n"),
       };
     }
@@ -1393,11 +1534,11 @@ export class CommandService {
         return {
           title: "模型已切换",
           text: [
-            `当前模型：${modelValue(selected)}`,
+            `当前模型：\`${modelValue(selected)}\``,
             selected.name && selected.name !== selected.id ? selected.name : undefined,
             persist
               ? "已保存为个人默认模型。"
-              : `仅当前会话生效（设为个人默认请发 /model ${modelValue(selected)} --default）。`,
+              : `仅当前会话生效（设为个人默认请发 \`/model ${modelValue(selected)} --default\`）。`,
           ].filter(Boolean).join("\n"),
           ...(!persist
             ? {

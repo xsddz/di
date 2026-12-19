@@ -86,7 +86,10 @@ class FakeUserRuntime extends BaseUserAgentRuntime {
 
   async executeShell(command: string, excludeFromContext: boolean): Promise<DirectShellResult> {
     this.shellCalls.push({ command, excludeFromContext });
-    return { command, output: `output:${command}`, exitCode: 0, cancelled: false, truncated: false, excludeFromContext };
+    const output = command.includes("ansi-fence")
+      ? "\u001b[32mgreen\u001b[0m\n```js\nconsole.log(1)\n```"
+      : `output:${command}`;
+    return { command, output, exitCode: 0, cancelled: false, truncated: false, excludeFromContext };
   }
 }
 
@@ -165,20 +168,31 @@ test("CoreService uses injected ports and capability-driven command guards", asy
     const unsupported = await service.handleChannelMessage(message("2", "/compact"));
     assert.match(unsupported.text, /不支持/);
 
-    // Granting admin makes /admin visible in /help
+    // Granting admin makes /admin visible in /help and wraps /admin output in fenced code blocks
     const localUser = (await service.identity.resolveIdentityOrCreate("local", "test", "backend-test")).user;
     await service.identity.setAdmin(localUser.userId, true);
     const adminHelp = await service.handleChannelMessage(message("1-admin", "/help"));
     assert.match(adminHelp.text, /\/admin/);
+    const adminUsers = await service.handleChannelMessage(message("1-admin-list", "/admin user list"));
+    assert.match(adminUsers.text, /^```text\n[\s\S]+\n```$/);
+    assert.ok(adminUsers.fallbackText && !adminUsers.fallbackText.includes("```"));
     await service.identity.setAdmin(localUser.userId, false);
 
     const visibleShell = await service.handleChannelMessage(message("shell-1", "!echo visible"));
-    assert.match(visibleShell.text, /output:echo visible/);
+    assert.equal(visibleShell.text, "```text\n$ echo visible\noutput:echo visible\n```");
+    assert.equal(visibleShell.fallbackText, "output:echo visible");
+    assert.doesNotMatch(visibleShell.text, /命令执行完成/);
+    assert.equal(visibleShell.status?.detail, "退出 0 · 已入上下文");
     const hiddenShell = await service.handleChannelMessage(message("shell-2", "!!echo hidden"));
     assert.match(hiddenShell.title ?? "", /不进入模型上下文/);
+    assert.equal(hiddenShell.status?.detail, "退出 0 · 仅展示");
+    const fencedShell = await service.handleChannelMessage(message("shell-3", "!ansi-fence"));
+    assert.doesNotMatch(fencedShell.text, /\u001b/);
+    assert.match(fencedShell.text, /^````text\n\$ ansi-fence\ngreen\n```js\nconsole\.log\(1\)\n```\n````$/);
     assert.deepEqual(backend.shellCalls, [
       { command: "echo visible", excludeFromContext: false },
       { command: "echo hidden", excludeFromContext: true },
+      { command: "ansi-fence", excludeFromContext: false },
     ]);
 
     const reply = await service.handleChannelMessage({
@@ -444,6 +458,116 @@ test("CommandService supports /model fuzzy filter, chat-first sorting, quick-def
     assert.equal(settingsReply.interaction?.type, "actions");
     assert.equal(settingsReply.interaction.buttons.length, 4);
     assert.ok(settingsReply.interaction.buttons.every((b) => b.action === "settings.toggle"));
+  } finally {
+    await service.shutdown();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("CommandService upgrades /scoped-models, /export, /import, and /provider interactions to button-driven flows", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "di-v019-interactions-test-"));
+  const service = new PiService({ dataDir });
+  try {
+    await service.admin.setCustomProvider({
+      id: "gw",
+      baseUrl: "https://gw.example.com/v1",
+      protocol: "openai-completions",
+      models: [{ id: "gpt-6-luna" }, { id: "claude-sonnet-4-5" }],
+    });
+    await service.admin.setApiKey("gw", "sk-test");
+    await service.admin.setDefaultModel("gw/gpt-6-luna");
+
+    // 1. /scoped-models keeps only models in picker options and puts Save/Reset in picker.actions
+    const scoped = await service.handleChannelMessage(message("sc-1", "/scoped-models"));
+    assert.equal(scoped.interaction?.type, "picker");
+    assert.ok(scoped.interaction.options.every((opt) => !opt.value.startsWith("__")));
+    assert.deepEqual(
+      scoped.interaction.actions?.map((a) => a.value),
+      ["__save__", "__reset_save__"],
+    );
+
+    // 2. /export proposes file delivery with confirmation card and confirms into an attachment
+    const exported = await service.handleChannelMessage(message("exp-1", "/export exports/check.jsonl"));
+    assert.equal(exported.title, "会话已导出");
+    assert.equal(exported.interaction?.type, "confirmation");
+    assert.equal(exported.interaction.confirmAction, "file.delivery.confirm");
+    assert.equal(exported.interaction.confirmLabel, "发送到聊天");
+    const delivered = await service.handleChannelMessage({
+      type: "interaction",
+      platform: "local",
+      channelInstanceId: "test",
+      platformUserId: "backend-test",
+      action: "file.delivery.confirm",
+      value: exported.interaction.token,
+    });
+    assert.equal(delivered.attachments?.length, 1);
+    assert.equal(delivered.attachments?.[0]?.name, "check.jsonl");
+
+    // 3. /import returns a user-bound single-use confirmation token
+    const importPrompt = await service.handleChannelMessage(message("imp-1", "/import exports/check.jsonl"));
+    assert.equal(importPrompt.title, "确认导入会话");
+    assert.equal(importPrompt.interaction?.type, "confirmation");
+    assert.equal(importPrompt.interaction.confirmAction, "session.import.confirm");
+    assert.match(importPrompt.fallbackText ?? "", /\/import exports\/check\.jsonl --confirm/);
+    const importToken = importPrompt.interaction.token;
+
+    // Different user cannot consume the token
+    const wrongUser = await service.handleChannelMessage({
+      type: "interaction",
+      platform: "local",
+      channelInstanceId: "test",
+      platformUserId: "other-user",
+      action: "session.import.confirm",
+      value: importToken,
+    });
+    assert.match(wrongUser.text, /不存在或已过期/);
+
+    // Original user confirms successfully; replay is rejected
+    const imported = await service.handleChannelMessage({
+      type: "interaction",
+      platform: "local",
+      channelInstanceId: "test",
+      platformUserId: "backend-test",
+      action: "session.import.confirm",
+      value: importToken,
+    });
+    assert.equal(imported.title, "会话已导入");
+    const replayed = await service.handleChannelMessage({
+      type: "interaction",
+      platform: "local",
+      channelInstanceId: "test",
+      platformUserId: "backend-test",
+      action: "session.import.confirm",
+      value: importToken,
+    });
+    assert.match(replayed.text, /不存在或已过期/);
+
+    // 4. /provider list returns quick ActionsInteraction; /provider remove returns confirmation card
+    const providers = await service.handleChannelMessage(message("pr-1", "/provider"));
+    assert.equal(providers.interaction?.type, "actions");
+    assert.ok(providers.interaction.buttons.some((b) => b.action === "provider.auth.picker"));
+
+    const user = (await service.identity.resolveIdentityOrCreate("local", "test", "backend-test")).user;
+    const prepared = await service.provider.prepareAuto(user.userId, "add", "my-custom", "https://api.example.com/v1", ["m1"]);
+    const draft = prepared.kind === "protocol-choice"
+      ? await service.provider.chooseProtocol(user.userId, prepared.token, "openai-completions")
+      : prepared;
+    await service.provider.commit(user.userId, draft.token);
+
+    const removePrompt = await service.handleChannelMessage(message("pr-2", "/provider remove my-custom"));
+    assert.equal(removePrompt.title, "确认删除供应商");
+    assert.equal(removePrompt.interaction?.type, "confirmation");
+    assert.equal(removePrompt.interaction.confirmAction, "provider.remove.confirm");
+    const removed = await service.handleChannelMessage({
+      type: "interaction",
+      platform: "local",
+      channelInstanceId: "test",
+      platformUserId: "backend-test",
+      action: "provider.remove.confirm",
+      value: removePrompt.interaction.token,
+    });
+    assert.equal(removed.title, "供应商已删除");
+    assert.equal(await service.provider.get(user.userId, "my-custom"), undefined);
   } finally {
     await service.shutdown();
     await rm(dataDir, { recursive: true, force: true });

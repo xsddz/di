@@ -109,3 +109,60 @@ test("Feishu actions cards render 2-column button rows with styles and action/va
   assert.equal(rows[0]?.columns?.[1]?.elements[0]?.type, "default");
   assert.equal(rows[1]?.columns?.[0]?.elements[0]?.type, "danger_filled");
 });
+
+test("Feishu picker cards render footer action buttons and shell cards format status detail & summary cleanly", () => {
+  const pickerCard = buildFeishuCard({
+    title: "常用模型筛选",
+    text: "已启用 2/3 个模型。",
+    interaction: {
+      type: "picker",
+      action: "models.scope.toggle",
+      placeholder: "选择模型切换启用状态",
+      options: [{ label: "✓ 01 · [gw] gpt-6-luna", value: "gw/gpt-6-luna" }],
+      actions: [
+        { label: "保存当前选择", action: "models.scope.toggle", value: "__save__", style: "primary" },
+        { label: "恢复全部模型", action: "models.scope.toggle", value: "__reset_save__", style: "default" },
+      ],
+    },
+  }) as {
+    body: {
+      elements: Array<{
+        tag: string;
+        element_id?: string;
+        columns?: Array<{ elements: Array<{ element_id: string; type: string; behaviors: Array<{ value: { action: string; value: string } }> }> }>;
+      }>;
+    };
+  };
+
+  assert.equal(pickerCard.body.elements.filter((el) => el.tag === "select_static").length, 1);
+  const footerRows = pickerCard.body.elements.filter((el) => el.tag === "column_set");
+  assert.equal(footerRows.length, 1);
+  assert.equal(footerRows[0]?.columns?.[0]?.elements[0]?.element_id, "di_picker_act_0");
+  assert.equal(footerRows[0]?.columns?.[0]?.elements[0]?.type, "primary_filled");
+  assert.deepEqual(footerRows[0]?.columns?.[0]?.elements[0]?.behaviors[0]?.value, {
+    action: "models.scope.toggle",
+    value: "__save__",
+  });
+  assert.deepEqual(footerRows[0]?.columns?.[1]?.elements[0]?.behaviors[0]?.value, {
+    action: "models.scope.toggle",
+    value: "__reset_save__",
+  });
+
+  const shellCard = buildFeishuCard(
+    {
+      title: "Shell",
+      text: "```text\n$ ls -a ~\n.\n..\nworkspace\n```",
+      fallbackText: ".\n..\nworkspace",
+      status: { state: "success", label: "已完成", detail: "退出 0 · 已入上下文" },
+    },
+    900,
+  ) as {
+    config: { summary: { content: string } };
+    body: { elements: Array<{ tag: string; text?: { content: string } }> };
+  };
+
+  assert.doesNotMatch(shellCard.config.summary.content, /```/);
+  assert.match(shellCard.config.summary.content, /^Shell：\$ ls -a ~/);
+  const footer = shellCard.body.elements.find((el) => el.tag === "div");
+  assert.equal(footer?.text?.content, "退出 0 · 已入上下文 · 0.9s");
+});

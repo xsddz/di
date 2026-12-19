@@ -101,6 +101,8 @@ export interface PickerInteraction {
   placeholder: string;
   options: PickerOption[];
   selectedValue?: string;
+  /** 可选：固定在选择器下方的辅助操作按钮（如翻页、保存、重置），避免埋在长下拉列表末尾。 */
+  actions?: ActionButton[];
 }
 
 /** 对有外部副作用的操作进行明确确认；渠道应使用主按钮和取消按钮 */

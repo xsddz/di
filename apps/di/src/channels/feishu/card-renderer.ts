@@ -1,4 +1,4 @@
-import type { OutgoingMessage, RequestInputRequest, SecretInputRequest } from "@di/core";
+import type { ActionButton, OutgoingMessage, RequestInputRequest, SecretInputRequest } from "@di/core";
 
 export const MAX_CARD_MARKDOWN_CHARS = 28_000;
 
@@ -76,6 +76,46 @@ function buildStatusLine(message: OutgoingMessage, elapsedMs?: number): string {
   return parts.join(" · ");
 }
 
+function renderActionButtonRows(buttons: ActionButton[], idPrefix: string): object[] {
+  const limited = buttons.slice(0, 12);
+  const mapButtonType = (style?: ActionButton["style"]) =>
+    style === "primary" ? "primary_filled" : style === "danger" ? "danger_filled" : "default";
+  const rows: object[] = [];
+  for (let i = 0; i < limited.length; i += 2) {
+    const row = limited.slice(i, i + 2);
+    rows.push({
+      tag: "column_set",
+      horizontal_spacing: "8px",
+      columns: row.map((btn, colIdx) => ({
+        tag: "column",
+        width: "weighted",
+        weight: 1,
+        elements: [{
+          tag: "button",
+          element_id: `${idPrefix}_${i + colIdx}`,
+          text: { tag: "plain_text", content: btn.label.slice(0, 60) },
+          type: mapButtonType(btn.style),
+          width: "fill",
+          behaviors: [{
+            type: "callback",
+            value: { action: btn.action, value: btn.value },
+          }],
+        }],
+      })),
+    });
+  }
+  return rows;
+}
+
+function buildCardSummary(message: OutgoingMessage): string {
+  const source = message.text
+    .replace(/^`{3,}[^\n]*\n?/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  const titlePrefix = message.title && message.title !== "AI 助手" ? `${message.title}：` : "";
+  return `${titlePrefix}${source}`.slice(0, 100);
+}
+
 /**
  * 极简飞书 Card 2.0：正文 + 可选交互 + 一行灰色状态备注。
  * 不使用 header、彩色状态块或冗余的处理中/已完成文案。
@@ -103,6 +143,9 @@ export function buildFeishuCard(message: OutgoingMessage, elapsedMs?: number): o
       })),
       behaviors: [{ type: "callback", value: { action: message.interaction.action } }],
     });
+    if (message.interaction.actions && message.interaction.actions.length > 0) {
+      elements.push(...renderActionButtonRows(message.interaction.actions, "di_picker_act"));
+    }
   }
 
   if (message.interaction?.type === "confirmation") {
@@ -151,32 +194,7 @@ export function buildFeishuCard(message: OutgoingMessage, elapsedMs?: number): o
   }
 
   if (message.interaction?.type === "actions" && message.interaction.buttons.length > 0) {
-    const buttons = message.interaction.buttons.slice(0, 12);
-    const mapButtonType = (style?: "primary" | "default" | "danger") =>
-      style === "primary" ? "primary_filled" : style === "danger" ? "danger_filled" : "default";
-    for (let i = 0; i < buttons.length; i += 2) {
-      const row = buttons.slice(i, i + 2);
-      elements.push({
-        tag: "column_set",
-        horizontal_spacing: "8px",
-        columns: row.map((btn, colIdx) => ({
-          tag: "column",
-          width: "weighted",
-          weight: 1,
-          elements: [{
-            tag: "button",
-            element_id: `di_act_${i + colIdx}`,
-            text: { tag: "plain_text", content: btn.label.slice(0, 60) },
-            type: mapButtonType(btn.style),
-            width: "fill",
-            behaviors: [{
-              type: "callback",
-              value: { action: btn.action, value: btn.value },
-            }],
-          }],
-        })),
-      });
-    }
+    elements.push(...renderActionButtonRows(message.interaction.buttons, "di_act"));
   }
 
   const statusLine = buildStatusLine(message, elapsedMs);
@@ -201,7 +219,7 @@ export function buildFeishuCard(message: OutgoingMessage, elapsedMs?: number): o
     config: {
       update_multi: true,
       width_mode: "default",
-      summary: { content: message.text.slice(0, 100) },
+      summary: { content: buildCardSummary(message) },
     },
     body: {
       direction: "vertical",
