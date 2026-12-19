@@ -2,12 +2,20 @@
   "agent": {
     "maxPendingOperationsPerUser": 8
   },
+  "isolation": {
+    "mode": "none",
+    "userPrefix": "di_",
+    "homeBaseDir": "/home",
+    "group": "di-users",
+    "shell": "/bin/bash",
+    "idleWorkerTimeoutMs": 1800000
+  },
   "channels": {
     "feishu": {
       "instances": {
         "default": {
           "enabled": true,
-          "groupMode": "disabled",
+          "groupMode": "mention",
           "replyInThread": true,
           "appIdEnv": "FEISHU_DEFAULT_APP_ID",
           "appSecretEnv": "FEISHU_DEFAULT_APP_SECRET"

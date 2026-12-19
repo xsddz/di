@@ -1,7 +1,7 @@
 /**
  * UserSpace：用户家目录生命周期管理。
  *
- * 家目录即用户的世界范围（docs/overview.md §3.2）：
+ * 家目录即用户的世界范围（详见 docs/architecture.md）：
  * - /{dataDir}/homes/{userId}/.pi/agent/   pi 配置、会话、认证
  * - /{dataDir}/homes/{userId}/workspace/   对话中文件操作的默认 cwd
  */

@@ -76,14 +76,68 @@ function extractIncomingToken(req: IncomingMessage, parsedUrl: URL): {
   return {};
 }
 
-function readRequestBody(req: IncomingMessage): Promise<Buffer> {
+const DEFAULT_MAX_REQUEST_BODY_BYTES = 64 * 1024 * 1024;
+
+class PayloadTooLargeError extends Error {
+  constructor(readonly limitBytes: number) {
+    super(`Proxy request body exceeds limit (${limitBytes} bytes).`);
+    this.name = "PayloadTooLargeError";
+  }
+}
+
+function readRequestBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
-    req.on("data", (chunk: Buffer | string) => {
-      chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
-    });
-    req.on("end", () => resolve(Buffer.concat(chunks)));
-    req.on("error", reject);
+    let total = 0;
+    let settled = false;
+    const finish = (err?: Error, result?: Buffer) => {
+      if (settled) return;
+      settled = true;
+      if (err) reject(err);
+      else resolve(result!);
+    };
+    const onData = (chunk: Buffer | string) => {
+      const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+      total += buf.length;
+      if (total > maxBytes) {
+        req.off("data", onData);
+        req.resume();
+        finish(new PayloadTooLargeError(maxBytes));
+        return;
+      }
+      chunks.push(buf);
+    };
+    req.on("data", onData);
+    req.once("end", () => finish(undefined, Buffer.concat(chunks, total)));
+    req.once("error", (err) => finish(err));
+    req.once("aborted", () => finish(new Error("Request aborted by client.")));
+  });
+}
+
+function waitForDrain(res: ServerResponse, signal: AbortSignal): Promise<boolean> {
+  return new Promise((resolve) => {
+    if (signal.aborted || res.destroyed || res.writableEnded) {
+      resolve(false);
+      return;
+    }
+    const cleanup = () => {
+      res.off("drain", onDrain);
+      res.off("close", onClosed);
+      res.off("error", onClosed);
+      signal.removeEventListener("abort", onClosed);
+    };
+    const onDrain = () => {
+      cleanup();
+      resolve(true);
+    };
+    const onClosed = () => {
+      cleanup();
+      resolve(false);
+    };
+    res.once("drain", onDrain);
+    res.once("close", onClosed);
+    res.once("error", onClosed);
+    signal.addEventListener("abort", onClosed, { once: true });
   });
 }
 
@@ -102,7 +156,14 @@ export class GlobalProviderProxy {
   private readonly activeRequests = new Map<string, Set<AbortController>>();
   private cachedState: CachedGlobalState | null = null;
 
-  constructor(private readonly configService: PiConfigService) {}
+  private readonly maxRequestBodyBytes: number;
+
+  constructor(
+    private readonly configService: PiConfigService,
+    options: { maxRequestBodyBytes?: number } = {},
+  ) {
+    this.maxRequestBodyBytes = options.maxRequestBodyBytes ?? DEFAULT_MAX_REQUEST_BODY_BYTES;
+  }
 
   get baseUrl(): string {
     if (!this.server || this.boundPort === 0) {
@@ -363,7 +424,12 @@ export class GlobalProviderProxy {
 
       const method = (req.method ?? "GET").toUpperCase();
       const hasBody = method !== "GET" && method !== "HEAD";
-      const body = hasBody ? await readRequestBody(req) : undefined;
+      const declaredLength = Number(req.headers["content-length"]);
+      if (hasBody && Number.isFinite(declaredLength) && declaredLength > this.maxRequestBodyBytes) {
+        this.sendJsonError(res, 413, `Proxy request body exceeds limit (${this.maxRequestBodyBytes} bytes).`);
+        return;
+      }
+      const body = hasBody ? await readRequestBody(req, this.maxRequestBodyBytes) : undefined;
       const upstreamUrl = joinUpstreamUrl(upstreamBase, restPath, forwardQuery);
 
       const upstreamRes = await fetch(upstreamUrl, {
@@ -393,17 +459,23 @@ export class GlobalProviderProxy {
         for (;;) {
           const { done, value } = await reader.read();
           if (done) break;
+          if (res.destroyed || res.writableEnded) break;
           if (!res.write(value)) {
-            await new Promise<void>((resolve) => res.once("drain", resolve));
+            const drained = await waitForDrain(res, controller.signal);
+            if (!drained) break;
           }
         }
       } finally {
         reader.releaseLock();
       }
-      res.end();
+      if (!res.writableEnded && !res.destroyed) res.end();
     } catch (error) {
+      if (error instanceof PayloadTooLargeError) {
+        this.sendJsonError(res, 413, error.message);
+        return;
+      }
       if (controller.signal.aborted) {
-        if (!res.writableEnded) res.end();
+        if (!res.writableEnded && !res.destroyed) res.end();
         return;
       }
       this.sendJsonError(res, 502, `Upstream provider error: ${error instanceof Error ? error.message : String(error)}`);

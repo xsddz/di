@@ -16,7 +16,7 @@ DI 提供两种运行隔离模式，请按部署场景明确选择：
   - 全局与用户模型 API Key / OAuth 凭据通过独立受控输入面（飞书密码表单 / CLI 无回显 TTY）录入，不进入普通聊天上下文、Session 或错误日志，落盘文件默认 `0600` 权限；
   - 所有文件外发均需用户明确请求并二次确认，禁止模型静默外发工作区文件。
 
-完整的安全边界与演进规划见 [docs/feature-status.md](./docs/feature-status.md#五安全边界与专项)、[docs/design/05-complete-user-home-sandbox.md](./docs/design/05-complete-user-home-sandbox.md) 与 [docs/design/06-linux-os-user-isolation.md](./docs/design/06-linux-os-user-isolation.md)。
+完整的安全边界与演进规划见 [docs/feature-status.md](./docs/feature-status.md#五安全边界与长期演进) 与 [docs/concepts/os-user-isolation.md](./docs/concepts/os-user-isolation.md)。
 
 ## 部署安全建议
 

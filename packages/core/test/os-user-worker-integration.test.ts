@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import {
+  GlobalProviderProxy,
+  PiConfigService,
   PiService,
   UserSpace,
   createSubprocessWorkerSpawnResolver,
@@ -203,6 +205,39 @@ test("multi-process Worker + GlobalProviderProxy streams LLM responses without l
     else process.env.FEISHU_DEFAULT_APP_SECRET = prevFeishuSecret;
     await service.shutdown();
     await upstream.close();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("GlobalProviderProxy rejects oversized request bodies with HTTP 413", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "di-proxy-limit-"));
+  const userSpace = new UserSpace(dataDir);
+  const configService = new PiConfigService(userSpace);
+  const proxy = new GlobalProviderProxy(configService, { maxRequestBodyBytes: 64 });
+  try {
+    await configService.setGlobalCustomProvider({
+      id: "corp",
+      baseUrl: "http://127.0.0.1:9/v1",
+      protocol: "openai-completions",
+      models: [{ id: "m1" }],
+    });
+    await configService.setGlobalApiKey("corp", "sk-test-key");
+    await proxy.start();
+    const token = proxy.issueToken("u_limit");
+
+    const res = await fetch(`${proxy.baseUrl}/p/corp/chat/completions`, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${token}`,
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({ data: "x".repeat(256) }),
+    });
+    assert.equal(res.status, 413);
+    const body = await res.json() as { error?: { message?: string } };
+    assert.match(body.error?.message ?? "", /exceeds limit/i);
+  } finally {
+    await proxy.stop();
     await rm(dataDir, { recursive: true, force: true });
   }
 });

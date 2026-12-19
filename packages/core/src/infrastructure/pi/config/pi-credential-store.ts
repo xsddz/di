@@ -1,5 +1,5 @@
 /**
- * 链式凭证存储：用户 API Key 优先，全局 API Key 兜底（docs/design/02-config.md §7.3）。
+ * 链式凭证存储：用户 API Key 优先，全局 API Key 兜底（详见 docs/architecture.md）。
  *
  * 读取路径：用户 auth.json → 全局 auth.json
  * 写入路径：只写用户 auth.json（modify 是唯一写入口，串行化）
