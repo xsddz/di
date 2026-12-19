@@ -31,7 +31,7 @@
 |---|---|---|
 | 会话控制 | ✅ | `/help`、`/new`、`/abort`、`/compact`、`/resume`、`/session`、`/name`、`/fork`、`/clone`、`/tree`、`/export`、`/import --confirm`、`/reload` |
 | 模型与设置 | ✅ | `/model [--default]`、`/thinking [--default]`、`/scoped-models`、`/settings`（仅开放真实消费项） |
-| 个人 Provider 与认证 | ✅ | `/provider`、`auth`（OAuth / Device Code / API Key 无回显）、`logout`、`add`、`edit`（🟡 暂未开放高级 headers/compat 字段）、`remove`、`reset` |
+| 个人 Provider 与认证 | ✅ | `/provider`（含 `/login`、`/logout` 别名）、`auth`（OAuth / Device Code / API Key 无回显）、`logout`、`add`、`edit`（🟡 暂未开放高级 headers/compat 字段）、`remove`、`reset` |
 | 动态资源与直接 Shell | ✅ | 自动加载用户家目录 Prompt Template、`/skill:name`、Extension 命令；支持 `!command`（入上下文）与 `!!command`（记日志不入上下文） |
 | TUI 专属命令 | 🚫 | `/copy`、`/hotkeys`、`/quit`、`/trust` 不适用于远程服务渠道，明确不伪造 |
 

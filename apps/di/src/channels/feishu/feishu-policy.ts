@@ -58,7 +58,7 @@ export function extractFeishuMessageText(
 /** 判断消息是否应先发送“正在思考…”占位卡片；纯本地快速命令直接回复。 */
 export function shouldSendFeishuPendingCard(text: string, hasMedia: boolean): boolean {
   if (hasMedia || !text.startsWith("/")) return true;
-  if (/^\/(?:compact|export|import|reload|skill:)(?:\s|$)/i.test(text)) return true;
+  if (/^\/(?:compact|export|import|reload|login|skill:)(?:\s|$)/i.test(text)) return true;
   if (/^\/provider\s+(?:add|edit|save|auth)(?:\s|$)/i.test(text)) return true;
-  return !/^\/(?:init|help|new|session|abort|compact|resume|thinking|model|settings|scoped-models|provider|name|fork|clone|tree|export|import|reload|admin)(?:\s|$)/i.test(text);
+  return !/^\/(?:init|help|new|session|abort|compact|resume|thinking|model|settings|scoped-models|provider|logout|name|fork|clone|tree|export|import|reload|admin)(?:\s|$)/i.test(text);
 }

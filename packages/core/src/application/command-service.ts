@@ -30,8 +30,15 @@ interface CommandDef {
   name: string;
   description: string;
   usage: string;
+  group: "common" | "model" | "advanced";
   run(ctx: CommandContext): Promise<CommandResult>;
 }
+
+/** 兼容 pi 原生习惯的斜杠命令别名，统一转发到 DI 核心命令，不建立平行逻辑。 */
+const COMMAND_ALIASES: Record<string, { command: string; prefixArgs: string }> = {
+  login: { command: "provider", prefixArgs: "auth" },
+  logout: { command: "provider", prefixArgs: "logout" },
+};
 
 const THINKING_LABELS: Record<string, string> = {
   off: "关闭",
@@ -106,11 +113,53 @@ export class CommandService {
       name: "help",
       description: "显示可用命令",
       usage: "/help",
+      group: "common",
       run: async (ctx) => {
         const visibleCommands = [...this.commands.values()].filter((command) => this.supportsCommand(command.name));
-        const lines = visibleCommands.map(
-          (command) => `\`${command.usage}\` — ${command.description}`,
-        );
+        const groups: Array<{ key: CommandDef["group"]; label: string }> = [
+          { key: "common", label: "常用命令" },
+          { key: "model", label: "模型与配置" },
+          { key: "advanced", label: "会话进阶" },
+        ];
+        const richSections: string[] = [];
+        const plainSections: string[] = ["可用命令："];
+        for (const group of groups) {
+          const items = visibleCommands.filter((command) => command.group === group.key);
+          if (items.length === 0) continue;
+          richSections.push(
+            `**${group.label}**`,
+            ...items.map((command) => `\`${command.usage}\` — ${command.description}`),
+            "",
+          );
+          plainSections.push(
+            `[${group.label}]`,
+            ...items.map((command) => `  ${command.usage.padEnd(32)} ${command.description}`),
+          );
+        }
+        if (this.chat.capabilities.conversation.directShell) {
+          richSections.push(
+            "**直接 Shell**",
+            "`!command` — 执行 Shell 命令并将输出加入当前上下文",
+            "`!!command` — 执行 Shell 命令（仅查看输出，不进入模型上下文）",
+            "",
+          );
+          plainSections.push(
+            "[直接 Shell]",
+            "  !command                         执行 Shell 命令并将输出加入当前上下文",
+            "  !!command                        执行 Shell 命令（仅查看输出，不进入模型上下文）",
+          );
+        }
+        if (ctx.user.isAdmin) {
+          richSections.push(
+            "**管理员**",
+            "`/admin ...` — 管理全局模型、用户与运行中会话",
+            "",
+          );
+          plainSections.push(
+            "[管理员]",
+            "  /admin ...                       管理全局模型、用户与运行中会话",
+          );
+        }
         let dynamic: Awaited<ReturnType<UserAgentRuntime["listResourceCommands"]>> = [];
         try {
           dynamic = await ctx.chat.listResourceCommands();
@@ -120,24 +169,18 @@ export class CommandService {
         const dynamicLines = dynamic.map((command) =>
           `\`/${command.name}\` — ${command.description || (command.kind === "skill" ? "pi Skill" : command.kind === "prompt" ? "pi Prompt Template" : "pi Extension command")}`,
         );
-        const text = [
-          ...lines,
-          "`/admin ...` — 管理命令（仅管理员）",
-          ...(dynamicLines.length > 0 ? ["", "当前用户已加载的 pi 资源命令", ...dynamicLines] : []),
-        ].join("\n");
+        if (dynamicLines.length > 0) {
+          richSections.push("**已加载的 pi 资源命令**", ...dynamicLines);
+          plainSections.push(
+            "[已加载的 pi 资源命令]",
+            ...dynamic.map((command) => `  /${command.name}  ${command.description ?? command.kind}`),
+          );
+        }
+        const text = richSections.join("\n").trimEnd();
         return {
           title: "支持的命令",
           text,
-          fallbackText: [
-            "可用命令：",
-            ...visibleCommands.map(
-              (command) => `  ${command.usage.padEnd(30)} ${command.description}`,
-            ),
-            "  /admin ...                     管理命令（仅管理员）",
-            ...(dynamic.length > 0
-              ? ["", "当前用户已加载的 pi 资源命令：", ...dynamic.map((command) => `  /${command.name}  ${command.description ?? command.kind}`)]
-              : []),
-          ].join("\n"),
+          fallbackText: plainSections.join("\n"),
         };
       },
     });
@@ -146,6 +189,7 @@ export class CommandService {
       name: "new",
       description: "开始新会话",
       usage: "/new",
+      group: "common",
       run: async (ctx) => {
         await ctx.chat.resetSession();
         return {
@@ -159,6 +203,7 @@ export class CommandService {
       name: "name",
       description: "查看或设置当前会话名称",
       usage: "/name [名称]",
+      group: "common",
       run: async (ctx) => {
         const name = ctx.args.trim();
         if (!name) {
@@ -179,6 +224,7 @@ export class CommandService {
       name: "fork",
       description: "从历史用户消息处分叉会话",
       usage: "/fork [序号|entryId]",
+      group: "advanced",
       run: async (ctx) => this.handleForkCommand(ctx),
     });
 
@@ -186,6 +232,7 @@ export class CommandService {
       name: "clone",
       description: "从当前节点克隆新会话",
       usage: "/clone",
+      group: "advanced",
       run: async (ctx) => {
         const cloned = await ctx.chat.cloneSession();
         return {
@@ -203,6 +250,7 @@ export class CommandService {
       name: "tree",
       description: "查看或切换当前会话树节点",
       usage: "/tree [序号|entryId]",
+      group: "advanced",
       run: async (ctx) => this.handleTreeCommand(ctx),
     });
 
@@ -210,6 +258,7 @@ export class CommandService {
       name: "export",
       description: "导出当前会话到工作区",
       usage: "/export [相对路径.html|相对路径.jsonl]",
+      group: "advanced",
       run: async (ctx) => this.handleExportCommand(ctx),
     });
 
@@ -217,6 +266,7 @@ export class CommandService {
       name: "import",
       description: "从工作区 JSONL 导入会话",
       usage: "/import <相对路径.jsonl> [--confirm]",
+      group: "advanced",
       run: async (ctx) => this.handleImportCommand(ctx),
     });
 
@@ -224,11 +274,12 @@ export class CommandService {
       name: "reload",
       description: "重载当前用户的 pi 资源",
       usage: "/reload",
+      group: "model",
       run: async (ctx) => {
         await ctx.chat.reload();
         return {
           title: "资源已重载",
-          text: "已重载扩展、技能、提示模板、主题和上下文文件。",
+          text: "已重载扩展、技能、提示模板和上下文文件。",
         };
       },
     });
@@ -237,6 +288,7 @@ export class CommandService {
       name: "abort",
       description: "中止当前生成并取消等待请求",
       usage: "/abort",
+      group: "common",
       run: async (ctx) => {
         const result = await ctx.chat.abort();
         return {
@@ -254,6 +306,7 @@ export class CommandService {
       name: "compact",
       description: "压缩当前会话上下文",
       usage: "/compact [压缩重点]",
+      group: "common",
       run: async (ctx) => {
         try {
           const result = await ctx.chat.compact(ctx.args);
@@ -291,6 +344,7 @@ export class CommandService {
       name: "resume",
       description: "查看或恢复历史会话",
       usage: "/resume [序号|sessionId]",
+      group: "common",
       run: async (ctx) => this.handleResumeCommand(ctx),
     });
 
@@ -298,6 +352,7 @@ export class CommandService {
       name: "session",
       description: "查看当前会话统计",
       usage: "/session",
+      group: "common",
       run: async (ctx) => {
         const stats = await ctx.chat.getSessionStats();
         const input = stats.tokens.input + stats.tokens.cacheRead + stats.tokens.cacheWrite;
@@ -350,32 +405,37 @@ export class CommandService {
       this.handleModelCommand(ctx);
     this.register({
       name: "model",
-      description: "查看或切换模型",
+      description: "查看或切换模型（加 --default 设为默认）",
       usage: "/model [序号|provider/modelId] [--default]",
+      group: "model",
       run: modelCommand,
     });
     this.register({
       name: "thinking",
-      description: "查看或切换模型思考等级",
+      description: "查看或切换思考等级（加 --default 设为默认）",
       usage: "/thinking [等级] [--default]",
+      group: "model",
       run: async (ctx) => this.handleThinkingCommand(ctx),
     });
     this.register({
       name: "settings",
-      description: "查看或修改安全的 pi 用户设置",
+      description: "查看或修改个人用户设置",
       usage: "/settings [设置项]",
+      group: "model",
       run: async (ctx) => this.handleSettingsCommand(ctx),
     });
     this.register({
       name: "scoped-models",
-      description: "管理 pi 模型作用域 enabledModels",
+      description: "筛选常用模型（控制 /model 可选列表）",
       usage: "/scoped-models [toggle|save|reset]",
+      group: "model",
       run: async (ctx) => this.handleScopedModelsCommand(ctx),
     });
     this.register({
       name: "provider",
-      description: "管理供应商、对应模型和认证",
+      description: "管理个人供应商与认证（也支持 /login、/logout）",
       usage: "/provider [add|edit|remove|reset|auth|logout]",
+      group: "model",
       run: async (ctx) => this.handleProviderCommand(ctx),
     });
 
@@ -437,36 +497,37 @@ export class CommandService {
     if (!this.isCommand(text)) return false;
     const body = text.trim().slice(1);
     const spaceIdx = body.indexOf(" ");
-    const name = (spaceIdx === -1 ? body : body.slice(0, spaceIdx)).toLowerCase();
-    return this.commands.has(name);
+    const rawName = (spaceIdx === -1 ? body : body.slice(0, spaceIdx)).toLowerCase();
+    const resolved = COMMAND_ALIASES[rawName]?.command ?? rawName;
+    return this.commands.has(resolved);
   }
 
   private providerProtocolResult(choice: ProviderProtocolChoice): CommandResult {
     return {
-      title: "选择接口兼容类型",
+      title: "选择 API 协议",
       text: [
-        `供应商：${choice.providerId}`,
+        `Provider：${choice.providerId}`,
         `Base URL：${choice.baseUrl}`,
-        "无法仅根据地址可靠判断接口类型，请选择服务商文档声明的兼容类型。",
+        "无法仅根据地址可靠判断接口协议，请选择服务商文档声明的协议类型。",
       ].join("\n"),
       fallbackText: [
-        `供应商：${choice.providerId}`,
+        `Provider：${choice.providerId}`,
         `Base URL：${choice.baseUrl}`,
-        "请选择接口兼容类型：",
-        `1. OpenAI Chat Completions — /provider protocol ${choice.token} openai-chat`,
-        `2. OpenAI Responses — /provider protocol ${choice.token} openai-responses`,
-        `3. Anthropic Messages — /provider protocol ${choice.token} anthropic`,
-        `4. Google Gemini — /provider protocol ${choice.token} gemini`,
+        "请选择 API 协议：",
+        `1. openai-completions — /provider protocol ${choice.token} openai-chat`,
+        `2. openai-responses — /provider protocol ${choice.token} openai-responses`,
+        `3. anthropic-messages — /provider protocol ${choice.token} anthropic`,
+        `4. google-generative-ai — /provider protocol ${choice.token} gemini`,
       ].join("\n"),
       interaction: {
         type: "picker",
         action: "provider.protocol",
-        placeholder: "选择接口兼容类型",
+        placeholder: "选择 API 协议",
         options: [
-          { label: "OpenAI Chat Completions（多数兼容服务）", value: `${choice.token}|openai-chat` },
-          { label: "OpenAI Responses", value: `${choice.token}|openai-responses` },
-          { label: "Anthropic Messages", value: `${choice.token}|anthropic` },
-          { label: "Google Gemini", value: `${choice.token}|gemini` },
+          { label: "openai-completions（多数兼容网关）", value: `${choice.token}|openai-chat` },
+          { label: "openai-responses", value: `${choice.token}|openai-responses` },
+          { label: "anthropic-messages", value: `${choice.token}|anthropic` },
+          { label: "google-generative-ai", value: `${choice.token}|gemini` },
         ],
       },
     };
@@ -708,11 +769,11 @@ export class CommandService {
       `${String(index + 1).padStart(2, "0")}. ${model.enabled ? "✓" : "○"} ${modelValue(model)}${model.current ? " · 当前" : ""}`,
     );
     return {
-      title: "模型作用域",
+      title: "常用模型筛选",
       text: [
         scope.allEnabled ? `已启用全部 ${scope.models.length} 个模型。` : `已启用 ${enabledCount}/${scope.models.length} 个模型。`,
         ...(pageCount > 1 ? [`第 ${currentPage}/${pageCount} 页。`] : []),
-        "选择一个模型可立即切换启用状态；修改后使用“保存”写入 pi enabledModels。",
+        "选择一个模型可立即切换启用状态；修改后点击“保存当前选择”以持久化 /model 可选列表。",
         ...(scope.diagnostics.length > 0 ? [`配置提示：${scope.diagnostics.join("；")}`] : []),
       ].join("\n"),
       fallbackText: [
@@ -751,7 +812,7 @@ export class CommandService {
     }
     if (subcommand === "save") {
       const scope = await ctx.chat.saveModelScope();
-      return { ...this.modelScopeResult(scope), title: "模型作用域已保存" };
+      return { ...this.modelScopeResult(scope), title: "常用模型筛选已保存" };
     }
     if (subcommand === "reset") {
       const persist = rest.includes("--save");
@@ -960,7 +1021,9 @@ export class CommandService {
         text: [
           `当前等级：${thinkingLabel(changed.current)}`,
           `当前模型：${modelValue(changed.model)}`,
-          persist ? "已保存为全局默认思考等级。" : "仅当前会话生效。",
+          persist
+            ? "已保存为个人默认思考等级。"
+            : `仅当前会话生效（设为个人默认请发 /thinking ${changed.current} --default）。`,
         ].join("\n"),
       };
     }
@@ -971,8 +1034,8 @@ export class CommandService {
         `当前模型：${modelValue(current.model)}`,
         `当前等级：${thinkingLabel(current.current)}`,
         persist
-          ? "请选择下方等级并保存为全局默认值。"
-          : "请选择下方等级。也可发送 `/thinking high`。",
+          ? "请选择下方等级并保存为个人默认值。"
+          : "请选择下方等级（仅当前会话生效；设为默认请发 `/thinking --default`）。",
       ].join("\n"),
       fallbackText: [
         `当前模型：${modelValue(current.model)}`,
@@ -1268,7 +1331,9 @@ export class CommandService {
         text: [
           `当前模型：${modelValue(selected)}`,
           selected.name && selected.name !== selected.id ? selected.name : undefined,
-          persist ? "已保存为默认模型。" : "仅当前会话生效。",
+          persist
+            ? "已保存为个人默认模型。"
+            : `仅当前会话生效（设为个人默认请发 /model ${modelValue(selected)} --default）。`,
         ].filter(Boolean).join("\n"),
       };
     }
@@ -1283,8 +1348,8 @@ export class CommandService {
       text: [
         `当前模型：${modelValue(current)}`,
         persist
-          ? "请选择下方模型并保存为默认模型。"
-          : "请选择下方模型。也可在当前聊天发送 `/model 3` 按序号切换。",
+          ? "请选择下方模型并保存为个人默认模型。"
+          : "请选择下方模型（仅当前会话生效；设为默认请发 `/model --default`）。",
       ].join("\n"),
       fallbackText: [
         `当前模型：${modelValue(current)}`,
@@ -1316,20 +1381,23 @@ export class CommandService {
     if (!this.isCommand(trimmed)) throw new Error("not a command");
     const body = trimmed.slice(1);
     const spaceIdx = body.indexOf(" ");
-    const name = (spaceIdx === -1 ? body : body.slice(0, spaceIdx)).toLowerCase();
-    const args = spaceIdx === -1 ? "" : body.slice(spaceIdx + 1).trim();
+    const rawName = (spaceIdx === -1 ? body : body.slice(0, spaceIdx)).toLowerCase();
+    const rawArgs = spaceIdx === -1 ? "" : body.slice(spaceIdx + 1).trim();
+    const alias = COMMAND_ALIASES[rawName];
+    const name = alias ? alias.command : rawName;
+    const args = alias ? [alias.prefixArgs, rawArgs].filter(Boolean).join(" ") : rawArgs;
 
     const def = this.commands.get(name);
     if (!def) {
       return {
         title: "未知命令",
-        text: `未知命令 /${name}。发送 /help 查看可用命令。`,
+        text: `未知命令 /${rawName}。发送 /help 查看可用命令。`,
       };
     }
     if (!this.supportsCommand(name)) {
       return {
         title: "能力不支持",
-        text: `当前 Agent Backend（${this.chat.id}）不支持 /${name}。`,
+        text: `当前 Agent Backend（${this.chat.id}）不支持 /${rawName}。`,
       };
     }
     const runtime = await this.chat.openUserRuntime({

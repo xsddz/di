@@ -151,9 +151,26 @@ test("CoreService uses injected ports and capability-driven command guards", asy
     const help = await service.handleChannelMessage(message("1", "/help"));
     assert.doesNotMatch(help.text, /\/compact/);
     assert.doesNotMatch(help.text, /\/provider/);
+    // Direct shell is advertised in /help; /admin is hidden for non-admin users
+    assert.match(help.text, /!command/);
+    assert.match(help.text, /!!command/);
+    assert.doesNotMatch(help.text, /\/admin/);
+
+    // /login and /logout alias cleanly to /provider auth and /provider logout (respecting backend capability)
+    const loginUnsupported = await service.handleChannelMessage(message("1-login", "/login"));
+    assert.match(loginUnsupported.text, /不支持 \/login/);
+    const logoutUnsupported = await service.handleChannelMessage(message("1-logout", "/logout"));
+    assert.match(logoutUnsupported.text, /不支持 \/logout/);
 
     const unsupported = await service.handleChannelMessage(message("2", "/compact"));
     assert.match(unsupported.text, /不支持/);
+
+    // Granting admin makes /admin visible in /help
+    const localUser = (await service.identity.resolveIdentityOrCreate("local", "test", "backend-test")).user;
+    await service.identity.setAdmin(localUser.userId, true);
+    const adminHelp = await service.handleChannelMessage(message("1-admin", "/help"));
+    assert.match(adminHelp.text, /\/admin/);
+    await service.identity.setAdmin(localUser.userId, false);
 
     const visibleShell = await service.handleChannelMessage(message("shell-1", "!echo visible"));
     assert.match(visibleShell.text, /output:echo visible/);
@@ -331,6 +348,26 @@ test("PiService remains the default pi composition root", async () => {
   try {
     const help = await service.handleChannelMessage(message("pi-1", "/help"));
     assert.match(help.text, /\/provider/);
+    assert.match(help.text, /\/login/);
+    assert.match(help.text, /!command/);
+  } finally {
+    await service.shutdown();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("CommandService routes /login and /logout aliases to /provider auth and logout", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "di-login-alias-test-"));
+  const service = new PiService({ dataDir, sessionMode: "memory" });
+  try {
+    const loginReply = await service.handleChannelMessage(message("alias-1", "/login"));
+    assert.equal(loginReply.title, "供应商认证");
+    assert.equal(loginReply.interaction?.type, "picker");
+    assert.equal(loginReply.interaction?.action, "provider.auth.select");
+
+    const logoutReply = await service.handleChannelMessage(message("alias-2", "/logout"));
+    assert.equal(logoutReply.title, "退出登录");
+    assert.match(logoutReply.text, /没有.*用户凭据/);
   } finally {
     await service.shutdown();
     await rm(dataDir, { recursive: true, force: true });

@@ -185,7 +185,7 @@ pi 1.10.0 内部存在 `getUsageCostBreakdown()`、`computeCacheWaste()`，但�
 | `/tree` | 已接通 | tree + navigate + branch summary |
 | `/export` / `/import` | 已接通 | pi 原生格式，Core 限制 workspace |
 | `/reload` | 已接通 | session reload |
-| `/provider auth` / `/provider logout` | 已接通 | 用户层统一入口，底层复用 pi login/logout；OAuth、device code、API Key、select、text 与 manual code 均可通过请求级控制面续接 |
+| `/provider auth` / `/provider logout`（及 `/login` / `/logout` 别名） | 已接通 | 用户层统一入口并兼容 pi 原生别名，底层复用 pi login/logout；OAuth、device code、API Key、select、text 与 manual code 均可通过请求级控制面续接 |
 | `/settings` | 安全白名单 | 只开放当前服务真实消费的公开 setter |
 | `!command` / `!!command` | 已接通 | Core 直接调用 `AgentSession.executeBash()`；不是 slash command 或模型 prompt |
 | `/hotkeys`、`/quit`、`/copy`、`/trust` | 不迁移 | TUI/终端专属或无安全渠道等价能力 |

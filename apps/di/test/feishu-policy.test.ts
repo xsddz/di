@@ -72,6 +72,8 @@ test("Feishu extracts text from text and post messages while stripping platform 
 test("Feishu skips pending card for /init and instant commands", () => {
   assert.equal(shouldSendFeishuPendingCard("/init alice", false), false);
   assert.equal(shouldSendFeishuPendingCard("/help", false), false);
+  assert.equal(shouldSendFeishuPendingCard("/logout", false), false);
+  assert.equal(shouldSendFeishuPendingCard("/login anthropic", false), true);
   assert.equal(shouldSendFeishuPendingCard("/compact", false), true);
   assert.equal(shouldSendFeishuPendingCard("你好", false), true);
   assert.equal(shouldSendFeishuPendingCard("", true), true);
