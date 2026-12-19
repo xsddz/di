@@ -48,13 +48,7 @@ function thinkingLabel(level: string): string {
 }
 
 function providerProtocolLabel(api: string): string {
-  const labels: Record<string, string> = {
-    "openai-completions": "OpenAI 兼容（Chat Completions）",
-    "openai-responses": "OpenAI Responses",
-    "anthropic-messages": "Anthropic 兼容（Messages）",
-    "google-generative-ai": "Google Gemini",
-  };
-  return labels[api] ?? api;
+  return api;
 }
 
 function modelValue(model: Pick<ModelInfo, "provider" | "id">): string {

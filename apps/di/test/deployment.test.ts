@@ -100,10 +100,10 @@ test("standalone deployment workflow: init -> admin model/provider/auth -> docto
     assert.equal(afterReport.checks.find((c) => c.name === "global-models")?.status, "ok");
     assert.equal(afterReport.checks.find((c) => c.name === "feishu:default")?.status, "ok");
 
-    // 5. Verify --data-dir also works on user and ask commands
-    const userCmd = await runCli(["user", "--data-dir", dataDir], { env: cleanEnv });
-    assert.equal(userCmd.exitCode, 0, userCmd.stderr);
-    assert.match(userCmd.stdout, new RegExp(dataDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    // 5. Verify --data-dir also works on info and ask commands
+    const infoCmd = await runCli(["info", "--data-dir", dataDir], { env: cleanEnv });
+    assert.equal(infoCmd.exitCode, 0, infoCmd.stderr);
+    assert.match(infoCmd.stdout, new RegExp(dataDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
 
     const askModel = await runCli(["ask", "--data-dir", dataDir, "--no-session", "/model"], { env: cleanEnv });
     assert.equal(askModel.exitCode, 0, askModel.stderr);

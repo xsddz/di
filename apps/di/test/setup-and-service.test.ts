@@ -138,9 +138,9 @@ test("cli-defaults resolves dataDir priority and persists default across CLI com
     assert.equal(init.exitCode, 0, init.stderr);
     assert.match(init.stdout, /已记住默认目录/);
 
-    const userOut = await runCli(["user"], cliEnv);
-    assert.equal(userOut.exitCode, 0, userOut.stderr);
-    assert.match(userOut.stdout, new RegExp(cliDataDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    const infoOut = await runCli(["info"], cliEnv);
+    assert.equal(infoOut.exitCode, 0, infoOut.stderr);
+    assert.match(infoOut.stdout, new RegExp(cliDataDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
 
     const printService = await runCli(["service", "install", "--print"], cliEnv);
     assert.equal(printService.exitCode, 0, printService.stderr);

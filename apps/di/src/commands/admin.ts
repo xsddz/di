@@ -57,7 +57,7 @@ function buildModelInput(
 export function registerAdminCommand(program: Command): void {
   const admin = program
     .command("admin")
-    .description("管理模型、供应商、凭据、用户、权限和活动 runtime")
+    .description("管理全局模型、供应商、凭据、用户与管理员权限")
     .option("--data-dir <path>", "数据目录")
     .option("--env-file <path>", "环境变量文件路径（省略时自动加载 {dataDir}/config/daemon.env）");
   admin.action(() => admin.outputHelp());
@@ -328,38 +328,12 @@ export function registerAdminCommand(program: Command): void {
     .description("授予用户管理员权限")
     .argument("<userId>", "用户 ID")
     .action(async function (this: Command, userId: string) {
-      await executeAdmin(this, `admin grant ${userId}`);
+      await executeAdmin(this, `grant ${userId}`);
     });
   admin.command("revoke")
     .description("撤销用户管理员权限")
     .argument("<userId>", "用户 ID")
     .action(async function (this: Command, userId: string) {
-      await executeAdmin(this, `admin revoke ${userId}`);
-    });
-
-  const runtime = admin.command("runtime").description("管理活动 Agent runtime（常驻 daemon 请在飞书中使用 /admin runtime）");
-  runtime.action(() => runtime.outputHelp());
-  runtime.command("list")
-    .description("列出活动 runtime（本地 CLI 仅查看当前进程）")
-    .action(async function (this: Command) {
-      await withService(this, async (service) => {
-        const output = await service.admin.execute("runtime list");
-        console.log(output);
-        if (output === "当前没有活动用户 runtime。") {
-          console.log("提示：CLI 仅检查当前进程；查看常驻 di daemon 中的活动会话请在飞书内发送 /admin runtime list。");
-        }
-      });
-    });
-  runtime.command("abort")
-    .description("中止用户的活动操作并取消等待请求")
-    .argument("<userId>", "用户 ID")
-    .action(async function (this: Command, userId: string) {
-      await executeAdmin(this, `runtime abort ${userId}`);
-    });
-  runtime.command("invalidate")
-    .description("使用户的 runtime 缓存失效")
-    .argument("<userId>", "用户 ID")
-    .action(async function (this: Command, userId: string) {
-      await executeAdmin(this, `runtime invalidate ${userId}`);
+      await executeAdmin(this, `revoke ${userId}`);
     });
 }

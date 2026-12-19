@@ -137,7 +137,7 @@ export async function initializeDataDir(
 export function registerInitCommand(program: Command): void {
   program
     .command("init")
-    .description("初始化独立部署数据目录与默认服务配置模板")
+    .description("[脚本/非交互] 初始化数据目录与默认配置模板（交互部署请用 di setup）")
     .option("--data-dir <path>", "数据目录（默认 ./data 或 PI_SERVICE_DATA_DIR）")
     .option("--feishu-instance <name>", "默认飞书应用实例名称", "default")
     .option("--group-mode <mode>", "飞书群聊模式（disabled|mention|open）", "disabled")

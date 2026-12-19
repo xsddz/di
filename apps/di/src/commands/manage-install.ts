@@ -555,7 +555,7 @@ export function registerInstallManagementCommands(program: Command): void {
 
   program
     .command("uninstall")
-    .description("安全卸载后台服务、CLI 默认配置与独立二进制（默认保留数据目录与 Linux 账号）")
+    .description("卸载整套 DI（后台服务、CLI 默认配置与独立二进制；默认保留数据目录与 Linux 账号）")
     .option("--data-dir <path>", "数据目录")
     .option("--name <name>", "服务名称（默认 di）", "di")
     .option("--purge-data", "一并永久删除数据目录（含配置、凭据与单目录用户数据）")

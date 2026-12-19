@@ -165,7 +165,7 @@ export function registerServiceCommand(program: Command): void {
     });
 
   service.command("uninstall")
-    .description("停止并移除后台服务注册（不会删除用户数据目录）")
+    .description("仅停止并移除后台服务注册（保留 di 二进制与数据目录）")
     .action(async function (this: Command) {
       const parentOpts = this.optsWithGlobals() as CommonServiceOptions;
       const target = await resolveTargetFromCommand(this, parentOpts);

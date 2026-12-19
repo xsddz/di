@@ -9,7 +9,6 @@ import { registerInitCommand } from "./commands/init.js";
 import { registerInstallManagementCommands } from "./commands/manage-install.js";
 import { registerServiceCommand } from "./commands/service.js";
 import { registerSetupCommand } from "./commands/setup.js";
-import { registerUserCommand } from "./commands/user.js";
 import { registerWorkerCommand } from "./commands/worker.js";
 import { CLI_VERSION } from "./version.js";
 
@@ -23,15 +22,14 @@ program
   .showHelpAfterError();
 
 registerSetupCommand(program);
-registerInitCommand(program);
-registerDoctorCommand(program);
-registerChannelCommand(program);
 registerServiceCommand(program);
-registerAskCommand(program);
-registerDaemonCommand(program);
+registerChannelCommand(program);
 registerAdminCommand(program);
-registerUserCommand(program);
+registerAskCommand(program);
+registerDoctorCommand(program);
 registerInstallManagementCommands(program);
+registerInitCommand(program);
+registerDaemonCommand(program);
 registerWorkerCommand(program);
 program.action(() => program.outputHelp());
 

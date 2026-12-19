@@ -37,17 +37,16 @@ di ask /help
 
 | 命令 | 用途 |
 |---|---|
-| `di setup` | 五步交互部署与重配向导 |
-| `di init` | 初始化数据目录、`service.json` 与凭据模板 |
-| `di doctor [--probe]` | 部署配置自检与飞书凭据连通实测 |
-| `di daemon` | 前台启动远程渠道守护进程（支持 `SIGHUP` 热重载） |
+| `di setup` | 一站式交互部署与重配向导（推荐首次使用） |
 | `di service <action>` | 系统后台服务托管（`install / status / logs / reload / restart / stop / uninstall`） |
 | `di channel feishu <action>` | 多飞书机器人管理（`list / add / update / auth / enable / disable / remove / test`） |
-| `di admin <group>` | 全局模型、供应商、凭据、用户（`list/rename/unbind/merge/bind-os/enable/disable`）、权限与 runtime 管理 |
+| `di admin <group>` | 全局模型、供应商、凭据、用户（`list/rename/unbind/merge/bind-os/enable/disable`）与 `grant/revoke` |
 | `di ask [prompt]` | 进程内一次性对话、斜杠命令或直接 Shell 执行 |
-| `di user` | 查看当前本地 CLI 用户的 `userId`、目录路径与配置位置 |
+| `di doctor [--probe]` | 部署配置自检与飞书凭据连通实测 |
 | `di info [--json]` | 盘点本机安装的二进制、配置文件、后台服务与托管 Linux 账号 |
-| `di uninstall` | 安全卸载服务、配置与二进制（支持 `--dry-run` / `--purge-data` / `-y`） |
+| `di uninstall` | 卸载整套 DI（支持 `--dry-run` / `--purge-data` / `-y`，默认保留数据） |
+| `di init` | `[脚本/非交互]` 初始化数据目录、`service.json` 与凭据模板 |
+| `di daemon` | 前台启动远程渠道守护进程（支持 `SIGHUP` 热重载） |
 
 ## 三、与原生 `pi` CLI 的关系
 

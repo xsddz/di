@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -73,10 +73,16 @@ try {
     throw new Error(`binary doctor did not pass:\n${doctorOut}`);
   }
 
-  // 2. Verify user home, external TypeScript extension loading, and direct shell
-  const user = run(["user", "--data-dir", dataDir]);
-  const home = user.match(/^家目录：(.+)$/m)?.[1];
-  if (!home) throw new Error("could not resolve binary smoke user home");
+  // 2. Verify di info, user home, external TypeScript extension loading, and direct shell
+  const infoOut = run(["info", "--data-dir", dataDir]);
+  if (!infoOut.includes(dataDir) || !infoOut.includes("独立单文件")) {
+    throw new Error(`binary info output unexpected:\n${infoOut}`);
+  }
+  run(["ask", "--data-dir", dataDir, "--no-session", "/help"]);
+  const homesDir = join(dataDir, "homes");
+  const homeEntries = readdirSync(homesDir);
+  if (homeEntries.length === 0) throw new Error("could not resolve binary smoke user home");
+  const home = join(homesDir, homeEntries[0]);
   const agentDir = join(home, ".pi", "agent");
   mkdirSync(join(agentDir, "extensions"), { recursive: true });
   writeFileSync(join(agentDir, "extensions", "binary-smoke.ts"), `

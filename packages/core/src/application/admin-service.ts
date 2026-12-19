@@ -85,9 +85,13 @@ export class AdminService {
       if ((action === "enable" || action === "disable") && rest.length === 1) return this.userStatus(rest[0]!, action === "enable" ? "active" : "disabled");
       return "用法: user list | user merge <from> <to> | user rename <userId> <newName> [platform:instance] | user unbind <userId> [platform:instance] | user enable|disable <userId>";
     }
+    if (group === "grant" || group === "revoke") {
+      if (action && rest.length === 0) return this.setAdmin(action, group === "grant");
+      return "用法: grant|revoke <userId>";
+    }
     if (group === "admin") {
       if ((action === "grant" || action === "revoke") && rest.length === 1) return this.setAdmin(rest[0]!, action === "grant");
-      return "用法: admin grant|revoke <userId>";
+      return "用法: grant|revoke <userId>";
     }
     if (group === "runtime") {
       if (action === "list") return this.runtimeList();
@@ -113,7 +117,7 @@ export class AdminService {
       "  user rename <userId> <newName> [platform:instance]",
       "  user unbind <userId> [platform:instance]",
       "  user enable|disable <userId>",
-      "  admin grant|revoke <userId>",
+      "  grant|revoke <userId>",
       "  runtime list",
       "  runtime abort|invalidate <userId>",
     ].join("\n");

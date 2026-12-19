@@ -53,6 +53,7 @@ test("CLI help uses standard command, argument and option hierarchy", async () =
     assert.match(root.stdout, /Usage: di \[options\] \[command\]/);
     assert.match(root.stdout, /Commands:/);
     assert.doesNotMatch(root.stdout, /参数约定|示例：|admin <args\.\.\.>/);
+    assert.doesNotMatch(root.stdout, /^\s+user\s/m);
 
     const ask = await run(["ask", "--help"], dataDir);
     assert.equal(ask.exitCode, 0, ask.stderr);
@@ -66,7 +67,7 @@ test("CLI help uses standard command, argument and option hierarchy", async () =
     assert.match(admin.stdout, /model.*管理全局模型目录/);
     assert.match(admin.stdout, /user.*管理内部用户/);
     assert.match(admin.stdout, /grant <userId>.*授予用户管理员权限/);
-    assert.match(admin.stdout, /runtime.*管理活动 Agent runtime/);
+    assert.doesNotMatch(admin.stdout, /^\s+runtime\b/m);
     assert.doesNotMatch(admin.stdout, /role\|admin/);
 
     const merge = await run(["admin", "user", "merge", "--help"], dataDir);

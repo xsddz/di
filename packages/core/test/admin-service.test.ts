@@ -20,6 +20,11 @@ test("AdminService manages admin role, user status and runtime operations", asyn
   };
   const admin = new AdminService(identity, models, runtimes);
   try {
+    assert.match(await admin.execute(`grant ${user.userId}`), /已授予/);
+    assert.equal((await identity.findUser(user.userId))?.isAdmin, true);
+    assert.match(await admin.execute(`revoke ${user.userId}`), /已撤销/);
+    assert.equal((await identity.findUser(user.userId))?.isAdmin, false);
+    // Legacy `admin grant|revoke` remains supported
     assert.match(await admin.execute(`admin grant ${user.userId}`), /已授予/);
     assert.equal((await identity.findUser(user.userId))?.isAdmin, true);
     assert.match(await admin.execute("runtime list"), /chat \[queued:2\] \[cached\]/);
