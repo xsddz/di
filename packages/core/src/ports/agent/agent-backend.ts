@@ -18,6 +18,7 @@ export interface ModelPort {
   setThinking(level: ThinkingLevel, persist?: boolean): Promise<ThinkingInfo>;
   getModelScope(): Promise<ModelScopeInfo>;
   toggleScopedModel(provider: string, modelId: string): Promise<ModelScopeInfo>;
+  setModelScope?(modelRefs: string[], persist: boolean): Promise<ModelScopeInfo>;
   saveModelScope(): Promise<ModelScopeInfo>;
   resetModelScope(persist: boolean): Promise<ModelScopeInfo>;
   listModels(): Promise<ModelInfo[]>;

@@ -1,6 +1,52 @@
-import type { ActionButton, OutgoingMessage, RequestInputRequest, SecretInputRequest } from "@di/core";
+import type {
+  ActionButton,
+  ItemListInteraction,
+  MultiPickerInteraction,
+  OutgoingMessage,
+  RequestInputRequest,
+  SecretInputRequest,
+  TogglesInteraction,
+} from "@di/core";
 
 export const MAX_CARD_MARKDOWN_CHARS = 28_000;
+const DEFAULT_DISABLED_TIP = "当前操作已结束，如需修改请重新发送命令";
+
+export interface BuildFeishuCardOptions {
+  /** 原位置灰锁定所有交互控件，用于历史卡防误触并保留当时状态快照。 */
+  disabled?: boolean;
+  /** 控件支持 disabled_tips 时的悬浮提示文案。 */
+  disabledTip?: string;
+}
+
+export interface BuildAuthCardOptions {
+  disabled?: boolean;
+  statusNote?: string;
+  submitLabel?: string;
+  cancelLabel?: string;
+}
+
+/** 判断消息是否包含仍处于可操作态的交互控件（用于决定是否需要在后续对话时自动置灰）。 */
+export function hasActiveInteractiveControls(message: OutgoingMessage): boolean {
+  const interaction = message.interaction;
+  if (!interaction) return false;
+  switch (interaction.type) {
+    case "actions":
+      return interaction.buttons.some((btn) => btn.action !== "chat.abort" && !btn.disabled);
+    case "picker":
+      return !interaction.disabled || Boolean(interaction.actions?.some((btn) => !btn.disabled));
+    case "multi_picker":
+      return !interaction.disabled || Boolean(interaction.actions?.some((btn) => !btn.disabled));
+    case "confirmation":
+      return !interaction.disabled;
+    case "toggles":
+      return interaction.items.some((item) => !item.disabled);
+    case "item_list":
+      return (
+        interaction.items.some((entry) => Boolean(entry.actions?.some((btn) => !btn.disabled))) ||
+        Boolean(interaction.addPicker && !interaction.addPicker.disabled)
+      );
+  }
+}
 
 interface OpenFence {
   marker: string;
@@ -129,10 +175,61 @@ function buildStatusLine(message: OutgoingMessage, elapsedMs?: number): string {
   return parts.join(" · ");
 }
 
-function renderActionButtonRows(buttons: ActionButton[], idPrefix: string): object[] {
+function buildDisabledTips(reason?: string, fallbackTip?: string): object {
+  return {
+    tag: "plain_text",
+    content: (reason || fallbackTip || DEFAULT_DISABLED_TIP).slice(0, 100),
+  };
+}
+
+function buildActionButton(
+  btn: ActionButton,
+  elementId: string,
+  options?: {
+    compact?: boolean;
+    forceDisabled?: boolean;
+    disabledTip?: string;
+  },
+): object {
+  const isDisabled = Boolean(options?.forceDisabled || btn.disabled);
+  const type = options?.compact
+    ? (btn.style === "primary" ? "primary" : btn.style === "danger" ? "danger" : "default")
+    : (btn.style === "primary" ? "primary_filled" : btn.style === "danger" ? "danger_filled" : "default");
+  return {
+    tag: "button",
+    element_id: elementId,
+    text: { tag: "plain_text", content: btn.label.slice(0, 60) },
+    type,
+    ...(options?.compact ? { size: "small", width: "default" } : { width: "fill" }),
+    ...(isDisabled
+      ? {
+          disabled: true,
+          disabled_tips: buildDisabledTips(btn.disabledReason, options?.disabledTip),
+        }
+      : {
+          ...(btn.confirm
+            ? {
+                confirm: {
+                  title: { tag: "plain_text", content: btn.confirm.title.slice(0, 100) },
+                  text: { tag: "plain_text", content: btn.confirm.text.slice(0, 300) },
+                },
+              }
+            : {}),
+          behaviors: [{
+            type: "callback",
+            value: { action: btn.action, value: btn.value },
+          }],
+        }),
+  };
+}
+
+function renderActionButtonRows(
+  buttons: ActionButton[],
+  idPrefix: string,
+  options?: BuildFeishuCardOptions,
+  forceDisabled?: boolean,
+): object[] {
   const limited = buttons.slice(0, 12);
-  const mapButtonType = (style?: ActionButton["style"]) =>
-    style === "primary" ? "primary_filled" : style === "danger" ? "danger_filled" : "default";
   const rows: object[] = [];
   for (let i = 0; i < limited.length; i += 2) {
     const row = limited.slice(i, i + 2);
@@ -143,21 +240,204 @@ function renderActionButtonRows(buttons: ActionButton[], idPrefix: string): obje
         tag: "column",
         width: "weighted",
         weight: 1,
-        elements: [{
-          tag: "button",
-          element_id: `${idPrefix}_${i + colIdx}`,
-          text: { tag: "plain_text", content: btn.label.slice(0, 60) },
-          type: mapButtonType(btn.style),
-          width: "fill",
-          behaviors: [{
-            type: "callback",
-            value: { action: btn.action, value: btn.value },
-          }],
-        }],
+        elements: [
+          buildActionButton(btn, `${idPrefix}_${i + colIdx}`, {
+            forceDisabled: Boolean(forceDisabled || options?.disabled),
+            disabledTip: options?.disabledTip,
+          }),
+        ],
       })),
     });
   }
   return rows;
+}
+
+function renderTogglesInteraction(
+  interaction: TogglesInteraction,
+  options?: BuildFeishuCardOptions,
+): object[] {
+  return interaction.items.slice(0, 20).map((item, idx) => {
+    const isDisabled = Boolean(options?.disabled || item.disabled);
+    const id = `di_chk_${idx}`;
+    return {
+      tag: "checker",
+      element_id: id,
+      name: id,
+      checked: item.checked,
+      text: { tag: "plain_text", content: item.label.slice(0, 100) },
+      checked_style: { show_strikethrough: false, opacity: 1 },
+      ...(isDisabled
+        ? {
+            disabled: true,
+            disabled_tips: buildDisabledTips(item.disabledReason, options?.disabledTip),
+          }
+        : {
+            behaviors: [{
+              type: "callback",
+              value: {
+                action: item.action,
+                checkedValue: item.checkedValue,
+                uncheckedValue: item.uncheckedValue,
+                nextValue: item.checked ? item.uncheckedValue : item.checkedValue,
+              },
+            }],
+          }),
+    };
+  });
+}
+
+function renderItemListInteraction(
+  interaction: ItemListInteraction,
+  options?: BuildFeishuCardOptions,
+): object[] {
+  const elements: object[] = [];
+  const entries = interaction.items.slice(0, 25);
+  for (let rowIdx = 0; rowIdx < entries.length; rowIdx++) {
+    const entry = entries[rowIdx]!;
+    const leftElements: object[] = [
+      {
+        tag: "div",
+        text: {
+          tag: "plain_text",
+          content: entry.title.slice(0, 100),
+          text_size: "normal",
+        },
+      },
+    ];
+    if (entry.subtitle) {
+      leftElements.push({
+        tag: "div",
+        text: {
+          tag: "plain_text",
+          content: entry.subtitle.slice(0, 120),
+          text_size: "notation",
+          text_color: "grey",
+        },
+      });
+    }
+    const columns: object[] = [
+      {
+        tag: "column",
+        width: "weighted",
+        weight: 1,
+        vertical_align: "center",
+        elements: leftElements,
+      },
+    ];
+    if (entry.badge) {
+      columns.push({
+        tag: "column",
+        width: "auto",
+        horizontal_align: "right",
+        vertical_align: "center",
+        elements: [
+          {
+            tag: "div",
+            text: {
+              tag: "plain_text",
+              content: entry.badge.slice(0, 24),
+              text_size: "notation",
+              text_color: "grey",
+            },
+          },
+        ],
+      });
+    }
+    for (let btnIdx = 0; btnIdx < Math.min(entry.actions?.length ?? 0, 3); btnIdx++) {
+      const btn = entry.actions![btnIdx]!;
+      columns.push({
+        tag: "column",
+        width: "auto",
+        horizontal_align: "right",
+        vertical_align: "center",
+        elements: [
+          buildActionButton(btn, `di_r${rowIdx}_b${btnIdx}`, {
+            compact: true,
+            forceDisabled: options?.disabled,
+            disabledTip: options?.disabledTip,
+          }),
+        ],
+      });
+    }
+    elements.push({
+      tag: "column_set",
+      flex_mode: "none",
+      horizontal_spacing: "8px",
+      columns,
+    });
+  }
+
+  if (interaction.addPicker) {
+    if (entries.length > 0) elements.push({ tag: "hr" });
+    const pickerDisabled = Boolean(options?.disabled || interaction.addPicker.disabled);
+    elements.push({
+      tag: "select_static",
+      element_id: "di_add_picker",
+      name: interaction.addPicker.action,
+      width: "fill",
+      placeholder: { tag: "plain_text", content: interaction.addPicker.placeholder.slice(0, 100) },
+      ...(interaction.addPicker.selectedValue ? { initial_option: interaction.addPicker.selectedValue } : {}),
+      options: interaction.addPicker.options.slice(0, 100).map((option) => ({
+        text: { tag: "plain_text", content: option.label.slice(0, 100) },
+        value: option.value,
+      })),
+      ...(pickerDisabled
+        ? { disabled: true }
+        : { behaviors: [{ type: "callback", value: { action: interaction.addPicker.action } }] }),
+    });
+  }
+
+  return elements;
+}
+
+function renderMultiPickerInteraction(
+  interaction: MultiPickerInteraction,
+  options?: BuildFeishuCardOptions,
+): object[] {
+  const isDisabled = Boolean(options?.disabled || interaction.disabled);
+  const elements: object[] = [
+    {
+      tag: "form",
+      name: "di_multi_form",
+      direction: "vertical",
+      vertical_spacing: "8px",
+      elements: [
+        {
+          tag: "multi_select_static",
+          element_id: "di_ms_pick",
+          name: "di_multi_values",
+          width: "fill",
+          required: true,
+          placeholder: { tag: "plain_text", content: interaction.placeholder.slice(0, 100) },
+          selected_values: interaction.selectedValues.slice(0, 100),
+          options: interaction.options.slice(0, 100).map((option) => ({
+            text: { tag: "plain_text", content: option.label.slice(0, 100) },
+            value: option.value,
+          })),
+          ...(isDisabled ? { disabled: true } : {}),
+        },
+        {
+          tag: "button",
+          element_id: "di_ms_submit",
+          name: "di_multi_submit",
+          text: { tag: "plain_text", content: interaction.submitLabel.slice(0, 60) },
+          type: "primary_filled",
+          width: "fill",
+          form_action_type: "submit",
+          ...(isDisabled
+            ? {
+                disabled: true,
+                disabled_tips: buildDisabledTips(interaction.disabledReason, options?.disabledTip),
+              }
+            : {}),
+        },
+      ],
+    },
+  ];
+  if (interaction.actions && interaction.actions.length > 0) {
+    elements.push(...renderActionButtonRows(interaction.actions, "di_ms_act", options, isDisabled));
+  }
+  return elements;
 }
 
 function buildCardSummary(message: OutgoingMessage): string {
@@ -165,44 +445,75 @@ function buildCardSummary(message: OutgoingMessage): string {
     .replace(/^`{3,}[^\n]*\n?/gm, "")
     .replace(/\s+/g, " ")
     .trim();
-  const titlePrefix = message.title && message.title !== "AI 助手" ? `${message.title}：` : "";
-  return `${titlePrefix}${source}`.slice(0, 100);
+  const titlePrefix = message.title && message.title !== "AI 助手" ? `${message.title}` : "";
+  if (!source) return (titlePrefix || "交互卡片").slice(0, 100);
+  return `${titlePrefix ? `${titlePrefix}：` : ""}${source}`.slice(0, 100);
 }
 
 /**
- * 极简飞书 Card 2.0：正文 + 可选交互 + 一行灰色状态备注。
- * 不使用 header、彩色状态块或冗余的处理中/已完成文案。
+ * 极简飞书 Card 2.0：正文 + 原生结构化控件 + 一行状态备注。
+ * 支持 options.disabled 原位置灰锁定所有交互控件，不删控件、不跳版面。
  */
-export function buildFeishuCard(message: OutgoingMessage, elapsedMs?: number): object {
+export function buildFeishuCard(
+  message: OutgoingMessage,
+  elapsedMs?: number,
+  options?: BuildFeishuCardOptions,
+): object {
   const elements: object[] = [];
   const titleElement = buildTitleElement(message);
   if (titleElement) elements.push(titleElement);
-  elements.push({
-    tag: "markdown",
-    content: buildMainContent(message),
-    text_size: "normal",
-  });
+  if (message.text.trim().length > 0) {
+    elements.push({
+      tag: "markdown",
+      content: buildMainContent(message),
+      text_size: "normal",
+    });
+  }
+
+  const inlineStopButton =
+    message.status?.state === "processing" &&
+    message.interaction?.type === "actions" &&
+    message.interaction.buttons.length === 1 &&
+    message.interaction.buttons[0]!.action === "chat.abort"
+      ? message.interaction.buttons[0]!
+      : undefined;
 
   if (message.interaction?.type === "picker") {
+    const pickerDisabled = Boolean(options?.disabled || message.interaction.disabled);
     elements.push({
       tag: "select_static",
       element_id: "di_picker",
       name: message.interaction.action,
       width: "fill",
-      placeholder: { tag: "plain_text", content: message.interaction.placeholder },
-      initial_option: message.interaction.selectedValue,
+      placeholder: { tag: "plain_text", content: message.interaction.placeholder.slice(0, 100) },
+      ...(message.interaction.selectedValue ? { initial_option: message.interaction.selectedValue } : {}),
       options: message.interaction.options.slice(0, 100).map((option) => ({
         text: { tag: "plain_text", content: option.label.slice(0, 100) },
         value: option.value,
       })),
-      behaviors: [{ type: "callback", value: { action: message.interaction.action } }],
+      ...(pickerDisabled
+        ? { disabled: true }
+        : { behaviors: [{ type: "callback", value: { action: message.interaction.action } }] }),
     });
     if (message.interaction.actions && message.interaction.actions.length > 0) {
-      elements.push(...renderActionButtonRows(message.interaction.actions, "di_picker_act"));
+      elements.push(...renderActionButtonRows(message.interaction.actions, "di_picker_act", options, pickerDisabled));
     }
   }
 
+  if (message.interaction?.type === "multi_picker") {
+    elements.push(...renderMultiPickerInteraction(message.interaction, options));
+  }
+
+  if (message.interaction?.type === "toggles") {
+    elements.push(...renderTogglesInteraction(message.interaction, options));
+  }
+
+  if (message.interaction?.type === "item_list") {
+    elements.push(...renderItemListInteraction(message.interaction, options));
+  }
+
   if (message.interaction?.type === "confirmation") {
+    const confirmDisabled = Boolean(options?.disabled || message.interaction.disabled);
     elements.push({
       tag: "column_set",
       horizontal_spacing: "8px",
@@ -214,17 +525,24 @@ export function buildFeishuCard(message: OutgoingMessage, elapsedMs?: number): o
           elements: [{
             tag: "button",
             element_id: "di_confirm",
-            text: { tag: "plain_text", content: message.interaction.confirmLabel },
+            text: { tag: "plain_text", content: message.interaction.confirmLabel.slice(0, 60) },
             type: "primary_filled",
             width: "fill",
-            confirm: {
-              title: { tag: "plain_text", content: message.interaction.confirmTitle ?? message.interaction.confirmLabel },
-              text: { tag: "plain_text", content: message.interaction.confirmText ?? "确认执行此操作？" },
-            },
-            behaviors: [{
-              type: "callback",
-              value: { action: message.interaction.confirmAction, token: message.interaction.token },
-            }],
+            ...(confirmDisabled
+              ? {
+                  disabled: true,
+                  disabled_tips: buildDisabledTips(message.interaction.disabledReason, options?.disabledTip),
+                }
+              : {
+                  confirm: {
+                    title: { tag: "plain_text", content: message.interaction.confirmTitle ?? message.interaction.confirmLabel },
+                    text: { tag: "plain_text", content: message.interaction.confirmText ?? "确认执行此操作？" },
+                  },
+                  behaviors: [{
+                    type: "callback",
+                    value: { action: message.interaction.confirmAction, token: message.interaction.token },
+                  }],
+                }),
           }],
         },
         {
@@ -234,38 +552,92 @@ export function buildFeishuCard(message: OutgoingMessage, elapsedMs?: number): o
           elements: [{
             tag: "button",
             element_id: "di_cancel",
-            text: { tag: "plain_text", content: message.interaction.cancelLabel },
+            text: { tag: "plain_text", content: message.interaction.cancelLabel.slice(0, 60) },
             type: "default",
             width: "fill",
-            behaviors: [{
-              type: "callback",
-              value: { action: message.interaction.cancelAction, token: message.interaction.token },
-            }],
+            ...(confirmDisabled
+              ? {
+                  disabled: true,
+                  disabled_tips: buildDisabledTips(message.interaction.disabledReason, options?.disabledTip),
+                }
+              : {
+                  behaviors: [{
+                    type: "callback",
+                    value: { action: message.interaction.cancelAction, token: message.interaction.token },
+                  }],
+                }),
           }],
         },
       ],
     });
   }
 
-  if (message.interaction?.type === "actions" && message.interaction.buttons.length > 0) {
-    elements.push(...renderActionButtonRows(message.interaction.buttons, "di_act"));
+  if (message.interaction?.type === "actions" && !inlineStopButton && message.interaction.buttons.length > 0) {
+    elements.push(...renderActionButtonRows(message.interaction.buttons, "di_act", options));
   }
 
   const statusLine = buildStatusLine(message, elapsedMs);
-  if (statusLine) {
-    elements.push(
-      { tag: "hr" },
-      {
+  if (statusLine || inlineStopButton) {
+    const statusColor = message.status?.state === "error" ? "red" : "grey";
+    elements.push({ tag: "hr" });
+    if (inlineStopButton) {
+      elements.push({
+        tag: "column_set",
+        flex_mode: "none",
+        horizontal_spacing: "8px",
+        columns: [
+          {
+            tag: "column",
+            width: "weighted",
+            weight: 1,
+            vertical_align: "center",
+            elements: [
+              {
+                tag: "div",
+                text: {
+                  tag: "plain_text",
+                  content: statusLine || "处理中",
+                  text_size: "notation",
+                  text_color: statusColor,
+                  lines: 1,
+                },
+              },
+            ],
+          },
+          {
+            tag: "column",
+            width: "auto",
+            horizontal_align: "right",
+            vertical_align: "center",
+            elements: [
+              {
+                tag: "button",
+                element_id: "di_stop",
+                text: { tag: "plain_text", content: inlineStopButton.label.slice(0, 20) },
+                type: "text",
+                size: "small",
+                width: "default",
+                behaviors: [{
+                  type: "callback",
+                  value: { action: inlineStopButton.action, value: inlineStopButton.value },
+                }],
+              },
+            ],
+          },
+        ],
+      });
+    } else {
+      elements.push({
         tag: "div",
         text: {
           tag: "plain_text",
           content: statusLine,
           text_size: "notation",
-          text_color: "grey",
+          text_color: statusColor,
           lines: 1,
         },
-      },
-    );
+      });
+    }
   }
 
   return {
@@ -285,13 +657,15 @@ export function buildFeishuCard(message: OutgoingMessage, elapsedMs?: number): o
 }
 
 /** 私聊秘密输入卡片；初始卡片不包含秘密，提交值只存在于飞书 form_value 回调。 */
-export function buildSecretInputCard(request: SecretInputRequest): object {
+export function buildSecretInputCard(request: SecretInputRequest, options?: BuildAuthCardOptions): object {
+  const isDisabled = Boolean(options?.disabled);
+  const titleText = options?.statusNote ? `${request.title} · ${options.statusNote}` : request.title;
   return {
     schema: "2.0",
     config: {
       update_multi: false,
       width_mode: "default",
-      summary: { content: "安全认证输入" },
+      summary: { content: titleText.slice(0, 100) },
     },
     body: {
       direction: "vertical",
@@ -302,7 +676,7 @@ export function buildSecretInputCard(request: SecretInputRequest): object {
           tag: "div",
           text: {
             tag: "plain_text",
-            content: request.title,
+            content: titleText,
             text_size: "notation",
             text_color: "grey",
           },
@@ -329,24 +703,43 @@ export function buildSecretInputCard(request: SecretInputRequest): object {
                 tag: "plain_text",
                 content: (request.placeholder || "请输入认证信息").slice(0, 100),
               },
+              ...(isDisabled
+                ? {
+                    disabled: true,
+                    disabled_tips: buildDisabledTips(options?.statusNote || "本次认证已结束"),
+                  }
+                : {}),
             },
             {
               tag: "button",
               name: "di_secret_submit",
-              text: { tag: "plain_text", content: "保存并登录" },
+              text: { tag: "plain_text", content: options?.submitLabel || "保存并登录" },
               type: "primary_filled",
               width: "fill",
               form_action_type: "submit",
+              ...(isDisabled
+                ? {
+                    disabled: true,
+                    disabled_tips: buildDisabledTips(options?.statusNote || "本次认证已结束"),
+                  }
+                : {}),
             },
           ],
         },
         {
           tag: "button",
           element_id: "di_secret_cancel",
-          text: { tag: "plain_text", content: "取消" },
+          text: { tag: "plain_text", content: options?.cancelLabel || "取消" },
           type: "default",
           width: "fill",
-          behaviors: [{ type: "callback", value: { action: "auth.secret.cancel" } }],
+          ...(isDisabled
+            ? {
+                disabled: true,
+                disabled_tips: buildDisabledTips(options?.statusNote || "本次认证已结束"),
+              }
+            : {
+                behaviors: [{ type: "callback", value: { action: "auth.secret.cancel" } }],
+              }),
         },
       ],
     },
@@ -354,7 +747,9 @@ export function buildSecretInputCard(request: SecretInputRequest): object {
 }
 
 /** OAuth 等认证流程的请求级选择、文本或 manual code 输入。 */
-export function buildRequestInputCard(request: RequestInputRequest): object {
+export function buildRequestInputCard(request: RequestInputRequest, options?: BuildAuthCardOptions): object {
+  const isDisabled = Boolean(options?.disabled);
+  const titleText = options?.statusNote ? `${request.title} · ${options.statusNote}` : request.title;
   const inputElement = request.type === "select"
     ? {
         tag: "select_static",
@@ -366,7 +761,9 @@ export function buildRequestInputCard(request: RequestInputRequest): object {
           text: { tag: "plain_text", content: option.label.slice(0, 100) },
           value: option.value,
         })),
-        behaviors: [{ type: "callback", value: { action: "auth.input.submit" } }],
+        ...(isDisabled
+          ? { disabled: true }
+          : { behaviors: [{ type: "callback", value: { action: "auth.input.submit" } }] }),
       }
     : {
         tag: "form",
@@ -385,14 +782,26 @@ export function buildRequestInputCard(request: RequestInputRequest): object {
               tag: "plain_text",
               content: (request.placeholder || (request.type === "manual_code" ? "请输入授权码" : "请输入内容")).slice(0, 100),
             },
+            ...(isDisabled
+              ? {
+                  disabled: true,
+                  disabled_tips: buildDisabledTips(options?.statusNote || "本次认证已结束"),
+                }
+              : {}),
           },
           {
             tag: "button",
             name: "di_auth_input_submit",
-            text: { tag: "plain_text", content: "提交" },
+            text: { tag: "plain_text", content: options?.submitLabel || "提交" },
             type: "primary_filled",
             width: "fill",
             form_action_type: "submit",
+            ...(isDisabled
+              ? {
+                  disabled: true,
+                  disabled_tips: buildDisabledTips(options?.statusNote || "本次认证已结束"),
+                }
+              : {}),
           },
         ],
       };
@@ -402,7 +811,7 @@ export function buildRequestInputCard(request: RequestInputRequest): object {
     config: {
       update_multi: false,
       width_mode: "default",
-      summary: { content: "认证输入" },
+      summary: { content: titleText.slice(0, 100) },
     },
     body: {
       direction: "vertical",
@@ -413,7 +822,7 @@ export function buildRequestInputCard(request: RequestInputRequest): object {
           tag: "div",
           text: {
             tag: "plain_text",
-            content: request.title,
+            content: titleText,
             text_size: "notation",
             text_color: "grey",
           },
@@ -427,10 +836,17 @@ export function buildRequestInputCard(request: RequestInputRequest): object {
         {
           tag: "button",
           element_id: "di_auth_input_cancel",
-          text: { tag: "plain_text", content: "取消" },
+          text: { tag: "plain_text", content: options?.cancelLabel || "取消" },
           type: "default",
           width: "fill",
-          behaviors: [{ type: "callback", value: { action: "auth.input.cancel" } }],
+          ...(isDisabled
+            ? {
+                disabled: true,
+                disabled_tips: buildDisabledTips(options?.statusNote || "本次认证已结束"),
+              }
+            : {
+                behaviors: [{ type: "callback", value: { action: "auth.input.cancel" } }],
+              }),
         },
       ],
     },
@@ -458,7 +874,7 @@ export function buildPendingCard(hint?: PendingCardHint): object {
             type: "actions",
             buttons: [
               {
-                label: hint?.stopLabel ?? "停止生成",
+                label: hint?.stopLabel ?? "停止",
                 action: "chat.abort",
                 value: "abort",
                 style: "default",

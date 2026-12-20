@@ -94,6 +94,11 @@ export interface PickerOption {
   value: string;
 }
 
+export interface ActionConfirm {
+  title: string;
+  text: string;
+}
+
 /** 核心声明选择意图，具体使用下拉、按钮或编号列表由渠道决定 */
 export interface PickerInteraction {
   type: "picker";
@@ -101,8 +106,25 @@ export interface PickerInteraction {
   placeholder: string;
   options: PickerOption[];
   selectedValue?: string;
-  /** 可选：固定在选择器下方的辅助操作按钮（如翻页、保存、重置），避免埋在长下拉列表末尾。 */
+  /** 可选：固定在选择器下方的辅助操作按钮（如设为默认、翻页、确认方式），避免埋在下拉列表末尾。 */
   actions?: ActionButton[];
+  /** 可选：标记为已完成或锁定态，支持原位置灰留档。 */
+  disabled?: boolean;
+  disabledReason?: string;
+}
+
+/** 多选筛选意图；支持渠道使用原生下拉多选一次提交，文本渠道降级 fallbackText。 */
+export interface MultiPickerInteraction {
+  type: "multi_picker";
+  action: string;
+  placeholder: string;
+  options: PickerOption[];
+  selectedValues: string[];
+  submitLabel: string;
+  /** 可选：辅助操作按钮（如恢复全部模型）。 */
+  actions?: ActionButton[];
+  disabled?: boolean;
+  disabledReason?: string;
 }
 
 /** 对有外部副作用的操作进行明确确认；渠道应使用主按钮和取消按钮 */
@@ -116,24 +138,71 @@ export interface ConfirmationInteraction {
   /** 可选二次确认弹窗标题与文案；未提供时渠道应使用通用确认提示而非硬编码业务文案。 */
   confirmTitle?: string;
   confirmText?: string;
+  disabled?: boolean;
+  disabledReason?: string;
 }
 
 export interface ActionButton {
   label: string;
-  /** 核心定义的稳定动作名，如 model.select.default、settings.toggle */
+  /** 核心定义的稳定动作名，如 model.select.default、provider.logout.confirm */
   action: string;
   /** 动作参数值 */
   value: string;
   style?: "primary" | "default" | "danger";
+  /** 可选二次确认提示；支持的渠道在点击时弹出原生确认框后再回传 action。 */
+  confirm?: ActionConfirm;
+  disabled?: boolean;
+  disabledReason?: string;
 }
 
-/** 一组轻量直达按钮（如布尔开关或快捷后续操作）；纯文本渠道降级使用 fallbackText。 */
+/** 一组轻量直达按钮（如进行中的停止按钮或快捷后续操作）；纯文本渠道降级使用 fallbackText。 */
 export interface ActionsInteraction {
   type: "actions";
   buttons: ActionButton[];
 }
 
-export type MessageInteraction = PickerInteraction | ConfirmationInteraction | ActionsInteraction;
+export interface ToggleOption {
+  label: string;
+  checked: boolean;
+  /** 核心定义的稳定动作名，如 settings.toggle */
+  action: string;
+  /** 勾选开启时回传的 value */
+  checkedValue: string;
+  /** 取消勾选时回传的 value */
+  uncheckedValue: string;
+  disabled?: boolean;
+  disabledReason?: string;
+}
+
+/** 独立布尔开关列表；富交互渠道渲染为原生勾选器/开关，纯文本渠道降级使用 fallbackText。 */
+export interface TogglesInteraction {
+  type: "toggles";
+  items: ToggleOption[];
+}
+
+export interface ItemListEntry {
+  title: string;
+  subtitle?: string;
+  /** 只读状态标签（如管理员全局配置标注「全局」） */
+  badge?: string;
+  /** 该行右侧按当前状态展示的上下文操作按钮 */
+  actions?: ActionButton[];
+}
+
+/** 异构状态对象管理列表；每行按状态展示行内操作按钮，底部可附一个新增/接入选择器。 */
+export interface ItemListInteraction {
+  type: "item_list";
+  items: ItemListEntry[];
+  addPicker?: Omit<PickerInteraction, "type" | "actions">;
+}
+
+export type MessageInteraction =
+  | PickerInteraction
+  | MultiPickerInteraction
+  | ConfirmationInteraction
+  | ActionsInteraction
+  | TogglesInteraction
+  | ItemListInteraction;
 
 /** core 已完成权限和大小校验、可由渠道直接上传的出站附件 */
 export interface OutgoingAttachment {

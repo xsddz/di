@@ -156,8 +156,9 @@ test("CoreService uses injected ports and capability-driven command guards", asy
     assert.doesNotMatch(help.text, /\/compact/);
     assert.doesNotMatch(help.text, /\/provider/);
     // Direct shell is advertised in /help; /admin is hidden for non-admin users
-    assert.match(help.text, /!command/);
-    assert.match(help.text, /!!command/);
+    assert.match(help.text, /! \/ !!/);
+    assert.match(help.fallbackText ?? "", /!command/);
+    assert.match(help.fallbackText ?? "", /!!command/);
     assert.doesNotMatch(help.text, /\/admin/);
 
     // /login and /logout alias cleanly to /provider auth and /provider logout (respecting backend capability)
@@ -183,10 +184,11 @@ test("CoreService uses injected ports and capability-driven command guards", asy
     assert.equal(visibleShell.text, "```text\n$ echo visible\noutput:echo visible\n```");
     assert.equal(visibleShell.fallbackText, "output:echo visible");
     assert.doesNotMatch(visibleShell.text, /命令执行完成/);
-    assert.equal(visibleShell.status?.detail, "退出 0 · 已入上下文");
+    assert.equal(visibleShell.status?.state, "success");
+    assert.equal(visibleShell.status?.detail, undefined);
     const hiddenShell = await service.handleChannelMessage(message("shell-2", "!!echo hidden"));
     assert.match(hiddenShell.title ?? "", /不进入模型上下文/);
-    assert.equal(hiddenShell.status?.detail, "退出 0 · 仅展示");
+    assert.equal(hiddenShell.status?.detail, "仅展示");
     const fencedShell = await service.handleChannelMessage(message("shell-3", "!ansi-fence"));
     assert.doesNotMatch(fencedShell.text, /\u001b/);
     assert.match(fencedShell.text, /^````text\n\$ ansi-fence\ngreen\n```js\nconsole\.log\(1\)\n```\n````$/);
@@ -364,7 +366,7 @@ test("PiService remains the default pi composition root", async () => {
     const help = await service.handleChannelMessage(message("pi-1", "/help"));
     assert.match(help.text, /\/provider/);
     assert.match(help.text, /\/login/);
-    assert.match(help.text, /!command/);
+    assert.match(help.text, /! \/ !!/);
   } finally {
     await service.shutdown();
     await rm(dataDir, { recursive: true, force: true });
@@ -421,17 +423,17 @@ test("CommandService supports /model fuzzy filter, chat-first sorting, quick-def
     assert.equal(filtered.interaction?.type, "picker");
     assert.equal(filtered.interaction.options.length, 3);
 
-    // 3. Unique fuzzy match switches immediately and offers quick-default + re-pick action buttons
+    // 3. Unique fuzzy match switches in-place on the same picker and reveals subtle Set-Default action
     const switched = await service.handleChannelMessage(message("m-3", "/model luna"));
-    assert.equal(switched.title, "模型已切换");
-    assert.match(switched.text, /gw\/gpt-6-luna/);
-    assert.equal(switched.interaction?.type, "actions");
+    assert.equal(switched.title, "切换模型 · 已切换");
+    assert.equal(switched.interaction?.type, "picker");
+    assert.equal(switched.interaction.selectedValue, "gw/gpt-6-luna");
     assert.deepEqual(
-      switched.interaction.buttons.map((b) => b.action),
-      ["model.select.default", "model.picker"],
+      switched.interaction.actions?.map((b) => ({ action: b.action, disabled: b.disabled })),
+      [{ action: "model.select.default", disabled: undefined }],
     );
 
-    // 4. Clicking quick-default persists default and clears follow-up buttons; clicking model.picker re-opens picker
+    // 4. Clicking Set-Default persists default, keeps picker in place, and disables the Set-Default button
     const persisted = await service.handleChannelMessage({
       type: "interaction",
       platform: "local",
@@ -440,8 +442,11 @@ test("CommandService supports /model fuzzy filter, chat-first sorting, quick-def
       action: "model.select.default",
       value: "gw/gpt-6-luna",
     });
-    assert.match(persisted.text, /已保存为个人默认模型/);
-    assert.equal(persisted.interaction, undefined);
+    assert.equal(persisted.title, "切换模型 · 已设为默认");
+    assert.match(persisted.fallbackText ?? "", /已保存为个人默认模型/);
+    assert.equal(persisted.interaction?.type, "picker");
+    assert.equal(persisted.interaction.selectedValue, "gw/gpt-6-luna");
+    assert.equal(persisted.interaction.actions?.[0]?.disabled, true);
 
     const reopened = await service.handleChannelMessage({
       type: "interaction",
@@ -454,11 +459,29 @@ test("CommandService supports /model fuzzy filter, chat-first sorting, quick-def
     assert.equal(reopened.interaction?.type, "picker");
     assert.equal(reopened.interaction.selectedValue, "gw/gpt-6-luna");
 
-    // 5. /settings exposes single-click ActionsInteraction toggle buttons
+    // 5. /settings exposes native TogglesInteraction with positive allow-images phrasing
     const settingsReply = await service.handleChannelMessage(message("s-1", "/settings"));
-    assert.equal(settingsReply.interaction?.type, "actions");
-    assert.equal(settingsReply.interaction.buttons.length, 4);
-    assert.ok(settingsReply.interaction.buttons.every((b) => b.action === "settings.toggle"));
+    assert.equal(settingsReply.interaction?.type, "toggles");
+    assert.equal(settingsReply.interaction.items.length, 4);
+    assert.ok(settingsReply.interaction.items.every((item) => item.action === "settings.toggle"));
+    const imagesToggle = settingsReply.interaction.items.find((item) => item.label === "允许发送图片给模型");
+    assert.ok(imagesToggle);
+    assert.equal(imagesToggle.checked, true);
+    assert.equal(imagesToggle.checkedValue, "blockImages|off");
+    assert.equal(imagesToggle.uncheckedValue, "blockImages|on");
+    const toggledOff = await service.handleChannelMessage({
+      type: "interaction",
+      platform: "local",
+      channelInstanceId: "test",
+      platformUserId: "backend-test",
+      action: "settings.toggle",
+      value: imagesToggle.uncheckedValue,
+    });
+    assert.equal(toggledOff.interaction?.type, "toggles");
+    assert.equal(
+      toggledOff.interaction.items.find((item) => item.label === "允许发送图片给模型")?.checked,
+      false,
+    );
   } finally {
     await service.shutdown();
     await rm(dataDir, { recursive: true, force: true });
@@ -478,16 +501,37 @@ test("CommandService upgrades /scoped-models, /export, /import, and /provider in
     await service.admin.setApiKey("gw", "sk-test");
     await service.admin.setDefaultModel("gw/gpt-6-luna");
 
-    // 1. /scoped-models keeps only models in picker options and puts Save/Reset in picker.actions
+    // 1. /scoped-models uses native multi_picker and saves batch selections atomically with locked snapshot
     const scoped = await service.handleChannelMessage(message("sc-1", "/scoped-models"));
-    assert.equal(scoped.interaction?.type, "picker");
-    assert.ok(scoped.interaction.options.every((opt) => !opt.value.startsWith("__")));
-    assert.deepEqual(
-      scoped.interaction.actions?.map((a) => a.value),
-      ["__save__", "__reset_save__"],
-    );
+    assert.equal(scoped.interaction?.type, "multi_picker");
+    assert.equal(scoped.interaction.action, "models.scope.save");
+    assert.deepEqual(scoped.interaction.selectedValues, ["gw/gpt-6-luna", "gw/claude-sonnet-4-5"]);
+    assert.deepEqual(scoped.interaction.actions?.map((a) => a.value), ["__reset_save__"]);
 
-    // 2. /export proposes file delivery with confirmation card and confirms into an attachment
+    const batchSaved = await service.handleChannelMessage({
+      type: "interaction",
+      platform: "local",
+      channelInstanceId: "test",
+      platformUserId: "backend-test",
+      action: "models.scope.save",
+      value: JSON.stringify(["gw/claude-sonnet-4-5"]),
+    });
+    assert.equal(batchSaved.interaction?.type, "multi_picker");
+    assert.equal(batchSaved.interaction.disabled, true);
+    assert.deepEqual(batchSaved.interaction.selectedValues, ["gw/claude-sonnet-4-5"]);
+    const resetAll = await service.handleChannelMessage({
+      type: "interaction",
+      platform: "local",
+      channelInstanceId: "test",
+      platformUserId: "backend-test",
+      action: "models.scope.toggle",
+      value: "__reset_save__",
+    });
+    assert.equal(resetAll.interaction?.type, "multi_picker");
+    assert.equal(resetAll.interaction.disabled, true);
+    assert.equal(resetAll.interaction.selectedValues.length, 2);
+
+    // 2. /export proposes file delivery with confirmation card and confirms into locked card + attachment
     const exported = await service.handleChannelMessage(message("exp-1", "/export exports/check.jsonl"));
     assert.equal(exported.title, "会话已导出");
     assert.equal(exported.interaction?.type, "confirmation");
@@ -503,6 +547,9 @@ test("CommandService upgrades /scoped-models, /export, /import, and /provider in
     });
     assert.equal(delivered.attachments?.length, 1);
     assert.equal(delivered.attachments?.[0]?.name, "check.jsonl");
+    assert.equal(delivered.interaction?.type, "confirmation");
+    assert.equal(delivered.interaction.disabled, true);
+    assert.equal(delivered.interaction.confirmLabel, "已发送");
 
     // 3. /import returns a user-bound single-use confirmation token
     const importPrompt = await service.handleChannelMessage(message("imp-1", "/import exports/check.jsonl"));
@@ -533,6 +580,8 @@ test("CommandService upgrades /scoped-models, /export, /import, and /provider in
       value: importToken,
     });
     assert.equal(imported.title, "会话已导入");
+    assert.equal(imported.interaction?.type, "confirmation");
+    assert.equal(imported.interaction.disabled, true);
     const replayed = await service.handleChannelMessage({
       type: "interaction",
       platform: "local",
@@ -543,10 +592,11 @@ test("CommandService upgrades /scoped-models, /export, /import, and /provider in
     });
     assert.match(replayed.text, /不存在或已过期/);
 
-    // 4. /provider list returns quick ActionsInteraction; /provider remove returns confirmation card
+    // 4. /provider uses item_list with global read-only badge, per-row actions, addPicker, and inline remove
     const providers = await service.handleChannelMessage(message("pr-1", "/provider"));
-    assert.equal(providers.interaction?.type, "actions");
-    assert.ok(providers.interaction.buttons.some((b) => b.action === "provider.auth.picker"));
+    assert.equal(providers.interaction?.type, "item_list");
+    assert.ok(providers.interaction.items.some((item) => item.title === "gw" && item.badge === "全局" && !item.actions));
+    assert.equal(providers.interaction.addPicker?.action, "provider.auth.select");
 
     const user = (await service.identity.resolveIdentityOrCreate("local", "test", "backend-test")).user;
     const prepared = await service.provider.prepareAuto(user.userId, "add", "my-custom", "https://api.example.com/v1", ["m1"]);
@@ -555,20 +605,46 @@ test("CommandService upgrades /scoped-models, /export, /import, and /provider in
       : prepared;
     await service.provider.commit(user.userId, draft.token);
 
-    const removePrompt = await service.handleChannelMessage(message("pr-2", "/provider remove my-custom"));
-    assert.equal(removePrompt.title, "确认删除供应商");
-    assert.equal(removePrompt.interaction?.type, "confirmation");
-    assert.equal(removePrompt.interaction.confirmAction, "provider.remove.confirm");
-    const removed = await service.handleChannelMessage({
+    const providersWithCustom = await service.handleChannelMessage(message("pr-custom", "/provider"));
+    assert.equal(providersWithCustom.interaction?.type, "item_list");
+    const customRow = providersWithCustom.interaction.items.find((item) => item.title === "my-custom");
+    assert.ok(customRow);
+    assert.ok(customRow.actions?.some((btn) => btn.action === "provider.remove.inline" && btn.confirm));
+
+    // Inline remove refreshes the item_list card in-place
+    const removedInline = await service.handleChannelMessage({
       type: "interaction",
       platform: "local",
       channelInstanceId: "test",
       platformUserId: "backend-test",
-      action: "provider.remove.confirm",
-      value: removePrompt.interaction.token,
+      action: "provider.remove.inline",
+      value: "my-custom",
     });
-    assert.equal(removed.title, "供应商已删除");
+    assert.equal(removedInline.interaction?.type, "item_list");
+    assert.match(removedInline.title ?? "", /已删除 my-custom/);
     assert.equal(await service.provider.get(user.userId, "my-custom"), undefined);
+
+    // Group scope disables login & addPicker proactively with DM-only reason
+    const groupProviders = await service.handleChannelMessage({
+      type: "text",
+      platform: "feishu",
+      channelInstanceId: "bot1",
+      platformUserId: "backend-test",
+      conversationScope: { kind: "group", id: "bot1\0oc_grp" },
+      text: "/init grpuser",
+    });
+    assert.equal(groupProviders.title, "初始化完成");
+    const groupList = await service.handleChannelMessage({
+      type: "text",
+      platform: "feishu",
+      channelInstanceId: "bot1",
+      platformUserId: "backend-test",
+      conversationScope: { kind: "group", id: "bot1\0oc_grp" },
+      text: "/provider",
+    });
+    assert.equal(groupList.interaction?.type, "item_list");
+    assert.equal(groupList.interaction.addPicker?.disabled, true);
+    assert.match(groupList.interaction.addPicker?.disabledReason ?? "", /私聊/);
   } finally {
     await service.shutdown();
     await rm(dataDir, { recursive: true, force: true });
@@ -710,8 +786,8 @@ test("IdentityService.resolveUserReference and CoreService.executeAsk enforce st
       thinking: "high",
       ephemeral: true,
     });
-    assert.equal(ok.title, "会话信息");
-    assert.match(ok.text, /内存会话/);
+    assert.equal(ok.title, "当前会话");
+    assert.match(ok.status?.detail ?? "", /内存会话/);
     assert.match(ok.text, /gw\/claude-sonnet-4-5/);
   } finally {
     await service.shutdown();
@@ -719,8 +795,8 @@ test("IdentityService.resolveUserReference and CoreService.executeAsk enforce st
   }
 });
 
-test("v0.1.11 UX polish: /init onboarding buttons, /help quick console, grouped /provider list, and chat.abort", async () => {
-  const dataDir = await mkdtemp(join(tmpdir(), "di-v0111-ux-test-"));
+test("v0.1.12 holistic UX: static /init & /help, compact /session, item_list /provider, and chat.abort", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "di-v0112-ux-test-"));
   const service = new PiService({ dataDir, sessionMode: "memory" });
   try {
     await service.admin.setCustomProvider({
@@ -732,7 +808,7 @@ test("v0.1.11 UX polish: /init onboarding buttons, /help quick console, grouped 
     await service.admin.setApiKey("gw", "sk-test");
     await service.admin.setDefaultModel("gw/gpt-6-luna");
 
-    // 1. /init shows current default model + quick onboarding buttons
+    // 1. /init shows current default model as a clean static reading card (no extra buttons)
     const initReply = await service.handleChannelMessage({
       type: "text",
       platform: "feishu",
@@ -744,13 +820,9 @@ test("v0.1.11 UX polish: /init onboarding buttons, /help quick console, grouped 
     assert.equal(initReply.title, "初始化完成");
     assert.match(initReply.text, /newbie.*已创建/);
     assert.match(initReply.text, /gw\/gpt-6-luna/);
-    assert.equal(initReply.interaction?.type, "actions");
-    assert.deepEqual(
-      initReply.interaction.buttons.map((b) => b.action),
-      ["model.picker", "command.help"],
-    );
+    assert.equal(initReply.interaction, undefined);
 
-    // 2. Clicking command.help returns /help with quick console buttons
+    // 2. /help renders all commands flat in 3 compact groups without extra buttons
     const helpReply = await service.handleChannelMessage({
       type: "interaction",
       platform: "feishu",
@@ -759,15 +831,12 @@ test("v0.1.11 UX polish: /init onboarding buttons, /help quick console, grouped 
       action: "command.help",
       value: "open",
     });
-    assert.equal(helpReply.title, "支持的命令");
+    assert.equal(helpReply.title, "全部命令");
     assert.match(helpReply.text, /对话历史节点/);
     assert.doesNotMatch(helpReply.text, /--confirm/);
-    assert.equal(helpReply.interaction?.type, "actions");
-    assert.ok(helpReply.interaction.buttons.some((b) => b.action === "model.picker"));
-    assert.ok(helpReply.interaction.buttons.some((b) => b.action === "session.info"));
-    assert.ok(helpReply.interaction.buttons.some((b) => b.action === "settings.open"));
+    assert.equal(helpReply.interaction, undefined);
 
-    // 3. Clicking session.info shows current model in 概况
+    // 3. /session shows compact key metrics and session footer
     const sessionReply = await service.handleChannelMessage({
       type: "interaction",
       platform: "feishu",
@@ -776,10 +845,10 @@ test("v0.1.11 UX polish: /init onboarding buttons, /help quick console, grouped 
       action: "session.info",
       value: "open",
     });
-    assert.equal(sessionReply.title, "会话信息");
+    assert.equal(sessionReply.title, "当前会话");
     assert.match(sessionReply.text, /模型：`gw\/gpt-6-luna`/);
 
-    // 4. /provider summarizes unconfigured built-ins instead of flooding the card
+    // 4. /provider renders global read-only badge + bottom addPicker instead of detached footer buttons
     const providerReply = await service.handleChannelMessage({
       type: "text",
       platform: "feishu",
@@ -787,7 +856,9 @@ test("v0.1.11 UX polish: /init onboarding buttons, /help quick console, grouped 
       platformUserId: "ou_newbie",
       text: "/provider",
     });
-    assert.match(providerReply.text, /另有 \d+ 个内置供应商可直接接入/);
+    assert.equal(providerReply.interaction?.type, "item_list");
+    assert.ok(providerReply.interaction.items.some((item) => item.title === "gw" && item.badge === "全局"));
+    assert.equal(providerReply.interaction.addPicker?.action, "provider.auth.select");
 
     // 5. Idle chat.abort returns clean non-suppressed message
     const abortIdle = await service.handleChannelMessage({

@@ -5,7 +5,6 @@
  * 渠道（飞书 Adapter、CLI）只与本类交互，不触碰底层组件。
  */
 import type {
-  ActionButton,
   ChannelInstanceProfile,
   ConversationScope,
   IncomingAttachment,
@@ -138,7 +137,13 @@ export class CoreService {
     this.fileDelivery = options.fileDelivery;
     this.provider = options.provider;
     this.chat = options.backend;
-    this.command = new CommandService(this.chat, this.userSpace, this.provider, this.fileDelivery);
+    this.command = new CommandService(
+      this.chat,
+      this.userSpace,
+      this.provider,
+      this.fileDelivery,
+      options.globalModels,
+    );
     this.admin = new AdminService(this.identity, options.globalModels, options.runtimeAdministration);
     this.resolveInstanceProfile = options.resolveInstanceProfile;
   }
@@ -198,22 +203,15 @@ export class CoreService {
             // 尚未配置全局模型时忽略，不阻断初始化
           }
         }
-        const quickButtons: ActionButton[] = [
-          ...(this.chat.capabilities.models.selection
-            ? [{ label: "切换模型", action: "model.picker", value: "open", style: "default" as const }]
-            : []),
-          { label: "查看常用命令", action: "command.help", value: "open", style: "default" as const },
-        ];
         return {
           title: "初始化完成",
           text: [
-            `账号 \`${initialized.identity.accountName}\` 已创建，直接发送消息即可开始对话。`,
+            `账号 \`${initialized.identity.accountName}\` 已创建，直接发消息即可对话。`,
             defaultModelText
-              ? `- 当前模型：\`${defaultModelText}\``
-              : "- 尚未配置默认模型，可联系管理员配置或发送 `/provider` 自行接入。",
+              ? `默认模型 \`${defaultModelText}\``
+              : "尚未配置默认模型，可联系管理员配置或发送 `/provider` 自行接入。",
           ].join("\n"),
           fallbackText: `账号 ${initialized.identity.accountName} 已创建，可以开始使用。`,
-          ...(quickButtons.length > 0 ? { interaction: { type: "actions" as const, buttons: quickButtons } } : {}),
         };
       } catch (error) {
         return {
@@ -396,13 +394,26 @@ export class CoreService {
       }
       case "session.import.confirm":
         return this.command.confirmPendingImport(user, value, conversationScope, preferredDefaultModel);
-      case "session.import.cancel":
+      case "session.import.cancel": {
+        const cancelledPath = this.command.cancelPendingImport(user.userId, value);
+        if (!cancelledPath) {
+          return { title: "导入会话", text: "导入确认请求不存在或已过期。" };
+        }
         return {
-          title: "导入会话",
-          text: this.command.cancelPendingImport(user.userId, value)
-            ? "已取消导入。"
-            : "导入确认请求不存在或已过期。",
+          title: "导入会话 · 已取消",
+          text: `\`${cancelledPath}\``,
+          fallbackText: "已取消导入。",
+          interaction: {
+            type: "confirmation",
+            confirmAction: "session.import.confirm",
+            cancelAction: "session.import.cancel",
+            token: value,
+            confirmLabel: "确认导入",
+            cancelLabel: "已取消",
+            disabled: true,
+          },
         };
+      }
       case "file.delivery.confirm": {
         try {
           await context?.onProgress?.({
@@ -411,10 +422,19 @@ export class CoreService {
           }).catch(() => undefined);
           const attachment = await this.fileDelivery.confirm(user.userId, value);
           return {
-            title: "发送文件",
-            text: `已发送：\`${attachment.name}\``,
+            title: "发送文件 · 已发送",
+            text: `\`${attachment.name}\``,
             fallbackText: `已发送：${attachment.name}`,
             attachments: [attachment],
+            interaction: {
+              type: "confirmation",
+              confirmAction: "file.delivery.confirm",
+              cancelAction: "file.delivery.cancel",
+              token: value,
+              confirmLabel: "已发送",
+              cancelLabel: "取消",
+              disabled: true,
+            },
           };
         } catch (error) {
           return {
@@ -423,13 +443,25 @@ export class CoreService {
           };
         }
       }
-      case "file.delivery.cancel":
+      case "file.delivery.cancel": {
+        const cancelled = this.fileDelivery.cancel(user.userId, value);
+        if (!cancelled) {
+          return { title: "发送文件", text: "文件发送请求不存在或已过期。" };
+        }
         return {
-          title: "发送文件",
-          text: this.fileDelivery.cancel(user.userId, value)
-            ? "已取消发送。"
-            : "文件发送请求不存在或已过期。",
+          title: "发送文件 · 已取消",
+          text: "已取消发送。",
+          interaction: {
+            type: "confirmation",
+            confirmAction: "file.delivery.confirm",
+            cancelAction: "file.delivery.cancel",
+            token: value,
+            confirmLabel: "发送文件",
+            cancelLabel: "已取消",
+            disabled: true,
+          },
         };
+      }
       case "thinking.picker":
         return execute("/thinking");
       case "thinking.select":
@@ -440,6 +472,17 @@ export class CoreService {
         const separator = value.lastIndexOf("|");
         if (separator <= 0) return { title: "不支持的操作", text: "设置参数无效。" };
         return execute(`/settings ${value.slice(0, separator)} ${value.slice(separator + 1)}`);
+      }
+      case "models.scope.save": {
+        let selected: string[];
+        try {
+          const parsed = JSON.parse(value) as unknown;
+          if (!Array.isArray(parsed)) throw new Error("not array");
+          selected = parsed.map((item) => String(item));
+        } catch {
+          return { title: "参数无效", text: "常用模型列表参数无效。" };
+        }
+        return this.command.applyScopedModelsBatch(user, selected, conversationScope, preferredDefaultModel);
       }
       case "models.scope.toggle":
         if (value.startsWith("__page__:")) return execute(`/scoped-models page ${value.slice(9)}`);
@@ -452,6 +495,12 @@ export class CoreService {
         return execute("/provider logout");
       case "provider.auth.select":
         return execute(`/provider auth ${value}`, context);
+      case "provider.logout.inline":
+        return this.command.handleProviderInlineLogout(user, value, conversationScope, preferredDefaultModel);
+      case "provider.remove.inline":
+        return this.command.handleProviderInlineRemove(user, value, conversationScope, preferredDefaultModel);
+      case "provider.reset.inline":
+        return this.command.handleProviderInlineReset(user, value, conversationScope, preferredDefaultModel);
       case "provider.logout.select":
         return execute(`/provider logout ${value}`);
       case "provider.logout.confirm":
@@ -584,7 +633,8 @@ export class CoreService {
         openedScope = true;
         const requested = input.model.trim();
         const configured = await this.command.execute(user, `/model ${requested}`, undefined, scope, undefined, input.ephemeral);
-        if (configured.title !== "模型已切换") {
+        const switched = Boolean(configured.title?.includes("已切换") || configured.title?.includes("已设为默认"));
+        if (!switched) {
           if (configured.interaction?.type === "picker" && configured.interaction.options.length > 0) {
             const candidates = configured.interaction.options.slice(0, 10).map((opt) => `- ${opt.value}`).join("\n");
             const suffix = configured.interaction.options.length > 10
@@ -592,7 +642,7 @@ export class CoreService {
               : "";
             throw new Error(`模型关键词 “${requested}” 匹配到多个模型，请指定完整 provider/model：\n${candidates}${suffix}`);
           }
-          throw new Error(configured.text);
+          throw new Error(configured.text || configured.fallbackText || "模型切换失败。");
         }
       }
 
@@ -600,8 +650,9 @@ export class CoreService {
         openedScope = true;
         const requested = input.thinking.trim();
         const configured = await this.command.execute(user, `/thinking ${requested}`, undefined, scope, undefined, input.ephemeral);
-        if (configured.title !== "思考等级已切换") {
-          throw new Error(configured.text);
+        const switched = Boolean(configured.title?.includes("已切换") || configured.title?.includes("已设为默认"));
+        if (!switched) {
+          throw new Error(configured.text || configured.fallbackText || "思考等级切换失败。");
         }
       }
 
@@ -659,7 +710,7 @@ export class CoreService {
       const stopInteraction = runtime.capabilities.conversation.abort
         ? {
             type: "actions" as const,
-            buttons: [{ label: "停止执行", action: "chat.abort", value: "abort", style: "default" as const }],
+            buttons: [{ label: "停止", action: "chat.abort", value: "abort", style: "default" as const }],
           }
         : undefined;
       const result = await runtime.executeShell(command, excludeFromContext, context?.onProgress
@@ -676,17 +727,16 @@ export class CoreService {
         result.output.trimEnd() || "（无输出）",
         result.truncated ? "[输出已截断]" : "",
       ].filter(Boolean).join("\n");
-      const contextTag = excludeFromContext ? "仅展示" : "已入上下文";
       const exitCode = result.exitCode ?? 0;
       return {
         title: excludeFromContext ? "Shell（不进入模型上下文）" : "Shell",
         text: formatTerminalBlock(command, rawOutput),
         fallbackText: rawOutput,
         status: result.cancelled
-          ? { state: "info", label: "已取消", detail: contextTag }
+          ? { state: "info", label: "已取消", ...(excludeFromContext ? { detail: "仅展示" } : {}) }
           : exitCode === 0
-            ? { state: "success", label: "已完成", detail: `退出 0 · ${contextTag}` }
-            : { state: "error", label: `退出 ${exitCode}`, detail: contextTag },
+            ? { state: "success", label: "已完成", ...(excludeFromContext ? { detail: "仅展示" } : {}) }
+            : { state: "error", label: `退出 ${exitCode}`, ...(excludeFromContext ? { detail: "仅展示" } : {}) },
       };
     } catch (error) {
       logOperationError("shell", user.userId, error);
@@ -716,7 +766,7 @@ export class CoreService {
       const stopInteraction = runtime.capabilities.conversation.abort
         ? {
             type: "actions" as const,
-            buttons: [{ label: "停止生成", action: "chat.abort", value: "abort", style: "default" as const }],
+            buttons: [{ label: "停止", action: "chat.abort", value: "abort", style: "default" as const }],
           }
         : undefined;
       const reply = await runtime.chat(
@@ -772,7 +822,7 @@ export class CoreService {
               confirmAction: "file.delivery.confirm",
               cancelAction: "file.delivery.cancel",
               token: reply.fileDelivery.token,
-              confirmLabel: "确认发送",
+              confirmLabel: "发送文件",
               cancelLabel: "取消",
               confirmTitle: "确认发送文件",
               confirmText: "确认将此文件发送到当前会话？",

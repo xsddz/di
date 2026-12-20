@@ -41,6 +41,7 @@ export class PiUserAgentRuntime implements UserAgentRuntime {
   setSafeSetting(key: SafeSettingKey, enabled: boolean): Promise<SafeSettingsInfo> { this.active(); return this.backend.setSafeSetting(this.runtimeKey, key, enabled); }
   getModelScope(): Promise<ModelScopeInfo> { this.active(); return this.backend.getModelScope(this.runtimeKey); }
   toggleScopedModel(provider: string, modelId: string): Promise<ModelScopeInfo> { this.active(); return this.backend.toggleScopedModel(this.runtimeKey, provider, modelId); }
+  setModelScope(modelRefs: string[], persist: boolean): Promise<ModelScopeInfo> { this.active(); return this.backend.setModelScope(this.runtimeKey, modelRefs, persist); }
   saveModelScope(): Promise<ModelScopeInfo> { this.active(); return this.backend.saveModelScope(this.runtimeKey); }
   resetModelScope(persist: boolean): Promise<ModelScopeInfo> { this.active(); return this.backend.resetModelScope(this.runtimeKey, persist); }
   listModels(): Promise<ModelInfo[]> { this.active(); return this.backend.listModels(this.runtimeKey); }

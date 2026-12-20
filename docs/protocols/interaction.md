@@ -23,7 +23,29 @@ interface IncomingInteraction {
 ```
 
 ```ts
-type MessageInteraction = PickerInteraction | ConfirmationInteraction | ActionsInteraction;
+type MessageInteraction =
+  | PickerInteraction
+  | MultiPickerInteraction
+  | ConfirmationInteraction
+  | ActionsInteraction
+  | TogglesInteraction
+  | ItemListInteraction;
+
+interface ActionConfirm {
+  title: string;
+  text: string;
+}
+
+interface ActionButton {
+  label: string;
+  action: string;
+  value: string;
+  style?: "primary" | "default" | "danger";
+  /** 可选原生二次确认框（用于行内删除、退出等副作用操作）。 */
+  confirm?: ActionConfirm;
+  disabled?: boolean;
+  disabledReason?: string;
+}
 
 interface PickerInteraction {
   type: "picker";
@@ -31,8 +53,22 @@ interface PickerInteraction {
   placeholder: string;
   options: Array<{ label: string; value: string }>;
   selectedValue?: string;
-  /** 可选底部操作按钮（如翻页、保存、重置），渲染在下拉选择器正下方，与 options 语义解耦。 */
+  /** 可选底部操作按钮（如设为默认、摘要确认），与 options 语义解耦。 */
   actions?: ActionButton[];
+  disabled?: boolean;
+  disabledReason?: string;
+}
+
+interface MultiPickerInteraction {
+  type: "multi_picker";
+  action: string;
+  placeholder: string;
+  options: Array<{ label: string; value: string }>;
+  selectedValues: string[];
+  submitLabel: string;
+  actions?: ActionButton[];
+  disabled?: boolean;
+  disabledReason?: string;
 }
 
 interface ConfirmationInteraction {
@@ -42,18 +78,43 @@ interface ConfirmationInteraction {
   token: string;
   confirmLabel: string;
   cancelLabel: string;
-}
-
-interface ActionButton {
-  label: string;
-  action: string;
-  value: string;
-  style?: "primary" | "default" | "danger";
+  confirmTitle?: string;
+  confirmText?: string;
+  disabled?: boolean;
+  disabledReason?: string;
 }
 
 interface ActionsInteraction {
   type: "actions";
   buttons: ActionButton[];
+}
+
+interface ToggleOption {
+  label: string;
+  checked: boolean;
+  action: string;
+  checkedValue: string;
+  uncheckedValue: string;
+  disabled?: boolean;
+  disabledReason?: string;
+}
+
+interface TogglesInteraction {
+  type: "toggles";
+  items: ToggleOption[];
+}
+
+interface ItemListEntry {
+  title: string;
+  subtitle?: string;
+  badge?: string;
+  actions?: ActionButton[];
+}
+
+interface ItemListInteraction {
+  type: "item_list";
+  items: ItemListEntry[];
+  addPicker?: Omit<PickerInteraction, "type" | "actions">;
 }
 ```
 
@@ -80,7 +141,8 @@ interface ActionsInteraction {
 | `thinking.picker` | `"open"` | 无 | 重新展开 `/thinking` 选择卡片 |
 | `thinking.select` | backend 支持的 level | 当前 session | 切换当前思考等级；附带快捷设为默认按钮 |
 | `thinking.select.default` | backend 支持的 level | 持久化设置 | 切换并保存个人默认思考等级 |
-| `models.scope.toggle` | `provider/modelId`、`__page__:N`、`__save__`、`__reset_save__` | runtime / 持久化设置 | 切换、翻页、保存或恢复模型作用域 |
+| `models.scope.save` | JSON 字符串数组（`provider/modelId[]`） | runtime + 持久化设置 | 通过原生多选一次性保存常用模型集合并返回锁定快照 |
+| `models.scope.toggle` | `provider/modelId`、`__page__:N`、`__save__`、`__reset_save__` | runtime / 持久化设置 | 单项切换、翻页、保存或恢复全部模型作用域 |
 
 ### 3.2 Session 与快捷控制台
 
@@ -110,7 +172,8 @@ interface ActionsInteraction {
 |--------|-------|--------|------|
 | `provider.auth.picker` | `"open"` | 无 | 从 `/provider` 列表快捷打开供应商认证选择卡片 |
 | `provider.logout.picker` | `"open"` | 无 | 从 `/provider` 列表快捷打开退出登录选择卡片 |
-| `provider.auth.select` | provider ID | 认证流程 | 统一供应商入口中选择要认证的供应商，调用 backend login |
+| `provider.auth.select` | provider ID | 认证流程 | 统一供应商入口（行内登录按钮或底部接入下拉）中选择要认证的供应商，调用 backend login |
+| `provider.logout.inline` | provider ID | 删除用户凭据 | 行内退出按钮（自带原生 confirm）触发退出并原地刷新 `/provider` 列表 |
 | `provider.logout.select` | provider ID | 无，进入确认 | 选择当前用户已保存凭据 |
 | `provider.logout.confirm` | provider ID | 删除用户凭据 | 调用 backend logout |
 | `provider.logout.cancel` | provider ID | 无 | 取消退出登录 |
@@ -124,8 +187,10 @@ interface ActionsInteraction {
 | `provider.protocol` | `<token>|<protocol-alias>` | 更新临时草案 | 自定义端点无法判断时选择兼容协议 |
 | `provider.save` | 一次性 proposal token | 写用户 models 配置 | 确认保存供应商定义 |
 | `provider.cancel` | 一次性 proposal token | 失效草案 | 取消保存 |
+| `provider.remove.inline` | provider ID | 删除用户 models 配置 | 行内删除按钮（自带原生 confirm）删除自定义供应商并原地刷新 `/provider` 列表 |
 | `provider.remove.confirm` | provider ID | 删除用户 models 配置 | 确认删除用户自定义供应商 |
 | `provider.remove.cancel` | provider ID | 无 | 取消删除供应商 |
+| `provider.reset.inline` | provider ID | 删除用户级覆盖 | 行内重置按钮（自带原生 confirm）恢复内置默认并原地刷新 `/provider` 列表 |
 | `provider.reset.confirm` | provider ID | 删除用户级覆盖 | 确认重置内置供应商用户覆盖 |
 | `provider.reset.cancel` | provider ID | 无 | 取消重置供应商 |
 

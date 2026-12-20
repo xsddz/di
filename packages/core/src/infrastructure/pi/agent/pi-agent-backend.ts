@@ -947,6 +947,43 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
     return this.getModelScope(userId);
   }
 
+  /** 批量设置当前模型作用域并按需持久化；用于原生多选控件一次性保存。 */
+  async setModelScope(userId: string, modelRefs: string[], persist: boolean): Promise<ModelScopeInfo> {
+    await this.enqueueForUser(userId, async () => {
+      const entry = await this.getEntry(userId);
+      const session = this.session(entry);
+      const { modelRuntime, settingsManager } = entry.runtime.services;
+      const allModels = [...modelRuntime.getAvailableSnapshot()];
+      const validIds = new Set(allModels.map((model) => `${model.provider}/${model.id}`));
+      const selected = [...new Set(modelRefs.map((ref) => ref.trim()).filter((ref) => validIds.has(ref)))];
+      if (selected.length === 0) {
+        throw new Error("至少需要保留一个模型；如需恢复全部模型，请点击「恢复全部」。");
+      }
+      if (selected.length === allModels.length) {
+        session.setScopedModels([]);
+        if (persist) {
+          settingsManager.setEnabledModels(undefined);
+          await settingsManager.flush();
+        }
+      } else {
+        const resolved = await resolveModelScopeWithDiagnostics(selected, modelRuntime);
+        session.setScopedModels(resolved.scopedModels.map((item) => ({
+          model: item.model,
+          thinkingLevel: item.thinkingLevel,
+        })));
+        if (persist) {
+          const patterns = resolved.scopedModels.map((item) =>
+            `${item.model.provider}/${item.model.id}${item.thinkingLevel ? `:${item.thinkingLevel}` : ""}`,
+          );
+          settingsManager.setEnabledModels(patterns);
+          await settingsManager.flush();
+        }
+      }
+      entry.lastAccess = Date.now();
+    });
+    return this.getModelScope(userId);
+  }
+
   /** 等价于 pi scoped-models 选择器 onPersist。 */
   async saveModelScope(userId: string): Promise<ModelScopeInfo> {
     await this.enqueueForUser(userId, async () => {

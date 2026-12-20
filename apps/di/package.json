@@ -1,6 +1,6 @@
 {
   "name": "@di/app",
-  "version": "0.1.11",
+  "version": "0.1.12",
   "description": "DI CLI, daemon and channel adapters (CLI & Feishu)",
   "repository": {
     "type": "git",

@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildFeishuCard, buildPendingCard, buildRequestInputCard, buildSecretInputCard, MAX_CARD_MARKDOWN_CHARS, splitOutgoingMessage } from "../src/channels/feishu/card-renderer.js";
+import {
+  buildFeishuCard,
+  buildPendingCard,
+  buildRequestInputCard,
+  buildSecretInputCard,
+  hasActiveInteractiveControls,
+  MAX_CARD_MARKDOWN_CHARS,
+  splitOutgoingMessage,
+} from "../src/channels/feishu/card-renderer.js";
 
 test("Feishu final replies split without losing text and keep controls on the last card", () => {
   const text = `${"a".repeat(MAX_CARD_MARKDOWN_CHARS - 100)}\n\n${"b".repeat(500)}`;
@@ -209,17 +217,36 @@ test("Feishu fence-aware splitting preserves code blocks across cards and pendin
     text: "正在执行命令…",
     label: "执行中",
     abortable: true,
-    stopLabel: "停止执行",
-  }) as { body: { elements: Array<{ tag: string; content?: string; text?: { content: string }; columns?: Array<{ elements: Array<{ text: { content: string }; behaviors: Array<{ value: { action: string; value: string } }> }> }> }> } };
+    stopLabel: "停止",
+  }) as {
+    body: {
+      elements: Array<{
+        tag: string;
+        content?: string;
+        columns?: Array<{
+          elements: Array<{
+            tag: string;
+            element_id?: string;
+            type?: string;
+            size?: string;
+            text?: { content: string };
+            behaviors?: Array<{ value: { action: string; value: string } }>;
+          }>;
+        }>;
+      }>;
+    };
+  };
   assert.equal(shellPending.body.elements[0]?.content, "正在执行命令…");
-  const stopRow = shellPending.body.elements.find((el) => el.tag === "column_set");
-  assert.equal(stopRow?.columns?.[0]?.elements[0]?.text.content, "停止执行");
-  assert.deepEqual(stopRow?.columns?.[0]?.elements[0]?.behaviors[0]?.value, {
+  const footerRow = shellPending.body.elements.find((el) => el.tag === "column_set");
+  assert.equal(footerRow?.columns?.[0]?.elements[0]?.text?.content, "执行中");
+  assert.equal(footerRow?.columns?.[1]?.elements[0]?.element_id, "di_stop");
+  assert.equal(footerRow?.columns?.[1]?.elements[0]?.type, "text");
+  assert.equal(footerRow?.columns?.[1]?.elements[0]?.size, "small");
+  assert.equal(footerRow?.columns?.[1]?.elements[0]?.text?.content, "停止");
+  assert.deepEqual(footerRow?.columns?.[1]?.elements[0]?.behaviors?.[0]?.value, {
     action: "chat.abort",
     value: "abort",
   });
-  const statusDiv = shellPending.body.elements.find((el) => el.tag === "div");
-  assert.equal(statusDiv?.text?.content, "执行中");
 
   const compactPending = buildPendingCard({
     text: "正在压缩会话上下文…",
@@ -238,4 +265,162 @@ test("Feishu fence-aware splitting preserves code blocks across cards and pendin
   assert.equal(authSecret.body.elements[0]?.text?.content, "OpenAI API Key");
   assert.equal(authSecret.body.elements[0]?.text?.text_size, "notation");
   assert.equal(authSecret.body.elements[0]?.text?.text_color, "grey");
+});
+
+test("Feishu Card 2.0 renders toggles, item_list, multi_picker, and native disabled freezing strictly", () => {
+  // 1. Toggles -> native checker rows without empty markdown block
+  const togglesMsg = {
+    title: "个人设置",
+    text: "",
+    interaction: {
+      type: "toggles" as const,
+      items: [
+        { label: "自动压缩上下文", checked: true, action: "settings.toggle", checkedValue: "autoCompact|on", uncheckedValue: "autoCompact|off" },
+        { label: "允许发送图片给模型", checked: false, action: "settings.toggle", checkedValue: "blockImages|off", uncheckedValue: "blockImages|on" },
+      ],
+    },
+  };
+  assert.equal(hasActiveInteractiveControls(togglesMsg), true);
+  const togglesCard = buildFeishuCard(togglesMsg) as {
+    body: { elements: Array<{ tag: string; checked?: boolean; checked_style?: { show_strikethrough?: boolean }; behaviors?: Array<{ value: Record<string, string> }> }> };
+  };
+  assert.equal(togglesCard.body.elements.some((el) => el.tag === "markdown"), false);
+  const checkers = togglesCard.body.elements.filter((el) => el.tag === "checker");
+  assert.equal(checkers.length, 2);
+  assert.equal(checkers[0]?.checked, true);
+  assert.equal(checkers[0]?.checked_style?.show_strikethrough, false);
+  assert.equal(checkers[1]?.behaviors?.[0]?.value.checkedValue, "blockImages|off");
+  assert.equal(checkers[1]?.behaviors?.[0]?.value.nextValue, "blockImages|off");
+
+  // Freezing toggles applies disabled + disabled_tips to every checker
+  const frozenToggles = buildFeishuCard(togglesMsg, undefined, { disabled: true, disabledTip: "对话已继续" }) as {
+    body: { elements: Array<{ tag: string; disabled?: boolean; disabled_tips?: { content: string }; behaviors?: unknown }> };
+  };
+  const frozenCheckers = frozenToggles.body.elements.filter((el) => el.tag === "checker");
+  assert.ok(frozenCheckers.every((c) => c.disabled === true && c.disabled_tips?.content === "对话已继续" && c.behaviors === undefined));
+
+  // 2. item_list -> per-row column_set with inline confirm buttons, global badge, and bottom addPicker
+  const itemListMsg = {
+    title: "供应商管理",
+    text: "",
+    interaction: {
+      type: "item_list" as const,
+      items: [
+        { title: "my-proxy", subtitle: "30 模型 · 管理员配置", badge: "全局" },
+        {
+          title: "openai",
+          subtitle: "API Key · 已认证",
+          actions: [
+            {
+              label: "退出",
+              action: "provider.logout.inline",
+              value: "openai",
+              style: "default" as const,
+              confirm: { title: "确认退出登录", text: "删除已保存的 OpenAI 个人凭据？" },
+            },
+          ],
+        },
+        {
+          title: "local-vllm",
+          subtitle: "2 模型 · 未认证",
+          actions: [
+            { label: "登录", action: "provider.auth.select", value: "local-vllm", style: "primary" as const, disabled: true, disabledReason: "请在机器人私聊中认证" },
+            { label: "删除", action: "provider.remove.inline", value: "local-vllm", style: "danger" as const },
+          ],
+        },
+      ],
+      addPicker: {
+        action: "provider.auth.select",
+        placeholder: "接入其他内置供应商…",
+        options: [{ label: "Anthropic · API Key", value: "anthropic" }],
+        disabled: true,
+        disabledReason: "请在机器人私聊中认证",
+      },
+    },
+  };
+  assert.equal(hasActiveInteractiveControls(itemListMsg), true);
+  const itemListCard = buildFeishuCard(itemListMsg) as {
+    body: { elements: Array<Record<string, unknown>> };
+  };
+  const rows = itemListCard.body.elements.filter((el) => el.tag === "column_set");
+  assert.equal(rows.length, 3);
+  const addSelect = itemListCard.body.elements.find((el) => el.tag === "select_static");
+  assert.equal(addSelect?.disabled, true);
+  // Strict Card JSON 2.0: never emit disabled_tips on select_static
+  assert.equal("disabled_tips" in (addSelect ?? {}), false);
+  const serializedItemList = JSON.stringify(itemListCard);
+  assert.match(serializedItemList, /确认退出登录/);
+  assert.match(serializedItemList, /请在机器人私聊中认证/);
+
+  // 3. multi_picker -> form + multi_select_static (submit button omits behaviors per JSON 2.0 spec)
+  const multiMsg = {
+    title: "常用模型（2/3）",
+    text: "",
+    interaction: {
+      type: "multi_picker" as const,
+      action: "models.scope.save",
+      placeholder: "选择常用模型（可多选）",
+      options: [
+        { label: "[gw] gpt-6-luna", value: "gw/gpt-6-luna" },
+        { label: "[gw] claude-sonnet-4-5", value: "gw/claude-sonnet-4-5" },
+      ],
+      selectedValues: ["gw/gpt-6-luna"],
+      submitLabel: "保存",
+      actions: [{ label: "恢复全部", action: "models.scope.toggle", value: "__reset_save__", style: "default" as const }],
+    },
+  };
+  const multiCard = buildFeishuCard(multiMsg) as {
+    body: { elements: Array<{ tag: string; elements?: Array<Record<string, unknown>> }> };
+  };
+  const form = multiCard.body.elements.find((el) => el.tag === "form");
+  assert.ok(form);
+  const multiSelect = form?.elements?.find((el) => el.tag === "multi_select_static");
+  assert.deepEqual(multiSelect?.selected_values, ["gw/gpt-6-luna"]);
+  const submitBtn = form?.elements?.find((el) => el.tag === "button");
+  assert.equal(submitBtn?.form_action_type, "submit");
+  assert.equal("behaviors" in (submitBtn ?? {}), false);
+
+  // Freezing multi_picker disables multi_select_static without invalid disabled_tips
+  const frozenMulti = buildFeishuCard(multiMsg, undefined, { disabled: true }) as {
+    body: { elements: Array<{ tag: string; elements?: Array<Record<string, unknown>> }> };
+  };
+  const frozenForm = frozenMulti.body.elements.find((el) => el.tag === "form");
+  const frozenMs = frozenForm?.elements?.find((el) => el.tag === "multi_select_static");
+  assert.equal(frozenMs?.disabled, true);
+  assert.equal("disabled_tips" in (frozenMs ?? {}), false);
+
+  // 4. Locked confirmation & disabled secret card
+  assert.equal(
+    hasActiveInteractiveControls({
+      title: "发送文件 · 已发送",
+      text: "`a.pdf`",
+      interaction: {
+        type: "confirmation",
+        confirmAction: "file.delivery.confirm",
+        cancelAction: "file.delivery.cancel",
+        token: "t",
+        confirmLabel: "已发送",
+        cancelLabel: "取消",
+        disabled: true,
+      },
+    }),
+    false,
+  );
+  const frozenSecret = JSON.stringify(
+    buildSecretInputCard(
+      { purpose: "api_key", providerId: "openai", title: "OpenAI API Key", message: "Enter key" },
+      { disabled: true, statusNote: "已完成", submitLabel: "已保存" },
+    ),
+  );
+  assert.match(frozenSecret, /"disabled":true/);
+  assert.match(frozenSecret, /已保存/);
+
+  // 5. Failed shell status renders in red
+  const errShell = buildFeishuCard(
+    { title: "Shell", text: "```text\n$ false\n```", status: { state: "error", label: "退出 1" } },
+    700,
+  ) as { body: { elements: Array<{ tag: string; text?: { content: string; text_color?: string } }> } };
+  const errFooter = errShell.body.elements.find((el) => el.tag === "div");
+  assert.equal(errFooter?.text?.content, "退出 1 · 0.7s");
+  assert.equal(errFooter?.text?.text_color, "red");
 });

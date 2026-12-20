@@ -64,9 +64,15 @@ export type {
   MessageStatusState,
   MessageInteraction,
   PickerInteraction,
+  MultiPickerInteraction,
   ConfirmationInteraction,
   ActionsInteraction,
+  TogglesInteraction,
+  ToggleOption,
+  ItemListInteraction,
+  ItemListEntry,
   ActionButton,
+  ActionConfirm,
   PickerOption,
 } from "./ports/platform/types.js";
 export { IdentityService, type UserRecord, type IdentityRecord, type OsUserBinding } from "./domain/identity/identity-service.js";

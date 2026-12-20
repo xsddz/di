@@ -300,6 +300,13 @@ export async function runPiWorker(options: RunPiWorkerOptions = {}): Promise<voi
         return runtime.getModelScope();
       case "runtime.toggleScopedModel":
         return runtime.toggleScopedModel(String(p.provider ?? ""), String(p.modelId ?? ""));
+      case "runtime.setModelScope": {
+        const refs = Array.isArray(p.modelRefs) ? p.modelRefs.map((item) => String(item)) : [];
+        if (runtime.setModelScope) {
+          return runtime.setModelScope(refs, Boolean(p.persist));
+        }
+        throw new Error("当前 Agent runtime 不支持批量保存常用模型。");
+      }
       case "runtime.saveModelScope":
         return runtime.saveModelScope();
       case "runtime.resetModelScope":

@@ -357,6 +357,10 @@ class RemoteUserAgentRuntime implements UserAgentRuntime {
     return this.call("runtime.toggleScopedModel", { provider, modelId });
   }
 
+  setModelScope(modelRefs: string[], persist: boolean): Promise<ModelScopeInfo> {
+    return this.call("runtime.setModelScope", { modelRefs, persist });
+  }
+
   saveModelScope(): Promise<ModelScopeInfo> {
     return this.call("runtime.saveModelScope");
   }

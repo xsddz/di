@@ -119,7 +119,9 @@ test("runtime recovers when persisted user default model is removed and refreshe
     );
 
     const first = await service.handleUserMessage(user, "/model");
-    assert.match(first.text, /p1\/m1/);
+    assert.equal(first.interaction?.type, "picker");
+    assert.equal(first.interaction.selectedValue, "p1/m1");
+    assert.match(first.fallbackText ?? first.text, /p1\/m1/);
 
     // Now update global config externally while runtime is cached in service
     const externalAdmin = new PiService({ dataDir });
@@ -217,7 +219,9 @@ test("channel instance profiles customize default model, system prompt, tools an
       platformUserId: "ou_u1",
       text: "/model",
     });
-    assert.match(defaultModelRes.text, /当前模型：`?p1\/m1`?/);
+    assert.equal(defaultModelRes.interaction?.type, "picker");
+    assert.equal(defaultModelRes.interaction.selectedValue, "p1/m1");
+    assert.match(defaultModelRes.fallbackText ?? defaultModelRes.text, /当前模型：p1\/m1/);
 
     // 2. Initialize user on reviewer bot -> gets reviewer profile (p1/m2, APPEND_SYSTEM.md, defaultTools, template files)
     await service.handleChannelMessage({
@@ -234,7 +238,9 @@ test("channel instance profiles customize default model, system prompt, tools an
       platformUserId: "ou_u1",
       text: "/model",
     });
-    assert.match(reviewerModelRes.text, /当前模型：`?p1\/m2`?/);
+    assert.equal(reviewerModelRes.interaction?.type, "picker");
+    assert.equal(reviewerModelRes.interaction.selectedValue, "p1/m2");
+    assert.match(reviewerModelRes.fallbackText ?? reviewerModelRes.text, /当前模型：p1\/m2/);
 
     const reviewerIdentity = await service.identity.resolveIdentityOrCreate("feishu", "reviewer", "ou_u1");
     const agentDir = service.userSpace.agentDir(reviewerIdentity.user.userId);

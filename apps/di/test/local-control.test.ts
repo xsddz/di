@@ -238,7 +238,8 @@ test("LocalControlServer honors --no-session ephemeral mode and strict --model c
       ephemeral: true,
     });
     assert.equal(ephemeralRes.handled, true);
-    assert.match(ephemeralRes.message.text, /内存会话/);
+    assert.match(ephemeralRes.message.status?.detail ?? "", /内存会话/);
+    assert.match(ephemeralRes.message.text, /gw\/gpt-5-mini/);
     assert.deepEqual(await findJsonl(dataDir), []);
 
     await assert.rejects(
