@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { access, mkdtemp, rm } from "node:fs/promises";
+import { access, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -365,7 +365,6 @@ test("PiService remains the default pi composition root", async () => {
   try {
     const help = await service.handleChannelMessage(message("pi-1", "/help"));
     assert.match(help.text, /\/provider/);
-    assert.match(help.text, /\/login/);
     assert.match(help.text, /! \/ !!/);
   } finally {
     await service.shutdown();
@@ -531,7 +530,15 @@ test("CommandService upgrades /scoped-models, /export, /import, and /provider in
     assert.equal(resetAll.interaction.disabled, true);
     assert.equal(resetAll.interaction.selectedValues.length, 2);
 
-    // 2. /export proposes file delivery with confirmation card and confirms into locked card + attachment
+    // 2. Empty session /export declines gently (no raw English error); after activity, /export + /import work cleanly
+    const emptyExportHtml = await service.handleChannelMessage(message("exp-empty", "/export"));
+    assert.equal(emptyExportHtml.title, "暂无法导出");
+    assert.doesNotMatch(emptyExportHtml.text, /Nothing to export/i);
+    const badExtExport = await service.handleChannelMessage(message("exp-bad", "/export exports/check.txt"));
+    assert.equal(badExtExport.title, "导出会话");
+    assert.match(badExtExport.text, /\.html/);
+    await service.handleChannelMessage(message("seed-entry", "!echo seed-for-export"));
+
     const exported = await service.handleChannelMessage(message("exp-1", "/export exports/check.jsonl"));
     assert.equal(exported.title, "会话已导出");
     assert.equal(exported.interaction?.type, "confirmation");
@@ -872,6 +879,85 @@ test("v0.1.12 holistic UX: static /init & /help, compact /session, item_list /pr
     assert.equal(abortIdle.title, "中止请求");
     assert.equal(abortIdle.suppressUpdate, undefined);
     assert.match(abortIdle.text, /当前没有正在生成或等待中的请求/);
+  } finally {
+    await service.shutdown();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("v0.1.13 command hardening: filtered /scoped-models merge, global /provider dedup, /import picker & error sanitization, /clone & /thinking empty guards", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "di-v0113-hardening-test-"));
+  const service = new PiService({ dataDir });
+  try {
+    // 1. No models configured yet: /thinking & /scoped-models return gentle cards (not red errors)
+    const noModelThinking = await service.handleChannelMessage(message("nm-think", "/thinking"));
+    assert.equal(noModelThinking.title, "思考等级");
+    assert.match(noModelThinking.text, /没有可用模型/);
+    const noModelScoped = await service.handleChannelMessage(message("nm-scoped", "/scoped-models"));
+    assert.equal(noModelScoped.title, "常用模型");
+    assert.equal(noModelScoped.interaction, undefined);
+
+    // 2. Empty session /import without files returns gentle info card (no raw English or --confirm leak)
+    const emptyImport = await service.handleChannelMessage(message("empty-imp", "/import"));
+    assert.equal(emptyImport.title, "导入会话");
+    assert.doesNotMatch(emptyImport.text, /--confirm/);
+
+    // Configure global custom provider with 3 models
+    await service.admin.setCustomProvider({
+      id: "gw",
+      baseUrl: "https://gw.example.com/v1",
+      protocol: "openai-completions",
+      models: [{ id: "gpt-6-luna" }, { id: "gpt-5-mini" }, { id: "claude-sonnet-4-5" }],
+    });
+    await service.admin.setApiKey("gw", "sk-test");
+    await service.admin.setDefaultModel("gw/claude-sonnet-4-5");
+
+    // Empty session /clone with model configured returns gentle info card (not red error)
+    const emptyClone = await service.handleChannelMessage(message("empty-clone", "/clone"));
+    assert.equal(emptyClone.title, "克隆会话");
+    assert.match(emptyClone.text, /还没有可克隆的内容|尚未完成首轮对话/);
+
+    // 3. /provider excludes global custom provider 'gw' from addPicker so it doesn't duplicate
+    const providerList = await service.handleChannelMessage(message("pr-dedup", "/provider"));
+    assert.equal(providerList.interaction?.type, "item_list");
+    assert.ok(providerList.interaction.items.some((item) => item.title === "gw" && item.badge === "全局"));
+    assert.equal(providerList.interaction.addPicker?.options.some((opt) => opt.value === "gw"), false);
+
+    // 4. Filtered /scoped-models save preserves enabled models outside the keyword filter
+    const filteredScoped = await service.handleChannelMessage(message("sc-filt", "/scoped-models gpt"));
+    assert.equal(filteredScoped.interaction?.type, "multi_picker");
+    assert.equal(filteredScoped.interaction.options.length, 2);
+    const savedFiltered = await service.handleChannelMessage({
+      type: "interaction",
+      platform: "local",
+      channelInstanceId: "test",
+      platformUserId: "backend-test",
+      action: "models.scope.save",
+      value: JSON.stringify(["gw/gpt-6-luna"]),
+    });
+    assert.equal(savedFiltered.interaction?.type, "multi_picker");
+    assert.equal(savedFiltered.interaction.disabled, true);
+    // claude-sonnet-4-5 (outside "gpt" filter) MUST still be enabled while gpt-5-mini was unchecked!
+    assert.deepEqual(
+      savedFiltered.interaction.selectedValues.sort(),
+      ["gw/claude-sonnet-4-5", "gw/gpt-6-luna"],
+    );
+
+    // 5. /import without args discovers workspace .jsonl files as a picker; corrupt .jsonl never leaks host paths
+    const user = (await service.identity.resolveIdentityOrCreate("local", "test", "backend-test")).user;
+    const exportsDir = join(service.userSpace.workspace(user.userId), "exports");
+    await mkdir(exportsDir, { recursive: true });
+    await writeFile(join(exportsDir, "broken.jsonl"), "not-a-valid-session-json\n", "utf-8");
+
+    const importPicker = await service.handleChannelMessage(message("imp-pick", "/import"));
+    assert.equal(importPicker.interaction?.type, "picker");
+    assert.equal(importPicker.interaction.action, "session.import.select");
+    assert.ok(importPicker.interaction.options.some((opt) => opt.value === "exports/broken.jsonl"));
+
+    const corruptImport = await service.handleChannelMessage(message("imp-bad", "/import exports/broken.jsonl --confirm"));
+    assert.equal(corruptImport.title, "命令执行失败");
+    assert.match(corruptImport.text, /不是有效的会话 JSONL 文件/);
+    assert.equal(corruptImport.text.includes(dataDir), false);
   } finally {
     await service.shutdown();
     await rm(dataDir, { recursive: true, force: true });

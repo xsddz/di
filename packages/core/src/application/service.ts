@@ -255,6 +255,7 @@ export class CoreService {
     conversationScope?: ConversationScope,
     preferredDefaultModel?: string,
     ephemeral?: boolean,
+    freshSession?: boolean,
   ): Promise<OutgoingMessage> {
     if (attachments.length === 0) return { title: "附件处理失败", text: "消息中没有可用附件。" };
     if (attachments.length > MAX_ATTACHMENTS) {
@@ -311,7 +312,7 @@ export class CoreService {
         mimeType: item.attachment.mimeType,
       }));
 
-    return this.handleChat(user, prompt, context, images, false, conversationScope, preferredDefaultModel, ephemeral);
+    return this.handleChat(user, prompt, context, images, false, conversationScope, preferredDefaultModel, ephemeral, freshSession);
   }
 
   private safeAttachmentName(name: string, type: "image" | "file"): string {
@@ -392,6 +393,8 @@ export class CoreService {
         const mode = value.slice(separator + 1);
         return execute(`/tree ${entryId} ${mode}`, context);
       }
+      case "session.import.select":
+        return execute(`/import ${value}`);
       case "session.import.confirm":
         return this.command.confirmPendingImport(user, value, conversationScope, preferredDefaultModel);
       case "session.import.cancel": {
@@ -540,6 +543,7 @@ export class CoreService {
     conversationScope?: ConversationScope,
     preferredDefaultModel?: string,
     ephemeral?: boolean,
+    freshSession?: boolean,
   ): Promise<OutgoingMessage> {
     const trimmed = text.trim();
     if (!trimmed) {
@@ -548,7 +552,7 @@ export class CoreService {
 
     // pi 直接 Shell：! 把结果加入后续模型上下文，!! 记录但从模型上下文排除。
     if (trimmed.startsWith("!") && (trimmed.startsWith("!!") ? trimmed.slice(2) : trimmed.slice(1)).trim()) {
-      return this.handleDirectShell(user, trimmed, context, conversationScope, preferredDefaultModel, ephemeral);
+      return this.handleDirectShell(user, trimmed, context, conversationScope, preferredDefaultModel, ephemeral, freshSession);
     }
 
     // 管理命令：需要管理员身份
@@ -572,7 +576,7 @@ export class CoreService {
     if (this.command.isCommand(trimmed)) {
       try {
         if (this.command.hasCommand(trimmed)) {
-          return await this.command.execute(user, trimmed, context, conversationScope, preferredDefaultModel, ephemeral);
+          return await this.command.execute(user, trimmed, context, conversationScope, preferredDefaultModel, ephemeral, freshSession);
         }
         const body = trimmed.slice(1);
         const commandName = (body.includes(" ") ? body.slice(0, body.indexOf(" ")) : body).toLowerCase();
@@ -583,9 +587,10 @@ export class CoreService {
           conversationScope,
           preferredDefaultModel,
           ephemeral,
+          freshSession,
         });
         if (await runtime.hasResourceCommand(commandName)) {
-          return this.handleChat(user, trimmed, context, undefined, true, conversationScope, preferredDefaultModel, ephemeral);
+          return this.handleChat(user, trimmed, context, undefined, true, conversationScope, preferredDefaultModel, ephemeral, freshSession);
         }
         return {
           title: "未知命令",
@@ -600,7 +605,7 @@ export class CoreService {
       }
     }
 
-    return this.handleChat(user, trimmed, context, undefined, false, conversationScope, preferredDefaultModel, ephemeral);
+    return this.handleChat(user, trimmed, context, undefined, false, conversationScope, preferredDefaultModel, ephemeral, freshSession);
   }
 
   /**
@@ -626,13 +631,14 @@ export class CoreService {
       (input.ephemeral
         ? { kind: "direct", id: `cli-ephemeral:${randomUUID()}` }
         : { kind: "direct", id: "cli" });
+    const freshSession = !input.conversationScope && !input.ephemeral;
     let openedScope = false;
 
     try {
       if (input.model?.trim()) {
         openedScope = true;
         const requested = input.model.trim();
-        const configured = await this.command.execute(user, `/model ${requested}`, undefined, scope, undefined, input.ephemeral);
+        const configured = await this.command.execute(user, `/model ${requested}`, undefined, scope, undefined, input.ephemeral, freshSession);
         const switched = Boolean(configured.title?.includes("已切换") || configured.title?.includes("已设为默认"));
         if (!switched) {
           if (configured.interaction?.type === "picker" && configured.interaction.options.length > 0) {
@@ -649,7 +655,7 @@ export class CoreService {
       if (input.thinking?.trim()) {
         openedScope = true;
         const requested = input.thinking.trim();
-        const configured = await this.command.execute(user, `/thinking ${requested}`, undefined, scope, undefined, input.ephemeral);
+        const configured = await this.command.execute(user, `/thinking ${requested}`, undefined, scope, undefined, input.ephemeral, freshSession);
         const switched = Boolean(configured.title?.includes("已切换") || configured.title?.includes("已设为默认"));
         if (!switched) {
           throw new Error(configured.text || configured.fallbackText || "思考等级切换失败。");
@@ -658,14 +664,14 @@ export class CoreService {
 
       if (input.attachments && input.attachments.length > 0) {
         openedScope = true;
-        return await this.handleAttachments(user, input.attachments, input.text, input.context, scope, undefined, input.ephemeral);
+        return await this.handleAttachments(user, input.attachments, input.text, input.context, scope, undefined, input.ephemeral, freshSession);
       }
 
       const trimmed = input.text.trim();
       if (trimmed && !trimmed.startsWith("/admin")) {
         openedScope = true;
       }
-      return await this.handleUserMessage(user, input.text, input.context, scope, undefined, input.ephemeral);
+      return await this.handleUserMessage(user, input.text, input.context, scope, undefined, input.ephemeral, freshSession);
     } finally {
       if (openedScope) {
         try {
@@ -675,6 +681,7 @@ export class CoreService {
             agentDir: this.userSpace.agentDir(user.userId),
             conversationScope: scope,
             ephemeral: input.ephemeral,
+            freshSession,
           });
           await runtime.dispose();
         } catch {
@@ -691,6 +698,7 @@ export class CoreService {
     conversationScope?: ConversationScope,
     preferredDefaultModel?: string,
     ephemeral?: boolean,
+    freshSession?: boolean,
   ): Promise<OutgoingMessage> {
     const excludeFromContext = input.startsWith("!!");
     const command = input.slice(excludeFromContext ? 2 : 1).trim();
@@ -702,6 +710,7 @@ export class CoreService {
         conversationScope,
         preferredDefaultModel,
         ephemeral,
+        freshSession,
       });
       if (!runtime.capabilities.conversation.directShell) {
         return { title: "能力不支持", text: `当前 Agent Backend（${runtime.backendId}）不支持直接 Shell。` };
@@ -753,6 +762,7 @@ export class CoreService {
     conversationScope?: ConversationScope,
     preferredDefaultModel?: string,
     ephemeral?: boolean,
+    freshSession?: boolean,
   ): Promise<OutgoingMessage> {
     try {
       const runtime = await this.chat.openUserRuntime({
@@ -762,6 +772,7 @@ export class CoreService {
         conversationScope,
         preferredDefaultModel,
         ephemeral,
+        freshSession,
       });
       const stopInteraction = runtime.capabilities.conversation.abort
         ? {
@@ -795,7 +806,7 @@ export class CoreService {
       if (reply.aborted) {
         return {
           title: "请求已中止",
-          text: reply.text || "当前生成已停止。",
+          text: reply.text || "已停止生成。",
           status: { state: "info", label: "已中止" },
         };
       }

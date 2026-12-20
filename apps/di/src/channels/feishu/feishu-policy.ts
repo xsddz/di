@@ -70,7 +70,7 @@ export function feishuPendingCardHint(
 ): { text: string; label: string; abortable: boolean; stopLabel?: string } {
   const trimmed = text.trim();
   if (trimmed.startsWith("!")) {
-    return { text: "正在执行命令…", label: "执行中", abortable: true, stopLabel: "停止" };
+    return { text: "正在执行命令…", label: "运行中", abortable: true, stopLabel: "停止" };
   }
   if (/^\/compact(?:\s|$)/i.test(trimmed)) {
     return { text: "正在压缩会话上下文…", label: "压缩中", abortable: false };
@@ -88,7 +88,7 @@ export function feishuPendingCardHint(
     return { text: "正在准备供应商配置…", label: "处理中", abortable: false };
   }
   if (hasMedia) {
-    return { text: "正在处理附件并思考…", label: "处理中", abortable: true, stopLabel: "停止" };
+    return { text: "正在处理附件…", label: "等待响应", abortable: true, stopLabel: "停止" };
   }
-  return { text: "正在思考…", label: "处理中", abortable: true, stopLabel: "停止" };
+  return { text: "思考中…", label: "等待响应", abortable: true, stopLabel: "停止" };
 }

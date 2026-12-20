@@ -240,7 +240,7 @@ test("Feishu fence-aware splitting preserves code blocks across cards and pendin
   const footerRow = shellPending.body.elements.find((el) => el.tag === "column_set");
   assert.equal(footerRow?.columns?.[0]?.elements[0]?.text?.content, "执行中");
   assert.equal(footerRow?.columns?.[1]?.elements[0]?.element_id, "di_stop");
-  assert.equal(footerRow?.columns?.[1]?.elements[0]?.type, "text");
+  assert.equal(footerRow?.columns?.[1]?.elements[0]?.type, "default");
   assert.equal(footerRow?.columns?.[1]?.elements[0]?.size, "small");
   assert.equal(footerRow?.columns?.[1]?.elements[0]?.text?.content, "停止");
   assert.deepEqual(footerRow?.columns?.[1]?.elements[0]?.behaviors?.[0]?.value, {
@@ -423,4 +423,53 @@ test("Feishu Card 2.0 renders toggles, item_list, multi_picker, and native disab
   const errFooter = errShell.body.elements.find((el) => el.tag === "div");
   assert.equal(errFooter?.text?.content, "退出 1 · 0.7s");
   assert.equal(errFooter?.text?.text_color, "red");
+
+  // 6. Strict Card JSON 2.0 option guards & compact single secondary picker action
+  const singleDefaultPicker = buildFeishuCard({
+    title: "切换模型 · 已切换",
+    text: "",
+    interaction: {
+      type: "picker",
+      action: "model.select",
+      placeholder: "选择模型",
+      selectedValue: "not-in-options",
+      options: [{ label: "[gw] gpt-6-luna", value: "gw/gpt-6-luna" }],
+      actions: [{ label: "设为默认", action: "model.select.default", value: "gw/gpt-6-luna", style: "default" }],
+    },
+  }) as { body: { elements: Array<Record<string, unknown>> } };
+  const sel = singleDefaultPicker.body.elements.find((el) => el.tag === "select_static");
+  assert.equal("initial_option" in (sel ?? {}), false);
+  const compactDefaultBtn = singleDefaultPicker.body.elements.find((el) => el.tag === "button");
+  assert.equal(compactDefaultBtn?.type, "default");
+  assert.equal(compactDefaultBtn?.size, "small");
+  assert.equal(compactDefaultBtn?.width, "default");
+
+  const emptyMulti = buildFeishuCard({
+    title: "常用模型",
+    text: "无模型",
+    interaction: {
+      type: "multi_picker",
+      action: "models.scope.save",
+      placeholder: "选择",
+      options: [],
+      selectedValues: ["ghost/model"],
+      submitLabel: "保存",
+    },
+  }) as { body: { elements: Array<Record<string, unknown>> } };
+  assert.equal(emptyMulti.body.elements.some((el) => el.tag === "form"), false);
+
+  const filteredSelectedMulti = buildFeishuCard({
+    title: "常用模型",
+    text: "",
+    interaction: {
+      type: "multi_picker",
+      action: "models.scope.save",
+      placeholder: "选择",
+      options: [{ label: "A", value: "p/a" }],
+      selectedValues: ["p/a", "p/outside-100"],
+      submitLabel: "保存",
+    },
+  }) as { body: { elements: Array<{ tag: string; elements?: Array<Record<string, unknown>> }> } };
+  const msEl = filteredSelectedMulti.body.elements.find((el) => el.tag === "form")?.elements?.find((el) => el.tag === "multi_select_static");
+  assert.deepEqual(msEl?.selected_values, ["p/a"]);
 });

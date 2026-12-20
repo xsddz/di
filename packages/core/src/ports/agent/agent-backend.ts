@@ -83,6 +83,8 @@ export interface OpenUserRuntimeInput {
   preferredDefaultModel?: string;
   /** 可选：仅在本次独立任务使用内存 Session，不落盘 JSONL。 */
   ephemeral?: boolean;
+  /** 可选：强制开启独立新持久化会话（供 `di ask` 单次任务使用）；省略时聊天 scope 自动续接上次会话。 */
+  freshSession?: boolean;
 }
 
 /** Core 依赖的稳定 Agent 引擎端口；不暴露 pi SDK 类型。 */

@@ -368,23 +368,31 @@ function renderItemListInteraction(
   }
 
   if (interaction.addPicker) {
-    if (entries.length > 0) elements.push({ tag: "hr" });
-    const pickerDisabled = Boolean(options?.disabled || interaction.addPicker.disabled);
-    elements.push({
-      tag: "select_static",
-      element_id: "di_add_picker",
-      name: interaction.addPicker.action,
-      width: "fill",
-      placeholder: { tag: "plain_text", content: interaction.addPicker.placeholder.slice(0, 100) },
-      ...(interaction.addPicker.selectedValue ? { initial_option: interaction.addPicker.selectedValue } : {}),
-      options: interaction.addPicker.options.slice(0, 100).map((option) => ({
-        text: { tag: "plain_text", content: option.label.slice(0, 100) },
-        value: option.value,
-      })),
-      ...(pickerDisabled
-        ? { disabled: true }
-        : { behaviors: [{ type: "callback", value: { action: interaction.addPicker.action } }] }),
-    });
+    const addOptions = interaction.addPicker.options.slice(0, 100);
+    if (addOptions.length > 0) {
+      if (entries.length > 0) elements.push({ tag: "hr" });
+      const pickerDisabled = Boolean(options?.disabled || interaction.addPicker.disabled);
+      const addOptionValues = new Set(addOptions.map((option) => option.value));
+      const initialOption =
+        interaction.addPicker.selectedValue && addOptionValues.has(interaction.addPicker.selectedValue)
+          ? interaction.addPicker.selectedValue
+          : undefined;
+      elements.push({
+        tag: "select_static",
+        element_id: "di_add_picker",
+        name: interaction.addPicker.action,
+        width: "fill",
+        placeholder: { tag: "plain_text", content: interaction.addPicker.placeholder.slice(0, 100) },
+        ...(initialOption ? { initial_option: initialOption } : {}),
+        options: addOptions.map((option) => ({
+          text: { tag: "plain_text", content: option.label.slice(0, 100) },
+          value: option.value,
+        })),
+        ...(pickerDisabled
+          ? { disabled: true }
+          : { behaviors: [{ type: "callback", value: { action: interaction.addPicker.action } }] }),
+      });
+    }
   }
 
   return elements;
@@ -394,6 +402,10 @@ function renderMultiPickerInteraction(
   interaction: MultiPickerInteraction,
   options?: BuildFeishuCardOptions,
 ): object[] {
+  const slicedOptions = interaction.options.slice(0, 100);
+  if (slicedOptions.length === 0) return [];
+  const optionValues = new Set(slicedOptions.map((option) => option.value));
+  const validSelected = interaction.selectedValues.filter((value) => optionValues.has(value));
   const isDisabled = Boolean(options?.disabled || interaction.disabled);
   const elements: object[] = [
     {
@@ -409,8 +421,8 @@ function renderMultiPickerInteraction(
           width: "fill",
           required: true,
           placeholder: { tag: "plain_text", content: interaction.placeholder.slice(0, 100) },
-          selected_values: interaction.selectedValues.slice(0, 100),
-          options: interaction.options.slice(0, 100).map((option) => ({
+          selected_values: validSelected,
+          options: slicedOptions.map((option) => ({
             text: { tag: "plain_text", content: option.label.slice(0, 100) },
             value: option.value,
           })),
@@ -480,23 +492,41 @@ export function buildFeishuCard(
 
   if (message.interaction?.type === "picker") {
     const pickerDisabled = Boolean(options?.disabled || message.interaction.disabled);
-    elements.push({
-      tag: "select_static",
-      element_id: "di_picker",
-      name: message.interaction.action,
-      width: "fill",
-      placeholder: { tag: "plain_text", content: message.interaction.placeholder.slice(0, 100) },
-      ...(message.interaction.selectedValue ? { initial_option: message.interaction.selectedValue } : {}),
-      options: message.interaction.options.slice(0, 100).map((option) => ({
-        text: { tag: "plain_text", content: option.label.slice(0, 100) },
-        value: option.value,
-      })),
-      ...(pickerDisabled
-        ? { disabled: true }
-        : { behaviors: [{ type: "callback", value: { action: message.interaction.action } }] }),
-    });
-    if (message.interaction.actions && message.interaction.actions.length > 0) {
-      elements.push(...renderActionButtonRows(message.interaction.actions, "di_picker_act", options, pickerDisabled));
+    const slicedOptions = message.interaction.options.slice(0, 100);
+    if (slicedOptions.length > 0) {
+      const optionValues = new Set(slicedOptions.map((option) => option.value));
+      const initialOption =
+        message.interaction.selectedValue && optionValues.has(message.interaction.selectedValue)
+          ? message.interaction.selectedValue
+          : undefined;
+      elements.push({
+        tag: "select_static",
+        element_id: "di_picker",
+        name: message.interaction.action,
+        width: "fill",
+        placeholder: { tag: "plain_text", content: message.interaction.placeholder.slice(0, 100) },
+        ...(initialOption ? { initial_option: initialOption } : {}),
+        options: slicedOptions.map((option) => ({
+          text: { tag: "plain_text", content: option.label.slice(0, 100) },
+          value: option.value,
+        })),
+        ...(pickerDisabled
+          ? { disabled: true }
+          : { behaviors: [{ type: "callback", value: { action: message.interaction.action } }] }),
+      });
+    }
+    const pickerActions = message.interaction.actions;
+    if (pickerActions && pickerActions.length === 1 && (pickerActions[0]!.style ?? "default") === "default") {
+      // 单一轻量后续动作（如「设为默认」）渲染为左对齐紧凑小号描边按钮，不拉成整宽长条
+      elements.push(
+        buildActionButton(pickerActions[0]!, "di_picker_act_0", {
+          compact: true,
+          forceDisabled: Boolean(pickerDisabled || options?.disabled),
+          disabledTip: options?.disabledTip,
+        }),
+      );
+    } else if (pickerActions && pickerActions.length > 0) {
+      elements.push(...renderActionButtonRows(pickerActions, "di_picker_act", options, pickerDisabled));
     }
   }
 
@@ -614,7 +644,7 @@ export function buildFeishuCard(
                 tag: "button",
                 element_id: "di_stop",
                 text: { tag: "plain_text", content: inlineStopButton.label.slice(0, 20) },
-                type: "text",
+                type: "default",
                 size: "small",
                 width: "default",
                 behaviors: [{

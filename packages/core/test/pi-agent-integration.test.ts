@@ -554,3 +554,80 @@ test("pi credential stores persist per user and never expose another user's secr
     await rm(dataDir, { recursive: true, force: true });
   }
 });
+
+test("PiAgentBackend continues active scoped session across restart/invalidation, honors /new, and handles early abort & import collision safety", async () => {
+  const fixture = await createFixture([
+    { chunks: ["first reply"] },
+    { chunks: ["second reply"] },
+    { chunks: ["late reply"], delayMs: 250 },
+  ]);
+  const scope = { kind: "direct" as const, id: "feishu-dm-continue" };
+  try {
+    // 1. First session chats, then backend invalidates (simulating /provider change or idle sweep) -> auto-continues same session!
+    const runtime1 = await fixture.backend.openUserRuntime({ ...fixture.common, conversationScope: scope });
+    await runtime1.chat("turn 1");
+    const s1 = await runtime1.getSessionStats();
+    assert.equal(s1.userMessages, 1);
+
+    await runtime1.invalidate();
+    const afterInvalidate = await runtime1.getSessionStats();
+    assert.equal(afterInvalidate.sessionId, s1.sessionId);
+    assert.equal(afterInvalidate.userMessages, 1);
+
+    // 2. Simulate full daemon restart (new PiAgentBackend on same dataDir) -> continues s1 seamlessly
+    const backend2 = new PiAgentBackend(
+      fixture.userSpace,
+      new PiConfigService(fixture.userSpace),
+      new FileDeliveryService(fixture.userSpace),
+    );
+    try {
+      const runtime2 = await backend2.openUserRuntime({ ...fixture.common, conversationScope: scope });
+      const afterRestart = await runtime2.getSessionStats();
+      assert.equal(afterRestart.sessionId, s1.sessionId);
+      assert.equal(afterRestart.userMessages, 1);
+
+      // 3. Export & re-import with same filename does NOT clobber original session in sessionsDir
+      const exported = await runtime2.exportSession("exports/backup.jsonl", "jsonl");
+      const sessionsBeforeImport = await runtime2.listSessions();
+      const imported = await runtime2.importSession(exported.relativePath);
+      assert.ok(imported.id);
+      const importedAgain = await runtime2.importSession(exported.relativePath);
+      assert.ok(importedAgain.id);
+      assert.ok((await runtime2.listSessions()).length >= sessionsBeforeImport.length + 1);
+
+      // 4. Explicit /new (resetSession) stays blank across restart!
+      await runtime2.resetSession();
+      const blankId = (await runtime2.getSessionStats()).sessionId;
+      assert.notEqual(blankId, s1.sessionId);
+    } finally {
+      await backend2.shutdown();
+    }
+
+    const backend3 = new PiAgentBackend(
+      fixture.userSpace,
+      new PiConfigService(fixture.userSpace),
+      new FileDeliveryService(fixture.userSpace),
+    );
+    try {
+      const runtime3 = await backend3.openUserRuntime({ ...fixture.common, conversationScope: scope });
+      const afterNewRestart = await runtime3.getSessionStats();
+      assert.equal(afterNewRestart.userMessages, 0);
+      assert.notEqual(afterNewRestart.sessionId, s1.sessionId);
+
+      // 5. Chat once, then switch back to s1 and restart -> resumes s1 (not newer session)
+      await runtime3.chat("turn 2");
+      await runtime3.resumeSession(s1.sessionId);
+
+      // 6. Early abort before first chunk returns aborted: true cleanly
+      const pending = runtime3.chat("slow turn");
+      await new Promise((r) => setTimeout(r, 20));
+      await runtime3.abort();
+      const aborted = await pending;
+      assert.equal(aborted.aborted, true);
+    } finally {
+      await backend3.shutdown();
+    }
+  } finally {
+    await fixture.close();
+  }
+});

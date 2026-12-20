@@ -219,6 +219,7 @@ class RemoteUserAgentRuntime implements UserAgentRuntime {
     readonly conversationScope: ConversationScope | undefined,
     private preferredDefaultModel: string | undefined,
     private readonly ephemeral?: boolean,
+    private readonly freshSession?: boolean,
   ) {}
 
   get capabilities(): AgentBackendCapabilities {
@@ -254,6 +255,7 @@ class RemoteUserAgentRuntime implements UserAgentRuntime {
         ...(this.conversationScope ? { scope: this.conversationScope } : {}),
         ...(this.preferredDefaultModel ? { preferredDefaultModel: this.preferredDefaultModel } : {}),
         ...(this.ephemeral ? { ephemeral: true } : {}),
+        ...(this.freshSession ? { freshSession: true } : {}),
       },
       hooks,
     );
@@ -802,7 +804,7 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
   // ---- AgentBackend ----
 
   async openUserRuntime(input: OpenUserRuntimeInput): Promise<UserAgentRuntime> {
-    const { userId, workspaceDir, agentDir, conversationScope, preferredDefaultModel, ephemeral } = input;
+    const { userId, workspaceDir, agentDir, conversationScope, preferredDefaultModel, ephemeral, freshSession } = input;
     if (conversationScope && (!conversationScope.id.trim() || conversationScope.id.length > 512)) {
       throw backendError("runtime.invalidated", "Conversation scope ID 必须是 1 到 512 个字符。");
     }
@@ -819,12 +821,13 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
       if (preferredDefaultModel !== undefined) existing.setPreferredDefaultModel(preferredDefaultModel);
       return existing;
     }
-    const handle = new RemoteUserAgentRuntime(this, userId, key, conversationScope, preferredDefaultModel, ephemeral);
+    const handle = new RemoteUserAgentRuntime(this, userId, key, conversationScope, preferredDefaultModel, ephemeral, freshSession);
     this.runtimeHandles.set(key, handle);
     await this.callWorker(userId, "runtime.open", {
       ...(conversationScope ? { scope: conversationScope } : {}),
       ...(preferredDefaultModel ? { preferredDefaultModel } : {}),
       ...(ephemeral ? { ephemeral: true } : {}),
+      ...(freshSession ? { freshSession: true } : {}),
     });
     return handle;
   }

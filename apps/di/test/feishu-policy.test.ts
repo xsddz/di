@@ -79,12 +79,13 @@ test("Feishu skips pending card for /init and instant commands", () => {
   assert.equal(shouldSendFeishuPendingCard("你好", false), true);
   assert.equal(shouldSendFeishuPendingCard("", true), true);
 
-  assert.equal(feishuPendingCardHint("!ls -a", false).label, "执行中");
+  assert.equal(feishuPendingCardHint("!ls -a", false).label, "运行中");
   assert.equal(feishuPendingCardHint("!ls -a", false).stopLabel, "停止");
   assert.equal(feishuPendingCardHint("/compact", false).label, "压缩中");
   assert.equal(feishuPendingCardHint("/compact", false).abortable, false);
   assert.equal(feishuPendingCardHint("/export", false).label, "导出中");
   assert.equal(feishuPendingCardHint("/reload", false).label, "重载中");
-  assert.equal(feishuPendingCardHint("", true).text, "正在处理附件并思考…");
+  assert.equal(feishuPendingCardHint("", true).text, "正在处理附件…");
+  assert.equal(feishuPendingCardHint("你好", false).text, "思考中…");
   assert.equal(feishuPendingCardHint("你好", false).abortable, true);
 });

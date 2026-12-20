@@ -4,9 +4,10 @@
  * 每用户一组 pi AgentSessionRuntime，可正确执行 new/resume 等会话替换。
  * 普通操作按用户串行；abort 可绕过队列立即中止当前生成，并使尚未开始的旧请求失效。
  */
-import { createHash } from "node:crypto";
-import { access, rm, stat } from "node:fs/promises";
-import { resolve } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { access, copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join, resolve } from "node:path";
 import {
   createAgentSessionFromServices,
   createAgentSessionRuntime,
@@ -86,6 +87,14 @@ interface RuntimeBinding {
   scope?: ConversationScope;
   preferredDefaultModel?: string;
   ephemeral?: boolean;
+  freshSession?: boolean;
+}
+
+const ACTIVE_SESSION_POINTER_FILE = ".active-session.json";
+
+interface ActiveSessionPointer {
+  file?: string;
+  cleared?: boolean;
 }
 
 class QueueCancelledError extends BackendError {
@@ -129,6 +138,36 @@ function normalizePiError(error: unknown): BackendError {
   if (error instanceof BackendError) return error;
   const message = error instanceof Error ? error.message : String(error);
   const lower = message.toLowerCase();
+  if (lower.includes("nothing to export yet")) {
+    return backendError("session.not_found", "当前会话还没有可导出的对话内容，先聊几句后再试。", error);
+  }
+  if (lower.includes("cannot export in-memory session")) {
+    return backendError("session.incompatible", "当前为内存会话，不支持导出 HTML；可发送 `/export exports/session.jsonl` 导出 JSONL。", error);
+  }
+  if (lower.includes("has not been saved yet") || lower.includes("wait for the first assistant response")) {
+    return backendError("session.not_found", "当前会话尚未完成首轮对话，请先完成一次回复后再操作。", error);
+  }
+  if (lower.includes("already compacted")) {
+    return backendError("backend.request_rejected", "当前上下文已经压缩过，暂不需要重复压缩。", error);
+  }
+  if (lower.includes("nothing to compact")) {
+    return backendError("backend.request_rejected", "当前上下文较短，暂不需要压缩。", error);
+  }
+  if (lower.includes("compaction cancelled")) {
+    return backendError("operation.aborted", "上下文压缩已取消。", error);
+  }
+  if (lower.includes("no model available for summarization")) {
+    return backendError("model.not_found", "当前没有可用模型，无法生成分支摘要；可选择「直接切换」。", error);
+  }
+  if (lower.includes("wait for the current response to finish")) {
+    return backendError("operation.busy", "当前正在生成回复，请等待完成后再切换对话节点。", error);
+  }
+  if (lower.includes("no model selected")) {
+    return backendError("model.not_found", "当前没有可用模型，请联系管理员配置全局模型或使用 `/provider` 接入个人供应商。", error);
+  }
+  if (lower.includes("session file is not a valid") || lower.includes("source session file is empty or invalid") || lower.includes("source session has no header")) {
+    return backendError("session.incompatible", "会话文件格式无效，不是有效的 JSONL 会话文件。", error);
+  }
   if (/abort|cancel|取消|中止/.test(lower)) return backendError("operation.aborted", "操作已取消。", error);
   if (/\b(401|403)\b|unauthori[sz]ed|forbidden|invalid api key|credential|api key|auth|凭据|认证/.test(lower)) {
     return backendError("auth.required", message, error);
@@ -280,6 +319,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
   private queueGenerations = new Map<string, number>();
   private pendingOperationCounts = new Map<string, number>();
   private activeOperations = new Map<string, "chat" | "compact" | "shell">();
+  private abortedOperations = new Set<string>();
   private sweeper: ReturnType<typeof setInterval> | null = null;
 
   constructor(
@@ -326,7 +366,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
   }
 
   async openUserRuntime(input: OpenUserRuntimeInput): Promise<UserAgentRuntime> {
-    const { userId, workspaceDir, agentDir, conversationScope, preferredDefaultModel, ephemeral } = input;
+    const { userId, workspaceDir, agentDir, conversationScope, preferredDefaultModel, ephemeral, freshSession } = input;
     if (conversationScope && (!conversationScope.id.trim() || conversationScope.id.length > 512)) {
       throw backendError("runtime.invalidated", "Conversation scope ID 必须是 1 到 512 个字符。");
     }
@@ -337,13 +377,14 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
     const key = this.runtimeKey(userId, conversationScope);
     const current = this.userRuntimes.get(key);
     if (current) {
-      if (preferredDefaultModel !== undefined) {
-        const existing = this.runtimeBindings.get(key);
-        if (existing) existing.preferredDefaultModel = preferredDefaultModel;
+      const existing = this.runtimeBindings.get(key);
+      if (existing) {
+        if (preferredDefaultModel !== undefined) existing.preferredDefaultModel = preferredDefaultModel;
+        if (freshSession !== undefined) existing.freshSession = freshSession;
       }
       return current;
     }
-    this.runtimeBindings.set(key, { userId, scope: conversationScope, preferredDefaultModel, ephemeral });
+    this.runtimeBindings.set(key, { userId, scope: conversationScope, preferredDefaultModel, ephemeral, freshSession });
     const runtime = new PiUserAgentRuntime(this, userId, key, conversationScope);
     this.userRuntimes.set(key, runtime);
     return runtime;
@@ -512,8 +553,53 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
     return `${globalVersion}|${promptVersion}`;
   }
 
+  private activeSessionPointerPath(runtimeKey: string): string {
+    const { userId, scope } = this.binding(runtimeKey);
+    return join(this.userSpace.sessionsDir(userId, scope), ACTIVE_SESSION_POINTER_FILE);
+  }
+
+  private async readActiveSessionPointer(runtimeKey: string): Promise<ActiveSessionPointer | undefined> {
+    try {
+      const raw = JSON.parse(await readFile(this.activeSessionPointerPath(runtimeKey), "utf-8")) as unknown;
+      if (!raw || typeof raw !== "object") return undefined;
+      const obj = raw as { file?: unknown; cleared?: unknown };
+      return {
+        file: typeof obj.file === "string" && obj.file && !obj.file.includes("/") && !obj.file.includes("\\") ? obj.file : undefined,
+        cleared: obj.cleared === true,
+      };
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async writeActiveSessionPointer(runtimeKey: string, pointer: ActiveSessionPointer): Promise<void> {
+    const { ephemeral, freshSession } = this.binding(runtimeKey);
+    if (this.sessionMode === "memory" || ephemeral || freshSession) return;
+    const pointerPath = this.activeSessionPointerPath(runtimeKey);
+    try {
+      const { userId, scope } = this.binding(runtimeKey);
+      const sessionsDir = this.userSpace.sessionsDir(userId, scope);
+      await mkdir(sessionsDir, { recursive: true });
+      const tmp = `${pointerPath}.${randomUUID().slice(0, 8)}.tmp`;
+      await writeFile(tmp, JSON.stringify(pointer), { encoding: "utf-8", mode: 0o600 });
+      await rename(tmp, pointerPath);
+    } catch {
+      // 指针写入失败不影响主流程；重启时仍可回退到 pi 原生 SessionManager.continueRecent
+    }
+  }
+
+  private async rememberActiveSessionFile(runtimeKey: string, sessionFile: string | undefined): Promise<void> {
+    if (!sessionFile) return;
+    try {
+      await access(sessionFile);
+      await this.writeActiveSessionPointer(runtimeKey, { file: basename(sessionFile) });
+    } catch {
+      // 尚未落盘的空会话不覆盖指针
+    }
+  }
+
   private async createEntry(runtimeKey: string, resumeSessionFile?: string): Promise<CacheEntry> {
-    const { userId, scope, ephemeral } = this.binding(runtimeKey);
+    const { userId, scope, ephemeral, freshSession } = this.binding(runtimeKey);
     const cwd = this.userSpace.workspace(userId);
     const agentDir = this.userSpace.agentDir(userId);
     const sessionsDir = this.userSpace.sessionsDir(userId, scope);
@@ -527,8 +613,24 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
       } catch {
         sessionManager = SessionManager.create(cwd, sessionsDir);
       }
-    } else {
+    } else if (freshSession) {
       sessionManager = SessionManager.create(cwd, sessionsDir);
+    } else {
+      const pointer = await this.readActiveSessionPointer(runtimeKey);
+      if (pointer?.cleared) {
+        sessionManager = SessionManager.create(cwd, sessionsDir);
+      } else if (pointer?.file) {
+        const target = join(sessionsDir, pointer.file);
+        try {
+          await access(target);
+          sessionManager = SessionManager.open(target, sessionsDir, cwd);
+        } catch {
+          sessionManager = SessionManager.continueRecent(cwd, sessionsDir);
+        }
+      } else {
+        // 默认复用 pi 原生 continueRecent 语义：重启/空闲回收/改配置后自动续接该 scope 最近一次会话
+        sessionManager = SessionManager.continueRecent(cwd, sessionsDir);
+      }
     }
     const globalConfigVersion = await this.entryConfigVersion(userId);
     const runtime = await createAgentSessionRuntime(this.runtimeFactory(runtimeKey), {
@@ -611,6 +713,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
       const settings = entry.runtime.services.settingsManager;
       const promptImages = settings.getBlockImages() ? undefined : images;
       const assistantBefore = lastAssistant(session.messages);
+      this.abortedOperations.delete(userId);
       this.activeOperations.set(userId, "chat");
       let progressTail = Promise.resolve();
       let fileDelivery: FileDeliveryProposal | undefined;
@@ -684,20 +787,36 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
         });
         const model = session.model;
         const assistantAfter = lastAssistant(session.messages);
-        if (assistantAfter !== assistantBefore && assistantAfter?.stopReason === "error") {
+        const explicitlyAborted = this.abortedOperations.delete(userId);
+        if (!explicitlyAborted && assistantAfter !== assistantBefore && assistantAfter?.stopReason === "error") {
           throw new Error(assistantAfter.errorMessage || "底层模型返回未知错误。");
         }
+        await this.rememberActiveSessionFile(userId, session.sessionFile);
         return {
-          text: assistantAfter === assistantBefore ? "" : extractAssistantText(session.messages),
-          aborted: assistantAfter !== assistantBefore && assistantAfter?.stopReason === "aborted",
+          text: assistantAfter === assistantBefore ? latestText : extractAssistantText(session.messages),
+          aborted: explicitlyAborted || (assistantAfter !== assistantBefore && assistantAfter?.stopReason === "aborted"),
           generatedAssistant: assistantAfter !== assistantBefore,
           model: { provider: model?.provider ?? "unknown", id: model?.id ?? "unknown" },
           context: session.getContextUsage(),
           fileDelivery,
         };
+      } catch (error) {
+        if (this.abortedOperations.delete(userId)) {
+          const model = session.model;
+          return {
+            text: latestText,
+            aborted: true,
+            generatedAssistant: Boolean(latestText),
+            model: { provider: model?.provider ?? "unknown", id: model?.id ?? "unknown" },
+            context: session.getContextUsage(),
+            fileDelivery,
+          };
+        }
+        throw error;
       } finally {
         unsubscribe?.();
         await progressTail;
+        this.abortedOperations.delete(userId);
         if (this.activeOperations.get(userId) === "chat") this.activeOperations.delete(userId);
       }
     });
@@ -722,6 +841,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
             }
           : undefined, { excludeFromContext });
         await progressTail;
+        await this.rememberActiveSessionFile(userId, session.sessionFile);
         return {
           command,
           output: result.output,
@@ -745,6 +865,9 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
     const entry = this.cache.get(userId);
     const session = entry ? this.session(entry) : undefined;
     const operation = this.activeOperations.get(userId);
+    if (operation !== undefined) {
+      this.abortedOperations.add(userId);
+    }
     if (operation === "chat") await session?.abort();
     if (operation === "compact") session?.abortCompaction();
     if (operation === "shell") session?.abortBash();
@@ -760,6 +883,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
       const entry = await this.getEntry(userId);
       const session = this.session(entry);
       if (session.messages.length === 0) throw new Error("当前会话没有可压缩的上下文。");
+      if (!session.model) throw backendError("model.not_found", "当前没有可用模型，无法压缩上下文。");
       let result: CompactionResult;
       this.activeOperations.set(userId, "compact");
       try {
@@ -767,6 +891,12 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
       } catch (error) {
         if (error instanceof Error && error.message.includes("Nothing to compact")) {
           throw new Error("当前上下文较短，暂不需要压缩。");
+        }
+        if (error instanceof Error && error.message.includes("Already compacted")) {
+          throw new Error("当前上下文已经压缩过，暂不需要重复压缩。");
+        }
+        if (error instanceof Error && error.message.includes("Compaction cancelled")) {
+          throw backendError("operation.aborted", "上下文压缩已取消。");
         }
         throw error;
       } finally {
@@ -1320,15 +1450,24 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
   async forkSession(userId: string, entryId: string): Promise<ForkResultInfo> {
     return this.enqueueForUser(userId, async () => {
       const entry = await this.getEntry(userId);
-      const point = this.session(entry)
+      const currentSession = this.session(entry);
+      const point = currentSession
         .getUserMessagesForForking()
         .find((item) => item.entryId === entryId);
       if (!point) throw backendError("session.not_found", "分叉位置不存在或不属于当前会话。");
+      if (currentSession.sessionFile) {
+        try {
+          await access(currentSession.sessionFile);
+        } catch {
+          throw backendError("session.not_found", "当前会话尚未完成首轮对话，请先完成一次回复后再分叉。");
+        }
+      }
 
       const result = await entry.runtime.fork(entryId);
       if (result.cancelled) throw new Error("会话分叉已取消。");
       entry.lastAccess = Date.now();
       const session = this.session(entry);
+      await this.rememberActiveSessionFile(userId, session.sessionFile);
       const model = session.model;
       if (!model) throw new Error("分叉后的会话没有可用模型");
       return {
@@ -1346,13 +1485,22 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
   async cloneSession(userId: string): Promise<SessionStatusInfo> {
     return this.enqueueForUser(userId, async () => {
       const entry = await this.getEntry(userId);
-      const leafId = this.session(entry).sessionManager.getLeafId();
-      if (!leafId) throw new Error("当前会话还没有可克隆的内容。");
+      const currentSession = this.session(entry);
+      const leafId = currentSession.sessionManager.getLeafId();
+      if (!leafId) throw backendError("session.not_found", "当前会话还没有可克隆的内容。");
+      if (currentSession.sessionFile) {
+        try {
+          await access(currentSession.sessionFile);
+        } catch {
+          throw backendError("session.not_found", "当前会话尚未完成首轮对话，请先完成一次回复后再克隆。");
+        }
+      }
 
       const result = await entry.runtime.fork(leafId, { position: "at" });
       if (result.cancelled) throw new Error("会话克隆已取消。");
       entry.lastAccess = Date.now();
       const session = this.session(entry);
+      await this.rememberActiveSessionFile(userId, session.sessionFile);
       const model = session.model;
       if (!model) throw new Error("克隆后的会话没有可用模型");
       return {
@@ -1439,10 +1587,25 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
   ): Promise<ExportResultInfo> {
     return this.enqueueForUser(userId, async () => {
       const entry = await this.getEntry(userId);
+      const session = this.session(entry);
+      const entries = session.sessionManager.getEntries();
+      if (entries.length === 0) {
+        throw backendError("session.not_found", "当前会话还没有可导出的对话内容，先聊几句后再试。");
+      }
+      if (format === "html") {
+        if (!session.sessionFile) {
+          throw backendError("session.incompatible", "当前为内存会话，不支持导出 HTML；可发送 `/export exports/session.jsonl` 导出 JSONL。");
+        }
+        try {
+          await access(session.sessionFile);
+        } catch {
+          throw backendError("session.not_found", "当前会话尚未完成首轮对话，请先完成一次回复后再导出。");
+        }
+      }
       const output = await this.userSpace.resolveWorkspaceOutputPath(this.actualUserId(userId), outputPath);
       const path = format === "jsonl"
-        ? this.session(entry).exportToJsonl(output.path)
-        : await this.session(entry).exportToHtml(output.path);
+        ? session.exportToJsonl(output.path)
+        : await session.exportToHtml(output.path);
       entry.lastAccess = Date.now();
       return { path, relativePath: output.relativePath, format };
     });
@@ -1455,14 +1618,56 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
       if (!input.relativePath.toLowerCase().endsWith(".jsonl")) {
         throw new Error("只能导入 .jsonl 会话文件。");
       }
+      // 前置校验 JSONL 头，避免无效文件触发底层 SDK 暴露宿主机路径
+      const firstLine = input.data.toString("utf-8").split(/\r?\n/).find((line) => line.trim().length > 0);
+      let validHeader = false;
+      if (firstLine) {
+        try {
+          const parsed = JSON.parse(firstLine) as { type?: unknown; id?: unknown };
+          validHeader = parsed?.type === "session" && typeof parsed.id === "string" && parsed.id.trim().length > 0;
+        } catch {
+          validHeader = false;
+        }
+      }
+      if (!validHeader) {
+        throw backendError("session.incompatible", `文件 \`${input.relativePath}\` 不是有效的会话 JSONL 文件。`);
+      }
+
       const entry = await this.getEntry(userId);
-      const result = await entry.runtime.importFromJsonl(
-        input.path,
-        this.userSpace.workspace(this.actualUserId(userId)),
-      );
+      const sessionsDir = this.session(entry).sessionManager.getSessionDir();
+      let importSourcePath = input.path;
+      let stagingDir: string | undefined;
+      if (sessionsDir) {
+        const candidateDest = join(sessionsDir, basename(input.path));
+        if (resolve(candidateDest) !== resolve(input.path)) {
+          let existsDest = false;
+          try {
+            await access(candidateDest);
+            existsDest = true;
+          } catch {
+            existsDest = false;
+          }
+          if (existsDest) {
+            stagingDir = await mkdtemp(join(tmpdir(), "di-import-"));
+            const uniqueName = `imported-${Date.now()}-${randomUUID().slice(0, 8)}-${basename(input.path)}`;
+            importSourcePath = join(stagingDir, uniqueName);
+            await copyFile(input.path, importSourcePath);
+          }
+        }
+      }
+      let result;
+      try {
+        result = await entry.runtime.importFromJsonl(
+          importSourcePath,
+          this.userSpace.workspace(this.actualUserId(userId)),
+        );
+      } finally {
+        if (stagingDir) await rm(stagingDir, { recursive: true, force: true }).catch(() => undefined);
+      }
       if (result.cancelled) throw new Error("会话导入已取消。");
       entry.lastAccess = Date.now();
       const session = this.session(entry);
+      await this.rememberActiveSessionFile(userId, session.sessionFile);
       const model = session.model;
       if (!model) throw new Error("导入后的会话没有可用模型");
       return {
@@ -1687,6 +1892,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
       if (result.cancelled) throw new Error("会话恢复已取消。");
       entry.lastAccess = Date.now();
       const session = this.session(entry);
+      await this.rememberActiveSessionFile(userId, session.sessionFile);
       const model = session.model;
       if (!model) throw new Error("恢复后的会话没有可用模型");
       return {
@@ -1705,6 +1911,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
       const entry = await this.getEntry(userId);
       const result = await entry.runtime.newSession();
       if (result.cancelled) throw new Error("新会话创建已取消。");
+      await this.writeActiveSessionPointer(userId, { cleared: true });
       entry.lastAccess = Date.now();
     });
   }
@@ -1716,6 +1923,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
     this.queueGenerations.clear();
     this.pendingOperationCounts.clear();
     this.activeOperations.clear();
+    this.abortedOperations.clear();
     for (const runtime of this.userRuntimes.values()) runtime.invalidateFromBackend();
     this.userRuntimes.clear();
     this.runtimeBindings.clear();

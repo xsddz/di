@@ -326,8 +326,17 @@ export class UserSpace {
     let cursor = workspace;
     for (const part of pathParts) {
       cursor = resolve(cursor, part);
-      if ((await lstat(cursor)).isSymbolicLink()) {
-        throw new Error("文件路径包含符号链接，禁止发送。");
+      let info;
+      try {
+        info = await lstat(cursor);
+      } catch (error) {
+        if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+          throw new Error(`工作区中找不到文件：${relativePath}`);
+        }
+        throw error;
+      }
+      if (info.isSymbolicLink()) {
+        throw new Error("文件路径包含符号链接，禁止访问。");
       }
     }
     const actual = await realpath(requested);

@@ -156,6 +156,7 @@ interface ItemListInteraction {
 | `session.fork` | 用户消息 entry ID | 创建 session | 从指定消息前分叉 |
 | `session.tree` | session entry ID | 无，进入下一步 | 选择树节点 |
 | `session.tree.confirm` | `<entryId>|no-summary` 或 `<entryId>|summarize` | 导航/可选模型调用 | 切换树节点并决定是否摘要 |
+| `session.import.select` | 工作区相对路径（`.jsonl`） | 无，进入确认 | 从无参 `/import` 列表中选择工作区会话文件 |
 | `session.import.confirm` | 一次性 import token | 替换活动 session | 确认导入工作区 `.jsonl` 会话文件 |
 | `session.import.cancel` | 一次性 import token | 失效 token | 取消导入会话 |
 
