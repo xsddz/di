@@ -289,8 +289,9 @@ test("Feishu Card 2.0 renders toggles, item_list, multi_picker, and native disab
   assert.equal(checkers.length, 2);
   assert.equal(checkers[0]?.checked, true);
   assert.equal(checkers[0]?.checked_style?.show_strikethrough, false);
-  assert.equal(checkers[1]?.behaviors?.[0]?.value.checkedValue, "blockImages|off");
-  assert.equal(checkers[1]?.behaviors?.[0]?.value.nextValue, "blockImages|off");
+  assert.equal(checkers[1]?.behaviors?.[0]?.value.on, "blockImages|off");
+  assert.equal(checkers[1]?.behaviors?.[0]?.value.off, "blockImages|on");
+  assert.equal(checkers[1]?.behaviors?.[0]?.value.next, "blockImages|off");
 
   // Freezing toggles applies disabled + disabled_tips to every checker
   const frozenToggles = buildFeishuCard(togglesMsg, undefined, { disabled: true, disabledTip: "对话已继续" }) as {
@@ -472,4 +473,118 @@ test("Feishu Card 2.0 renders toggles, item_list, multi_picker, and native disab
   }) as { body: { elements: Array<{ tag: string; elements?: Array<Record<string, unknown>> }> } };
   const msEl = filteredSelectedMulti.body.elements.find((el) => el.tag === "form")?.elements?.find((el) => el.tag === "multi_select_static");
   assert.deepEqual(msEl?.selected_values, ["p/a"]);
+});
+
+test("Feishu card revision nonces prevent LarkChannel 128-char dedup from swallowing repeated card actions", () => {
+  // Mirrors @larksuiteoapi/node-sdk cardActionId(action)
+  const sdkActionId = (tag: string, name: string | undefined, option: string | undefined, value: unknown): string => {
+    const serialized = typeof value === "string" ? value : JSON.stringify(value ?? "");
+    return `${tag}|${name ?? ""}|${option ?? ""}|${serialized.slice(0, 128)}`;
+  };
+
+  // 1. Longest toggle key (enableSkillCommands): click 1 (off) -> click 2 (on) -> click 3 (off)
+  const mkToggle = (checked: boolean, revision?: number) => {
+    const card = buildFeishuCard(
+      {
+        title: "个人设置",
+        text: "",
+        interaction: {
+          type: "toggles",
+          items: [
+            {
+              label: "启用技能命令",
+              checked,
+              action: "settings.toggle",
+              checkedValue: "enableSkillCommands|on",
+              uncheckedValue: "enableSkillCommands|off",
+            },
+          ],
+        },
+      },
+      undefined,
+      revision !== undefined ? { revision } : undefined,
+    ) as { body: { elements: Array<{ tag: string; name?: string; behaviors?: Array<{ value: Record<string, unknown> }> }> } };
+    const chk = card.body.elements.find((el) => el.tag === "checker")!;
+    return sdkActionId("checker", chk.name, undefined, chk.behaviors?.[0]?.value);
+  };
+  const toggleIds = new Set([mkToggle(true, 0), mkToggle(false, 1), mkToggle(true, 2)]);
+  assert.equal(toggleIds.size, 3);
+
+  // 2. Picker repeated selection (e.g. A -> B -> A)
+  const mkPicker = (revision: number) => {
+    const card = buildFeishuCard(
+      {
+        title: "切换模型",
+        text: "",
+        interaction: {
+          type: "picker",
+          action: "model.select",
+          placeholder: "选择模型",
+          options: [{ label: "A", value: "p/a" }],
+        },
+      },
+      undefined,
+      { revision },
+    ) as { body: { elements: Array<{ tag: string; name?: string; behaviors?: Array<{ value: Record<string, unknown> }> }> } };
+    const sel = card.body.elements.find((el) => el.tag === "select_static")!;
+    return sdkActionId("select_static", sel.name, "p/a", sel.behaviors?.[0]?.value);
+  };
+  assert.notEqual(mkPicker(0), mkPicker(1));
+  assert.notEqual(mkPicker(1), mkPicker(2));
+
+  // 3. Multi-picker form submit button gets revision-scoped name
+  const mkMultiSubmit = (revision: number) => {
+    const card = buildFeishuCard(
+      {
+        title: "常用模型",
+        text: "",
+        interaction: {
+          type: "multi_picker",
+          action: "models.scope.save",
+          placeholder: "选择",
+          options: [{ label: "A", value: "p/a" }],
+          selectedValues: ["p/a"],
+          submitLabel: "保存",
+        },
+      },
+      undefined,
+      { revision },
+    ) as { body: { elements: Array<{ tag: string; elements?: Array<{ tag: string; name?: string }> }> } };
+    const btn = card.body.elements.find((el) => el.tag === "form")?.elements?.find((el) => el.tag === "button")!;
+    return sdkActionId("button", btn.name, undefined, undefined);
+  };
+  assert.notEqual(mkMultiSubmit(0), mkMultiSubmit(1));
+
+  // 4. Restored item_list card after auth cancel allows retrying the same provider row button
+  const mkProviderLogin = (revision: number) => {
+    const card = buildFeishuCard(
+      {
+        title: "供应商管理",
+        text: "",
+        interaction: {
+          type: "item_list",
+          items: [
+            {
+              title: "openai",
+              subtitle: "未认证",
+              actions: [{ label: "登录", action: "provider.auth.select", value: "openai", style: "primary" }],
+            },
+          ],
+        },
+      },
+      undefined,
+      { revision },
+    ) as {
+      body: {
+        elements: Array<{
+          tag: string;
+          columns?: Array<{ elements: Array<{ tag: string; behaviors?: Array<{ value: Record<string, unknown> }> }> }>;
+        }>;
+      };
+    };
+    const row = card.body.elements.find((el) => el.tag === "column_set")!;
+    const btn = row.columns![1]!.elements[0]!;
+    return sdkActionId("button", undefined, undefined, btn.behaviors?.[0]?.value);
+  };
+  assert.notEqual(mkProviderLogin(0), mkProviderLogin(1));
 });

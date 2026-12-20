@@ -103,6 +103,7 @@ interface RememberedCard {
   multiFormAction?: string;
   lastMessage?: OutgoingMessage;
   lastElapsedMs?: number;
+  revision: number;
   expiresAt: number;
 }
 
@@ -235,8 +236,16 @@ export class FeishuAdapter implements PlatformAdapter {
       multiFormAction,
       lastMessage: nextMessage,
       lastElapsedMs: rendered ? rendered.elapsedMs : existing?.lastElapsedMs,
+      revision: existing?.revision ?? 0,
       expiresAt: now + 24 * 60 * 60 * 1000,
     });
+  }
+
+  private nextCardRevision(messageId: string): number {
+    const entry = this.messageScopes.get(messageId);
+    if (!entry) return 1;
+    entry.revision += 1;
+    return entry.revision;
   }
 
   private async freezeActiveInteractiveCard(
@@ -286,9 +295,10 @@ export class FeishuAdapter implements PlatformAdapter {
   private async restoreCardSnapshot(messageId: string): Promise<void> {
     const entry = this.messageScopes.get(messageId);
     if (!entry?.lastMessage) return;
+    const revision = this.nextCardRevision(messageId);
     await this.channel.updateCard(
       messageId,
-      buildFeishuCard(entry.lastMessage, entry.lastElapsedMs),
+      buildFeishuCard(entry.lastMessage, entry.lastElapsedMs, { revision }),
     ).catch(() => undefined);
   }
 
@@ -479,6 +489,25 @@ export class FeishuAdapter implements PlatformAdapter {
         : {};
     const form = parseFormValue(rawAction?.form_value);
 
+    const checkerOn =
+      typeof value.on === "string"
+        ? value.on
+        : typeof value.checkedValue === "string"
+          ? value.checkedValue
+          : undefined;
+    const checkerOff =
+      typeof value.off === "string"
+        ? value.off
+        : typeof value.uncheckedValue === "string"
+          ? value.uncheckedValue
+          : undefined;
+    const checkerNext =
+      typeof value.next === "string"
+        ? value.next
+        : typeof value.nextValue === "string"
+          ? value.nextValue
+          : undefined;
+
     let action: string | undefined;
     let interactionValue: string | undefined;
     if (form && form.di_multi_values !== undefined && scopeEntry.multiFormAction) {
@@ -490,12 +519,12 @@ export class FeishuAdapter implements PlatformAdapter {
           ? [rawSelected]
           : [];
       interactionValue = JSON.stringify(selected);
-    } else if (typeof value.checkedValue === "string" && typeof value.uncheckedValue === "string") {
+    } else if (checkerOn !== undefined && checkerOff !== undefined) {
       action = typeof value.action === "string" ? value.action : event.action.name;
       const checked = typeof rawAction?.checked === "boolean" ? rawAction.checked : undefined;
       interactionValue = checked !== undefined
-        ? (checked ? value.checkedValue : value.uncheckedValue)
-        : (typeof value.nextValue === "string" ? value.nextValue : undefined);
+        ? (checked ? checkerOn : checkerOff)
+        : checkerNext;
     } else {
       action = typeof value.action === "string" ? value.action : event.action.name;
       interactionValue =
@@ -611,10 +640,10 @@ export class FeishuAdapter implements PlatformAdapter {
       part.status && (part.status.state === "processing" || Boolean(part.status.fields?.length))
         ? totalElapsed
         : undefined;
-    const cards = parts.map((part) => buildFeishuCard(part, elapsedFor(part)));
 
     // 若本次交互冻结了父卡片以发起认证子流：保持父卡片原位置灰留档，把结果发在认证子流中；失败时恢复父卡方便重试
     if (parentFrozenForAuth) {
+      const cards = parts.map((part) => buildFeishuCard(part, elapsedFor(part)));
       if (failed) {
         await this.restoreCardSnapshot(event.messageId);
       } else {
@@ -642,6 +671,10 @@ export class FeishuAdapter implements PlatformAdapter {
       return;
     }
 
+    const updatedRevision = this.nextCardRevision(event.messageId);
+    const cards = parts.map((part, index) =>
+      buildFeishuCard(part, elapsedFor(part), index === 0 ? { revision: updatedRevision } : undefined),
+    );
     let startIndex = 0;
     try {
       await this.channel.updateCard(event.messageId, cards[0]!);

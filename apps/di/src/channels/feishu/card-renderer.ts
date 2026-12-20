@@ -16,6 +16,11 @@ export interface BuildFeishuCardOptions {
   disabled?: boolean;
   /** 控件支持 disabled_tips 时的悬浮提示文案。 */
   disabledTip?: string;
+  /**
+   * 卡片原地更新或恢复时的递增修订号。
+   * 写入回调 value 首位（及表单提交按钮 name），避免同卡片重复操作命中 SDK 去重缓存。
+   */
+  revision?: number;
 }
 
 export interface BuildAuthCardOptions {
@@ -182,6 +187,10 @@ function buildDisabledTips(reason?: string, fallbackTip?: string): object {
   };
 }
 
+function revisionFields(revision?: number): { _v?: number } {
+  return revision !== undefined && revision > 0 ? { _v: revision } : {};
+}
+
 function buildActionButton(
   btn: ActionButton,
   elementId: string,
@@ -189,6 +198,7 @@ function buildActionButton(
     compact?: boolean;
     forceDisabled?: boolean;
     disabledTip?: string;
+    revision?: number;
   },
 ): object {
   const isDisabled = Boolean(options?.forceDisabled || btn.disabled);
@@ -217,7 +227,7 @@ function buildActionButton(
             : {}),
           behaviors: [{
             type: "callback",
-            value: { action: btn.action, value: btn.value },
+            value: { ...revisionFields(options?.revision), action: btn.action, value: btn.value },
           }],
         }),
   };
@@ -244,6 +254,7 @@ function renderActionButtonRows(
           buildActionButton(btn, `${idPrefix}_${i + colIdx}`, {
             forceDisabled: Boolean(forceDisabled || options?.disabled),
             disabledTip: options?.disabledTip,
+            revision: options?.revision,
           }),
         ],
       })),
@@ -275,10 +286,11 @@ function renderTogglesInteraction(
             behaviors: [{
               type: "callback",
               value: {
+                ...revisionFields(options?.revision),
+                next: item.checked ? item.uncheckedValue : item.checkedValue,
                 action: item.action,
-                checkedValue: item.checkedValue,
-                uncheckedValue: item.uncheckedValue,
-                nextValue: item.checked ? item.uncheckedValue : item.checkedValue,
+                on: item.checkedValue,
+                off: item.uncheckedValue,
               },
             }],
           }),
@@ -355,6 +367,7 @@ function renderItemListInteraction(
             compact: true,
             forceDisabled: options?.disabled,
             disabledTip: options?.disabledTip,
+            revision: options?.revision,
           }),
         ],
       });
@@ -390,7 +403,7 @@ function renderItemListInteraction(
         })),
         ...(pickerDisabled
           ? { disabled: true }
-          : { behaviors: [{ type: "callback", value: { action: interaction.addPicker.action } }] }),
+          : { behaviors: [{ type: "callback", value: { ...revisionFields(options?.revision), action: interaction.addPicker.action } }] }),
       });
     }
   }
@@ -431,7 +444,7 @@ function renderMultiPickerInteraction(
         {
           tag: "button",
           element_id: "di_ms_submit",
-          name: "di_multi_submit",
+          name: options?.revision && options.revision > 0 ? `di_multi_submit_${options.revision}` : "di_multi_submit",
           text: { tag: "plain_text", content: interaction.submitLabel.slice(0, 60) },
           type: "primary_filled",
           width: "fill",
@@ -512,7 +525,7 @@ export function buildFeishuCard(
         })),
         ...(pickerDisabled
           ? { disabled: true }
-          : { behaviors: [{ type: "callback", value: { action: message.interaction.action } }] }),
+          : { behaviors: [{ type: "callback", value: { ...revisionFields(options?.revision), action: message.interaction.action } }] }),
       });
     }
     const pickerActions = message.interaction.actions;
@@ -523,6 +536,7 @@ export function buildFeishuCard(
           compact: true,
           forceDisabled: Boolean(pickerDisabled || options?.disabled),
           disabledTip: options?.disabledTip,
+          revision: options?.revision,
         }),
       );
     } else if (pickerActions && pickerActions.length > 0) {
@@ -570,7 +584,11 @@ export function buildFeishuCard(
                   },
                   behaviors: [{
                     type: "callback",
-                    value: { action: message.interaction.confirmAction, token: message.interaction.token },
+                    value: {
+                      ...revisionFields(options?.revision),
+                      action: message.interaction.confirmAction,
+                      token: message.interaction.token,
+                    },
                   }],
                 }),
           }],
@@ -593,7 +611,11 @@ export function buildFeishuCard(
               : {
                   behaviors: [{
                     type: "callback",
-                    value: { action: message.interaction.cancelAction, token: message.interaction.token },
+                    value: {
+                      ...revisionFields(options?.revision),
+                      action: message.interaction.cancelAction,
+                      token: message.interaction.token,
+                    },
                   }],
                 }),
           }],
