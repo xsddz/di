@@ -10,6 +10,14 @@ export interface RegisteredChannel {
   adapter: PlatformAdapter;
 }
 
+/** 延迟实例化渠道描述符：仅在真正需要新建/重建连接时才构造底层 Adapter，避免 SIGHUP 泄漏定时器。 */
+export interface ChannelDescriptor {
+  name: string;
+  signature: string;
+  adapter?: PlatformAdapter;
+  createAdapter?: () => PlatformAdapter;
+}
+
 function instanceSignature(payload: {
   instanceId: string;
   appId: string;
@@ -21,9 +29,9 @@ function instanceSignature(payload: {
   return createHash("sha256").update(JSON.stringify(payload)).digest("hex").slice(0, 24);
 }
 
-/** 根据非秘密服务配置和环境变量构造多个渠道实例；凭证存在不会隐式启用。 */
-export function createChannelRegistry(config: ServiceConfig, env: NodeJS.ProcessEnv = process.env): RegisteredChannel[] {
-  const channels: RegisteredChannel[] = [];
+/** 仅解析配置、校验凭据与计算摘要，不提前实例化未变更的渠道连接器。 */
+export function createChannelSpecs(config: ServiceConfig, env: NodeJS.ProcessEnv = process.env): ChannelDescriptor[] {
+  const specs: ChannelDescriptor[] = [];
   const seenAppIds = new Map<string, string>();
   for (const [instanceId, instance] of Object.entries(config.channels.feishu.instances)) {
     if (!instance.enabled) continue;
@@ -41,25 +49,28 @@ export function createChannelRegistry(config: ServiceConfig, env: NodeJS.Process
       );
     }
     seenAppIds.set(appKey, instanceId);
-    channels.push({
+    const options = {
+      instanceId,
+      appId,
+      appSecret,
+      groupMode: instance.groupMode,
+      replyInThread: instance.replyInThread,
+      domain,
+    };
+    specs.push({
       name: `feishu:${instanceId}`,
-      signature: instanceSignature({
-        instanceId,
-        appId,
-        appSecret,
-        groupMode: instance.groupMode,
-        replyInThread: instance.replyInThread,
-        domain,
-      }),
-      adapter: new FeishuAdapter({
-        instanceId,
-        appId,
-        appSecret,
-        groupMode: instance.groupMode,
-        replyInThread: instance.replyInThread,
-        domain,
-      }),
+      signature: instanceSignature(options),
+      createAdapter: () => new FeishuAdapter(options),
     });
   }
-  return channels;
+  return specs;
+}
+
+/** 根据非秘密服务配置和环境变量构造多个渠道实例；凭证存在不会隐式启用。 */
+export function createChannelRegistry(config: ServiceConfig, env: NodeJS.ProcessEnv = process.env): RegisteredChannel[] {
+  return createChannelSpecs(config, env).map((spec) => ({
+    name: spec.name,
+    signature: spec.signature,
+    adapter: spec.adapter ?? spec.createAdapter!(),
+  }));
 }

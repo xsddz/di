@@ -455,6 +455,24 @@ test("di setup wizard configures custom provider, avoids orphan default bot, ver
     );
     assert.equal(linuxIsoResult.isolationMode, "os-user");
     assert.equal((await loadServiceConfig({ dataDir: linuxIsoResult.dataDir })).isolation.mode, "os-user");
+
+    // Switching existing os-user config back to none via interactive wizard must persist isolation.mode = "none"
+    assert.equal(isLikelyPrivateBaseUrl("http://[::1]:11434/v1"), true);
+    const switchBackPrompter = createScriptedPrompter({
+      asks: [linuxIsoResult.dataDir],
+      selects: [
+        "none", // switch back from os-user to none
+        "skip", // skip model
+      ],
+      confirms: [false],
+      secrets: [],
+    });
+    const switchBackResult = await runSetupWizard(
+      switchBackPrompter.prompter,
+      { env: isolatedEnv, platform: "linux", skipService: true },
+    );
+    assert.equal(switchBackResult.isolationMode, "none");
+    assert.equal((await loadServiceConfig({ dataDir: linuxIsoResult.dataDir })).isolation.mode, "none");
   } finally {
     if (savedAppId === undefined) delete process.env.FEISHU_ABC_APP_ID;
     else process.env.FEISHU_ABC_APP_ID = savedAppId;
@@ -593,6 +611,24 @@ test("di info inventories written files and di uninstall safely handles dry-run,
     const parsedInfo = JSON.parse(cliInfo.stdout) as { dataDir: string; binary: { standalone: boolean } };
     assert.equal(parsedInfo.dataDir, resolve(dataDir));
     assert.equal(parsedInfo.binary.standalone, false);
+
+    // 5. --purge-data refuses dangerous paths (/, HOME, or non-DI non-empty directories)
+    const nonDiDir = join(root, "unrelated-user-files");
+    await mkdir(nonDiDir, { recursive: true });
+    await writeFile(join(nonDiDir, "important.txt"), "do-not-delete", "utf8");
+    await assert.rejects(
+      () => runUninstall({ dataDir: "/", platform: "linux", env, proc: devProc, purgeData: true, yes: true }, { log: () => undefined }),
+      /安全拒绝/,
+    );
+    await assert.rejects(
+      () => runUninstall({ dataDir: homeDir, platform: "linux", env, proc: devProc, purgeData: true, yes: true }, { log: () => undefined }),
+      /安全拒绝/,
+    );
+    await assert.rejects(
+      () => runUninstall({ dataDir: nonDiDir, platform: "linux", env, proc: devProc, purgeData: true, yes: true }, { log: () => undefined }),
+      /不包含任何 DI 特征文件/,
+    );
+    assert.equal(await readFile(join(nonDiDir, "important.txt"), "utf8"), "do-not-delete");
   } finally {
     await rm(root, { recursive: true, force: true });
   }

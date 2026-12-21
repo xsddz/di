@@ -67,18 +67,29 @@ export async function runDoctor(input: DoctorInput = {}): Promise<DoctorReport> 
   try {
     await access(dataDir, constants.R_OK | constants.W_OK);
     checks.push({ name: "data-dir", status: "ok", detail: `数据目录可读写：${dataDir}` });
-  } catch {
-    checks.push({
-      name: "data-dir",
-      status: "warn",
-      detail: `数据目录尚未创建或不可写：${dataDir}`,
-      hint: `请运行 di init --data-dir ${dataDir}`,
-    });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code === "EACCES" || code === "EPERM") {
+      checks.push({
+        name: "data-dir",
+        status: "error",
+        detail: `数据目录无读写权限：${dataDir}`,
+        hint: `请使用 sudo di doctor 或检查目录属主与权限：${dataDir}`,
+      });
+    } else {
+      checks.push({
+        name: "data-dir",
+        status: "warn",
+        detail: `数据目录尚未创建或不可写：${dataDir}`,
+        hint: `请运行 di init --data-dir ${dataDir}`,
+      });
+    }
   }
 
   if (process.platform !== "win32") {
     for (const [checkName, filePath, label] of [
       ["auth-permissions", resolve(dataDir, "config/auth.json"), "全局凭据文件"],
+      ["users-permissions", resolve(dataDir, "users.json"), "用户映射文件"],
       ...(loadedEnvPath ? [["env-permissions", loadedEnvPath, "环境文件"]] : []),
     ] as const) {
       try {
@@ -158,7 +169,7 @@ export async function runDoctor(input: DoctorInput = {}): Promise<DoctorReport> 
           name: "isolation",
           status: "warn",
           detail: `隔离模式：os-user（前缀 ${serviceConfig.isolation.userPrefix}，家目录 ${serviceConfig.isolation.homeBaseDir}）；当前进程非 root，运行 daemon 时请通过 systemd 系统服务或 sudo 启动`,
-          hint: "安装系统服务：di service install --start",
+          hint: "安装系统服务：sudo di service install",
         });
       } else {
         checks.push({
@@ -168,6 +179,19 @@ export async function runDoctor(input: DoctorInput = {}): Promise<DoctorReport> 
         });
       }
       if (process.platform === "linux") {
+        try {
+          const cfgInfo = await stat(resolve(dataDir, "config"));
+          if ((cfgInfo.mode & 0o077) !== 0) {
+            checks.push({
+              name: "config-dir-permissions",
+              status: "warn",
+              detail: `os-user 模式下配置目录权限过宽 (${(cfgInfo.mode & 0o777).toString(8)})：${resolve(dataDir, "config")}`,
+              hint: `建议执行 sudo chmod 700 ${resolve(dataDir, "config")}`,
+            });
+          }
+        } catch {
+          // ignore
+        }
         try {
           const identityService = new PiService({ dataDir });
           try {

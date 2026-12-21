@@ -1,10 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { isIP } from "node:net";
-import { dirname, join } from "node:path";
-import type { Api, Credential } from "../sdk/pi-sdk.js";
+import { chmod, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { readStoredCredential, type Api, type Credential } from "../sdk/pi-sdk.js";
 import type {
   ProviderDraft,
   ProviderInfo,
@@ -15,7 +14,11 @@ import type {
   UserModelDefinition,
   UserProviderConfig,
 } from "../../../ports/provider/provider-management.js";
-import type { PiConfigService } from "../config/pi-config-service.js";
+import {
+  isPrivateAddress,
+  readJsonResponseWithLimit,
+  type PiConfigService,
+} from "../config/pi-config-service.js";
 import type { UserSpace } from "../../../domain/userspace/user-space.js";
 
 const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -43,7 +46,10 @@ interface PiProviderConfig {
   baseUrl?: string;
   api?: Api;
   authHeader?: boolean;
+  headers?: Record<string, string>;
+  compat?: Record<string, unknown>;
   models?: UserModelDefinition[];
+  [key: string]: unknown;
 }
 
 interface UserModelsConfig {
@@ -78,19 +84,26 @@ async function readModels(path: string): Promise<UserModelsConfig> {
 async function writeModels(path: string, config: UserModelsConfig): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
   const tmp = `${path}.${randomUUID()}.tmp`;
-  await writeFile(tmp, JSON.stringify(config, null, 2), { encoding: "utf-8", mode: 0o600 });
-  await chmod(tmp, 0o600).catch(() => undefined);
-  await rename(tmp, path);
+  try {
+    await writeFile(tmp, JSON.stringify(config, null, 2), { encoding: "utf-8", mode: 0o600 });
+    await chmod(tmp, 0o600).catch(() => undefined);
+    await rename(tmp, path);
+  } catch (error) {
+    await unlink(tmp).catch(() => undefined);
+    throw error;
+  }
 }
 
 function normalizeBaseUrl(value: string): string {
-  const url = new URL(value);
+  const url = new URL(value.trim());
   if (url.protocol !== "https:" && url.protocol !== "http:") {
     throw new Error("Base URL 只支持 http:// 或 https://。");
   }
   url.username = "";
   url.password = "";
-  return url.toString().replace(/\/$/, "");
+  url.pathname = url.pathname.replace(/\/+$/, "") || "/";
+  const formatted = url.toString();
+  return url.pathname === "/" && !url.search && !url.hash ? formatted.replace(/\/$/, "") : formatted;
 }
 
 function normalizeModelIds(values: string[]): string[] {
@@ -98,24 +111,17 @@ function normalizeModelIds(values: string[]): string[] {
 }
 
 function discoveryUrl(baseUrl: string, api: Api): string | undefined {
-  const root = baseUrl.replace(/\/$/, "");
-  if (api === "openai-completions" || api === "openai-responses") return `${root}/models`;
-  if (api === "anthropic-messages") return `${root.endsWith("/v1") ? root : `${root}/v1`}/models`;
-  if (api === "google-generative-ai") return `${root}/models`;
+  const parsed = new URL(baseUrl);
+  const path = parsed.pathname.replace(/\/+$/, "");
+  if (api === "openai-completions" || api === "openai-responses" || api === "google-generative-ai") {
+    parsed.pathname = `${path}/models`;
+    return parsed.toString();
+  }
+  if (api === "anthropic-messages") {
+    parsed.pathname = `${path.endsWith("/v1") ? path : `${path}/v1`}/models`;
+    return parsed.toString();
+  }
   return undefined;
-}
-
-function isPrivateAddress(address: string): boolean {
-  if (address === "::1" || address === "::" || address.startsWith("fe80:") || address.startsWith("fc") || address.startsWith("fd")) return true;
-  const mapped = address.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i)?.[1];
-  const ipv4 = mapped ?? (isIP(address) === 4 ? address : undefined);
-  if (!ipv4) return false;
-  const [a, b] = ipv4.split(".").map(Number);
-  return a === 0 || a === 10 || a === 127 || a >= 224 ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b >= 16 && b <= 31) ||
-    (a === 192 && b === 168) ||
-    (a === 100 && b >= 64 && b <= 127);
 }
 
 async function assertPublicDiscoveryUrl(value: string): Promise<void> {
@@ -180,6 +186,7 @@ export class PiProviderManagement implements ProviderManagement {
   readonly capabilities: ProviderManagementCapabilities = {
     list: true, customProviders: true, builtInOverrides: true, discovery: true,
   };
+  private static readonly userModelChains = new Map<string, Promise<unknown>>();
   private readonly pending = new Map<string, PendingDraft>();
   private readonly pendingProtocols = new Map<string, PendingProtocolChoice>();
 
@@ -187,6 +194,20 @@ export class PiProviderManagement implements ProviderManagement {
     private readonly userSpace: UserSpace,
     private readonly config: PiConfigService,
   ) {}
+
+  private serializedUserModels<T>(userId: string, fn: () => Promise<T>): Promise<T> {
+    const key = resolve(this.userSpace.userModelsPath(userId));
+    const previous = PiProviderManagement.userModelChains.get(key) ?? Promise.resolve();
+    const result = previous.then(fn, fn);
+    const tail = result.catch(() => undefined);
+    PiProviderManagement.userModelChains.set(key, tail);
+    void tail.finally(() => {
+      if (PiProviderManagement.userModelChains.get(key) === tail) {
+        PiProviderManagement.userModelChains.delete(key);
+      }
+    });
+    return result;
+  }
 
   private pendingStatePath(userId: string): string {
     return join(this.userSpace.agentDir(userId), ".pending-provider.json");
@@ -214,8 +235,13 @@ export class PiProviderManagement implements ProviderManagement {
     }
     mkdirSync(dirname(path), { recursive: true });
     const tmp = `${path}.${randomUUID()}.tmp`;
-    writeFileSync(tmp, JSON.stringify(state, null, 2), { encoding: "utf-8", mode: 0o600 });
-    renameSync(tmp, path);
+    try {
+      writeFileSync(tmp, JSON.stringify(state, null, 2), { encoding: "utf-8", mode: 0o600 });
+      renameSync(tmp, path);
+    } catch (error) {
+      try { unlinkSync(tmp); } catch { /* ignore */ }
+      throw error;
+    }
   }
 
   private sweep(): void {
@@ -244,7 +270,8 @@ export class PiProviderManagement implements ProviderManagement {
   }
 
   async get(userId: string, providerId: string): Promise<ProviderInfo | undefined> {
-    return (await this.list(userId)).find((provider) => provider.id === providerId);
+    const id = providerId.trim().toLowerCase();
+    return (await this.list(userId)).find((provider) => provider.id === id);
   }
 
   private async discover(
@@ -255,16 +282,8 @@ export class PiProviderManagement implements ProviderManagement {
   ): Promise<{ models: UserModelDefinition[]; status: ProviderDraft["discovery"]; error?: string }> {
     const url = discoveryUrl(baseUrl, api);
     if (!url) return { models: [], status: "unsupported" };
-    const runtime = await this.config.createModelRuntime(userId);
-    let credential: Credential | undefined;
-    try {
-      const result = await runtime.getAuth(providerId, { signal: AbortSignal.timeout(5_000) });
-      if (result?.auth.apiKey) credential = { type: "api_key", key: result.auth.apiKey };
-    } catch {
-      // 新供应商在写入 models.json 前可能尚未注册。
-    }
-    // 回退到链式 CredentialStore 直接读取，仍保持用户优先、全局兜底。
-    credential ??= await this.config.createCredentialStore(userId).read(providerId);
+    // 安全边界：自动发现只能使用当前用户自己保存的凭据，绝不携带全局管理员凭据或宿主机环境变量密钥
+    const credential = readStoredCredential(providerId, this.userSpace.userAuthPath(userId));
     try {
       await assertPublicDiscoveryUrl(url);
       const response = await fetch(url, {
@@ -273,7 +292,7 @@ export class PiProviderManagement implements ProviderManagement {
         signal: AbortSignal.timeout(10_000),
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      return { models: extractModels(await response.json()), status: "success" };
+      return { models: extractModels(await readJsonResponseWithLimit(response)), status: "success" };
     } catch (error) {
       return {
         models: [],
@@ -310,10 +329,17 @@ export class PiProviderManagement implements ProviderManagement {
       throw new Error(`“${id}”是 pi 已注册供应商；使用 /provider edit ${id} <Base URL> 创建用户覆盖，或 /provider auth ${id} 配置认证。`);
     }
     if (operation === "edit" && !current && !registered) throw new Error(`供应商不存在: ${id}`);
-    const preserveBuiltInModels = operation === "edit" && Boolean(registered) && (!current || current.builtInOverride) && requestedModelIds.length === 0;
+    const normalizedRequested = normalizeModelIds(requestedModelIds);
+    const isGlobalCustom = await this.config.isGlobalCustomProvider(id);
+    const preserveBuiltInModels =
+      operation === "edit" &&
+      Boolean(registered) &&
+      !isGlobalCustom &&
+      (!current || current.builtInOverride) &&
+      normalizedRequested.length === 0;
     const registeredApi = registered?.getModels()[0]?.api;
     const api = current?.protocol ?? registeredApi ?? this.inferApi(baseUrl);
-    if (api) return this.prepare(userId, operation, id, api, baseUrl, requestedModelIds, preserveBuiltInModels);
+    if (api) return this.prepare(userId, operation, id, api, baseUrl, normalizedRequested, preserveBuiltInModels);
 
     const choice: PendingProtocolChoice = {
       kind: "protocol-choice",
@@ -321,7 +347,7 @@ export class PiProviderManagement implements ProviderManagement {
       operation,
       providerId: id,
       baseUrl,
-      requestedModels: requestedModelIds,
+      requestedModels: normalizedRequested,
       token: `pp_${randomUUID()}`,
       expiresAt: Date.now() + PENDING_TTL_MS,
     };
@@ -339,7 +365,7 @@ export class PiProviderManagement implements ProviderManagement {
     const persisted = this.readPendingState(userId);
     const choice = this.pendingProtocols.get(token) ?? (persisted.protocol?.token === token ? persisted.protocol : undefined);
     if (!choice || choice.userId !== userId) throw new Error("协议选择请求不存在或已过期。");
-    const api = API_ALIASES[apiValue.toLowerCase()];
+    const api = API_ALIASES[apiValue.trim().toLowerCase()];
     if (!api) throw new Error("不支持的接口兼容类型。");
     this.pendingProtocols.delete(token);
     if (persisted.protocol?.token === token) {
@@ -368,7 +394,7 @@ export class PiProviderManagement implements ProviderManagement {
     this.sweep();
     const id = providerId.trim().toLowerCase();
     if (!PROVIDER_ID_PATTERN.test(id)) throw new Error("Provider ID 只能包含小写字母、数字、点、下划线和连字符。");
-    if (!SUPPORTED_APIS.has(apiValue as Api)) throw new Error("不支持的 API 类型。");
+    if (!preserveBuiltInModels && !SUPPORTED_APIS.has(apiValue as Api)) throw new Error("不支持的 API 类型。");
     const api = apiValue as Api;
     const baseUrl = normalizeBaseUrl(baseUrlValue);
     const current = await this.get(userId, id);
@@ -430,66 +456,91 @@ export class PiProviderManagement implements ProviderManagement {
     if (persisted.draft?.token === token) {
       this.writePendingState(userId, { ...persisted, draft: undefined });
     }
-    const path = this.userSpace.userModelsPath(userId);
-    const original = await readModels(path);
-    const providers = { ...(original.providers ?? {}) };
-    const providerConfig: PiProviderConfig = draft.preserveBuiltInModels
-      ? { baseUrl: draft.baseUrl }
-      : {
-          baseUrl: draft.baseUrl,
-          api: draft.protocol as Api,
-          models: draft.models,
-        };
-    providers[draft.providerId] = providerConfig;
-    const config: UserModelsConfig = { ...original, providers };
-    await writeModels(path, config);
+    return this.serializedUserModels(userId, async () => {
+      const path = this.userSpace.userModelsPath(userId);
+      const original = await readModels(path);
+      const providers = { ...(original.providers ?? {}) };
+      const existing = providers[draft.providerId];
+      const preservedMeta: Partial<PiProviderConfig> = existing
+        ? {
+            ...(existing.name !== undefined ? { name: existing.name } : {}),
+            ...(existing.authHeader !== undefined ? { authHeader: existing.authHeader } : {}),
+            ...(existing.headers !== undefined ? { headers: existing.headers } : {}),
+            ...(existing.compat !== undefined ? { compat: existing.compat } : {}),
+          }
+        : {};
+      const providerConfig: PiProviderConfig = draft.preserveBuiltInModels
+        ? { ...preservedMeta, baseUrl: draft.baseUrl }
+        : {
+            ...preservedMeta,
+            baseUrl: draft.baseUrl,
+            api: draft.protocol as Api,
+            models: draft.models,
+          };
+      providers[draft.providerId] = providerConfig;
+      const config: UserModelsConfig = { ...original, providers };
+      await writeModels(path, config);
 
-    // 让 pi 自己解析最终 models.json；失败时原子回滚到保存前配置。
-    try {
-      const runtime = await this.config.createModelRuntime(userId);
-      if (runtime.getError()) throw new Error(runtime.getError());
-    } catch (error) {
-      await writeModels(path, original);
-      throw error;
-    }
-    const runtime = await this.config.createModelRuntime(userId);
-    return {
-      id: draft.providerId,
-      name: providerConfig.name,
-      baseUrl: providerConfig.baseUrl,
-      protocol: providerConfig.api as ProviderProtocol | undefined,
-      authHeader: providerConfig.authHeader,
-      models: providerConfig.models ?? [],
-      authConfigured: runtime.getProviderAuthStatus(draft.providerId).configured,
-      builtInOverride: draft.preserveBuiltInModels,
-    };
+      // 让 pi 自己解析最终 models.json；失败时原子回滚到保存前配置。
+      try {
+        const runtime = await this.config.createModelRuntime(userId);
+        if (runtime.getError()) throw new Error(runtime.getError());
+        return {
+          id: draft.providerId,
+          name: providerConfig.name,
+          baseUrl: providerConfig.baseUrl,
+          protocol: providerConfig.api as ProviderProtocol | undefined,
+          authHeader: providerConfig.authHeader,
+          models: providerConfig.models ?? [],
+          authConfigured: runtime.getProviderAuthStatus(draft.providerId).configured,
+          builtInOverride: draft.preserveBuiltInModels,
+        };
+      } catch (error) {
+        await writeModels(path, original);
+        throw error;
+      }
+    });
   }
 
   cancel(userId: string, token: string): boolean {
     this.sweep();
     const persisted = this.readPendingState(userId);
     const draft = this.pending.get(token) ?? (persisted.draft?.token === token ? persisted.draft : undefined);
-    if (!draft || draft.userId !== userId) return false;
-    this.pending.delete(token);
-    if (persisted.draft?.token === token) {
-      this.writePendingState(userId, { ...persisted, draft: undefined });
+    if (draft && draft.userId === userId) {
+      this.pending.delete(token);
+      if (persisted.draft?.token === token) {
+        this.writePendingState(userId, { ...persisted, draft: undefined });
+      }
+      return true;
     }
-    return true;
+    const protocol = this.pendingProtocols.get(token) ?? (persisted.protocol?.token === token ? persisted.protocol : undefined);
+    if (protocol && protocol.userId === userId) {
+      this.pendingProtocols.delete(token);
+      if (persisted.protocol?.token === token) {
+        this.writePendingState(userId, { ...persisted, protocol: undefined });
+      }
+      return true;
+    }
+    return false;
   }
 
   async remove(userId: string, providerId: string): Promise<boolean> {
-    const path = this.userSpace.userModelsPath(userId);
-    const config = await readModels(path);
-    if (!config.providers?.[providerId]) return false;
-    delete config.providers[providerId];
-    await writeModels(path, config);
-    return true;
+    const id = providerId.trim().toLowerCase();
+    return this.serializedUserModels(userId, async () => {
+      const path = this.userSpace.userModelsPath(userId);
+      const config = await readModels(path);
+      if (!config.providers?.[id]) return false;
+      delete config.providers[id];
+      await writeModels(path, config);
+      return true;
+    });
   }
 
   async reset(userId: string, providerId: string): Promise<boolean> {
-    const current = await this.get(userId, providerId);
+    const id = providerId.trim().toLowerCase();
+    const current = await this.get(userId, id);
     if (!current) return false;
     if (!current.builtInOverride) throw new Error("自定义供应商不能 reset；请使用 /provider remove。");
-    return this.remove(userId, providerId);
+    return this.remove(userId, id);
   }
 }

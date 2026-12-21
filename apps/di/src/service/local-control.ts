@@ -94,19 +94,29 @@ function createLineReader(
   onFrame: (frame: unknown) => void,
   onError: (error: Error) => void,
 ): void {
-  let buffer = "";
+  let parts: string[] = [];
+  let lineBytes = 0;
   socket.setEncoding("utf8");
   socket.on("data", (chunk: string) => {
-    buffer += chunk;
-    if (Buffer.byteLength(buffer, "utf8") > MAX_FRAME_BYTES) {
-      onError(new Error("本地控制面消息超过最大长度限制。"));
-      socket.destroy();
-      return;
-    }
-    let newline = buffer.indexOf("\n");
-    while (newline !== -1) {
-      const line = buffer.slice(0, newline).trim();
-      buffer = buffer.slice(newline + 1);
+    let offset = 0;
+    while (offset < chunk.length) {
+      const newline = chunk.indexOf("\n", offset);
+      const end = newline === -1 ? chunk.length : newline;
+      const segment = chunk.slice(offset, end);
+      const segBytes = Buffer.byteLength(segment, "utf8");
+      if (lineBytes + segBytes > MAX_FRAME_BYTES) {
+        onError(new Error("本地控制面消息超过最大长度限制。"));
+        socket.destroy();
+        return;
+      }
+      if (segment.length > 0) {
+        parts.push(segment);
+        lineBytes += segBytes;
+      }
+      if (newline === -1) return;
+      const line = parts.join("").trim();
+      parts = [];
+      lineBytes = 0;
       if (line) {
         try {
           onFrame(JSON.parse(line) as unknown);
@@ -116,7 +126,7 @@ function createLineReader(
           return;
         }
       }
-      newline = buffer.indexOf("\n");
+      offset = newline + 1;
     }
   });
 }
@@ -174,6 +184,7 @@ export class LocalControlServer {
   private watcher: FSWatcher | null = null;
   private watchDebounce: ReturnType<typeof setTimeout> | null = null;
   private readonly tokensByUid = new Map<number, TokenEntry>();
+  private readonly activeSockets = new Set<Socket>();
   private syncChain = Promise.resolve();
   private started = false;
   private readonly ownerUid: number;
@@ -192,11 +203,14 @@ export class LocalControlServer {
       throw new Error(`同数据目录已有另一个 di daemon 正在监听本地控制面 (${this.paths.socketPath})。`);
     }
 
-    await mkdir(this.paths.tokensDir, { recursive: true });
+    // 启动前清空遗留 tokensDir，避免控制面操作之前被普通用户持有的目录（防止符号链接 TOCTOU）
+    await rm(this.paths.tokensDir, { recursive: true, force: true }).catch(() => undefined);
+    await mkdir(this.paths.tokensDir, { recursive: true, mode: 0o711 });
     if (this.options.isolationMode === "os-user") {
       // 确保 dataDir 可被本地用户穿越到 run/，同时锁定 config/ (0700) 与 users.json (0600)
       await chmod(resolve(this.options.dataDir), 0o755).catch(() => undefined);
       await chmod(join(resolve(this.options.dataDir), "config"), 0o700).catch(() => undefined);
+      await chmod(join(resolve(this.options.dataDir), "users.json"), 0o600).catch(() => undefined);
       await chmod(this.paths.runDir, 0o711).catch(() => undefined);
       await chmod(this.paths.tokensDir, 0o711).catch(() => undefined);
     } else {
@@ -310,18 +324,26 @@ export class LocalControlServer {
   }
 
   private async writeTokenFile(entry: TokenEntry): Promise<void> {
+    // 安全写入：在 root 独占 0700 暂存目录内完成写文件、设权、转属主，再在 root 独占的 tokensDir 内原子发布，
+    // 绝不在目标用户已拥有的目录下执行任何 root 写/chmod/chown 操作，杜绝符号链接 TOCTOU。
     const dir = join(this.paths.tokensDir, String(entry.uid));
-    const file = join(dir, "token");
-    const tmp = `${file}.${randomUUID()}.tmp`;
-    await mkdir(dir, { recursive: true, mode: 0o700 });
-    await writeFile(tmp, `${entry.token}\n`, { encoding: "utf8", mode: 0o600 });
-    await chmod(tmp, 0o600);
-    if (this.ownerUid === 0 && entry.uid !== 0) {
-      await chown(dir, entry.uid, entry.gid);
-      await chown(tmp, entry.uid, entry.gid);
+    const stageDir = join(this.paths.tokensDir, `.stage-${entry.uid}-${randomUUID()}`);
+    const stageFile = join(stageDir, "token");
+    try {
+      await mkdir(stageDir, { recursive: true, mode: 0o700 });
+      await chmod(stageDir, 0o700);
+      await writeFile(stageFile, `${entry.token}\n`, { encoding: "utf8", mode: 0o600 });
+      await chmod(stageFile, 0o600);
+      if (this.ownerUid === 0 && entry.uid !== 0) {
+        await chown(stageFile, entry.uid, entry.gid);
+        await chown(stageDir, entry.uid, entry.gid);
+      }
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      await rename(stageDir, dir);
+    } catch (error) {
+      await rm(stageDir, { recursive: true, force: true }).catch(() => undefined);
+      throw error;
     }
-    await chmod(dir, 0o700);
-    await rename(tmp, file);
   }
 
   private authenticate(presentedToken: string): TokenEntry | undefined {
@@ -363,17 +385,29 @@ export class LocalControlServer {
   }
 
   private handleConnection(socket: Socket): void {
+    this.activeSockets.add(socket);
     const pendingCallbacks = new Map<string, { resolve: (value: string) => void; reject: (error: Error) => void }>();
     let handledAsk = false;
+    const handshakeTimer = setTimeout(() => {
+      if (!handledAsk && !socket.destroyed) {
+        sendFrame(socket, { kind: "result", ok: false, error: "本地控制面等待请求超时。" });
+        socket.destroy();
+      }
+    }, 15_000);
+    handshakeTimer.unref?.();
 
     const failPendingCallbacks = (reason: string) => {
+      clearTimeout(handshakeTimer);
       for (const pending of pendingCallbacks.values()) {
         pending.reject(new Error(reason));
       }
       pendingCallbacks.clear();
     };
 
-    socket.once("close", () => failPendingCallbacks("本地客户端连接已断开。"));
+    socket.once("close", () => {
+      this.activeSockets.delete(socket);
+      failPendingCallbacks("本地客户端连接已断开。");
+    });
     socket.once("error", () => failPendingCallbacks("本地客户端连接异常。"));
 
     const requestClientCallback = (
@@ -407,6 +441,7 @@ export class LocalControlServer {
 
         if (frame.kind !== "ask" || handledAsk) return;
         handledAsk = true;
+        clearTimeout(handshakeTimer);
 
         void (async () => {
           try {
@@ -462,6 +497,10 @@ export class LocalControlServer {
     if (this.server) {
       const server = this.server;
       this.server = null;
+      for (const socket of this.activeSockets) {
+        socket.destroy();
+      }
+      this.activeSockets.clear();
       await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
     }
     this.tokensByUid.clear();
@@ -553,12 +592,15 @@ export async function tryAskViaLocalControl(request: LocalControlAskRequest): Pr
       if (!settled) finish(new Error("本地控制面在返回结果前已关闭连接。"));
     });
 
+    let progressChain = Promise.resolve();
     createLineReader(
       socket,
       (raw) => {
         const frame = raw as ServerToClientFrame;
         if (frame.kind === "progress" && frame.progress) {
-          void request.context?.onProgress?.(frame.progress).catch(() => undefined);
+          progressChain = progressChain
+            .then(() => request.context?.onProgress?.(frame.progress))
+            .catch(() => undefined);
           return;
         }
         if (frame.kind === "callback_req" && typeof frame.id === "string") {
@@ -592,11 +634,13 @@ export async function tryAskViaLocalControl(request: LocalControlAskRequest): Pr
           return;
         }
         if (frame.kind === "result") {
-          if (frame.ok) {
-            finish(undefined, frame.message);
-          } else {
-            finish(new Error(frame.error || "本地控制面执行失败。"));
-          }
+          void progressChain.finally(() => {
+            if (frame.ok) {
+              finish(undefined, frame.message);
+            } else {
+              finish(new Error(frame.error || "本地控制面执行失败。"));
+            }
+          });
         }
       },
       (error) => finish(error),

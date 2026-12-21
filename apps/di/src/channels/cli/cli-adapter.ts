@@ -84,17 +84,18 @@ export class CliAdapter implements PlatformAdapter {
   }
 
   private async readInput(request: RequestInputRequest): Promise<string> {
-    if (!stdin.isTTY || !stdout.isTTY) {
+    if (!stdin.isTTY || !stderr.isTTY) {
       throw new Error("当前 CLI 输入不是交互终端，不能继续需要选择或文本输入的认证流程。");
     }
-    stdout.write(`${request.title}\n${request.message}\n`);
-    const readline = createInterface({ input: stdin, output: stdout });
+    // 交互提示统一写到 stderr，保证 stdout 仅输出最终结果或纯净 --json 负载
+    stderr.write(`${request.title}\n${request.message}\n`);
+    const readline = createInterface({ input: stdin, output: stderr });
     try {
       if (request.type === "select") {
         const options = request.options ?? [];
         if (options.length === 0) throw new Error("认证流程没有提供可选项。");
         for (const [index, option] of options.entries()) {
-          stdout.write(`${index + 1}. ${option.label}${option.description ? ` — ${option.description}` : ""}\n`);
+          stderr.write(`${index + 1}. ${option.label}${option.description ? ` — ${option.description}` : ""}\n`);
         }
         for (;;) {
           const answer = (await readline.question("> ")).trim();
@@ -102,25 +103,32 @@ export class CliAdapter implements PlatformAdapter {
           if (String(index) === answer && index >= 1 && index <= options.length) return options[index - 1]!.value;
           const direct = options.find((option) => option.value === answer);
           if (direct) return direct.value;
-          stdout.write(`请输入 1-${options.length} 的序号。\n`);
+          stderr.write(`请输入 1-${options.length} 的序号。\n`);
         }
       }
       const value = (await readline.question(`${request.placeholder ?? "> "}: `)).trim();
       if (!value) throw new Error("认证输入不能为空。");
-      const maxLength = Math.min(Math.max(request.maxLength ?? 2000, 1), 2000);
+      const maxLength = Math.min(Math.max(request.maxLength ?? 1000, 1), 1000);
       if (value.length > maxLength) throw new Error(`认证输入超过 ${maxLength} 字符限制。`);
       return value;
+    } catch (error) {
+      if (error instanceof Error && (error.name === "AbortError" || ("code" in error && error.code === "ERR_USE_AFTER_CLOSE"))) {
+        throw new Error("已取消认证。");
+      }
+      throw error;
     } finally {
       readline.close();
     }
   }
 
   private async readSecret(request: SecretInputRequest): Promise<string> {
-    if (!stdin.isTTY || !stdout.isTTY || typeof stdin.setRawMode !== "function") {
+    if (!stdin.isTTY || !stderr.isTTY || typeof stdin.setRawMode !== "function") {
       throw new Error("当前 CLI 输入不是交互终端，不能安全读取认证秘密。");
     }
     try {
-      return await readSecretFromTty(`${request.title}\n${request.message}`, request.maxLength ?? 1000);
+      return await readSecretFromTty(`${request.title}\n${request.message}`, request.maxLength ?? 1000, {
+        output: stderr,
+      });
     } catch (error) {
       if (error instanceof Error && error.message === "已取消输入。") throw new Error("已取消认证。");
       if (error instanceof Error && error.message === "输入内容不能为空。") throw new Error("认证信息不能为空。");

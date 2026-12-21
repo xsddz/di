@@ -25,6 +25,7 @@ interface CachedGlobalState {
   defaultModel?: string;
   routes: Map<string, ProxyRoute>;
   sanitizedProviders: Record<string, StoredProviderEntry>;
+  directBaseUrls: Record<string, string>;
   proxiedProviders: string[];
 }
 
@@ -41,39 +42,61 @@ const HOP_BY_HOP_HEADERS = new Set([
   "content-length",
 ]);
 
-function stripSecretFields(entry: StoredProviderEntry, proxyBaseUrl: string): StoredProviderEntry {
+function stripSecretFields(entry: StoredProviderEntry, targetBaseUrl: string): StoredProviderEntry {
+  const sanitizedModels = entry.models?.map((model) => {
+    const { headers: _headers, baseUrl: _baseUrl, apiKey: _apiKey, ...rest } = model;
+    return rest;
+  });
   const cleaned: StoredProviderEntry = {
     ...(entry.name ? { name: entry.name } : {}),
-    baseUrl: proxyBaseUrl,
+    baseUrl: targetBaseUrl,
     ...(entry.api ? { api: entry.api } : {}),
     ...(entry.authHeader !== undefined ? { authHeader: entry.authHeader } : {}),
-    ...(entry.models ? { models: entry.models } : {}),
+    ...(entry.compat !== undefined ? { compat: entry.compat } : {}),
+    ...(sanitizedModels ? { models: sanitizedModels } : {}),
   };
   return cleaned;
 }
 
-function extractIncomingToken(req: IncomingMessage, parsedUrl: URL): {
-  token?: string;
-  carrier?: "bearer" | "x-api-key" | "x-goog-api-key" | "query-key";
-} {
+type TokenCarrier = "bearer" | "x-api-key" | "x-goog-api-key" | "query-key";
+
+function extractIncomingToken(
+  req: IncomingMessage,
+  parsedUrl: URL,
+  isKnownToken: (candidate: string) => boolean,
+): { token?: string; carrier?: TokenCarrier } {
+  const candidates: Array<{ token: string; carrier: TokenCarrier }> = [];
   const auth = req.headers.authorization;
   if (typeof auth === "string") {
     const match = auth.match(/^Bearer\s+(.+)$/i);
-    if (match?.[1]?.trim()) return { token: match[1].trim(), carrier: "bearer" };
+    if (match?.[1]?.trim()) candidates.push({ token: match[1].trim(), carrier: "bearer" });
   }
   const xApiKey = req.headers["x-api-key"];
   if (typeof xApiKey === "string" && xApiKey.trim()) {
-    return { token: xApiKey.trim(), carrier: "x-api-key" };
+    candidates.push({ token: xApiKey.trim(), carrier: "x-api-key" });
   }
   const xGoog = req.headers["x-goog-api-key"];
   if (typeof xGoog === "string" && xGoog.trim()) {
-    return { token: xGoog.trim(), carrier: "x-goog-api-key" };
+    candidates.push({ token: xGoog.trim(), carrier: "x-goog-api-key" });
   }
   const queryKey = parsedUrl.searchParams.get("key");
   if (queryKey?.trim()) {
-    return { token: queryKey.trim(), carrier: "query-key" };
+    candidates.push({ token: queryKey.trim(), carrier: "query-key" });
   }
-  return {};
+  const matched = candidates.find((item) => isKnownToken(item.token));
+  return matched ?? candidates[0] ?? {};
+}
+
+function parseConnectionHeaderTokens(header: string | string[] | undefined): Set<string> {
+  const tokens = new Set<string>();
+  const values = Array.isArray(header) ? header : header ? [header] : [];
+  for (const raw of values) {
+    for (const token of raw.split(",")) {
+      const normalized = token.trim().toLowerCase();
+      if (normalized) tokens.add(normalized);
+    }
+  }
+  return tokens;
 }
 
 const DEFAULT_MAX_REQUEST_BODY_BYTES = 64 * 1024 * 1024;
@@ -142,14 +165,19 @@ function waitForDrain(res: ServerResponse, signal: AbortSignal): Promise<boolean
 }
 
 function joinUpstreamUrl(baseUrl: string, restPath: string, searchParams: URLSearchParams): string {
-  const base = baseUrl.replace(/\/+$/, "");
+  const parsed = new URL(baseUrl);
+  const basePath = parsed.pathname.replace(/\/+$/, "");
   const suffix = restPath.startsWith("/") ? restPath : `/${restPath}`;
-  const query = searchParams.toString();
-  return `${base}${suffix}${query ? `?${query}` : ""}`;
+  parsed.pathname = `${basePath}${suffix === "/" && basePath ? "" : suffix}`;
+  for (const [key, value] of searchParams.entries()) {
+    parsed.searchParams.set(key, value);
+  }
+  return parsed.toString();
 }
 
 export class GlobalProviderProxy {
   private server: Server | null = null;
+  private startingPromise: Promise<void> | null = null;
   private boundPort = 0;
   private readonly userByToken = new Map<string, string>();
   private readonly tokenByUser = new Map<string, string>();
@@ -174,23 +202,29 @@ export class GlobalProviderProxy {
 
   async start(): Promise<void> {
     if (this.server) return;
-    const server = createServer((req, res) => {
-      void this.handleRequest(req, res);
-    });
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(0, "127.0.0.1", () => {
-        server.off("error", reject);
-        resolve();
+    if (this.startingPromise) return this.startingPromise;
+    this.startingPromise = (async () => {
+      const server = createServer((req, res) => {
+        void this.handleRequest(req, res);
       });
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", () => {
+          server.off("error", reject);
+          resolve();
+        });
+      });
+      const addr = server.address() as AddressInfo | null;
+      if (!addr || typeof addr === "string") {
+        server.close();
+        throw new Error("无法获取 GlobalProviderProxy 本地监听端口。");
+      }
+      this.server = server;
+      this.boundPort = addr.port;
+    })().finally(() => {
+      this.startingPromise = null;
     });
-    const addr = server.address() as AddressInfo | null;
-    if (!addr || typeof addr === "string") {
-      server.close();
-      throw new Error("无法获取 GlobalProviderProxy 本地监听端口。");
-    }
-    this.server = server;
-    this.boundPort = addr.port;
+    return this.startingPromise;
   }
 
   async stop(): Promise<void> {
@@ -241,7 +275,7 @@ export class GlobalProviderProxy {
     }
     const [globalConfig, runtime] = await Promise.all([
       this.configService.readGlobalModelsConfig(),
-      this.configService.createGlobalModelRuntime(),
+      this.configService.createGlobalModelRuntime({ allowOAuthRefresh: true }),
     ]);
     const available = await runtime.getAvailable();
     const firstModelByProvider = new Map<string, (typeof available)[number]>();
@@ -253,6 +287,7 @@ export class GlobalProviderProxy {
 
     const routes = new Map<string, ProxyRoute>();
     const sanitizedProviders: Record<string, StoredProviderEntry> = {};
+    const directBaseUrls: Record<string, string> = {};
     const proxiedProviders: string[] = [];
     const customProviders = globalConfig.providers ?? {};
 
@@ -275,21 +310,26 @@ export class GlobalProviderProxy {
                 .map(([k, v]) => [k, v as string]),
             )
           : undefined;
-
-      routes.set(id, {
-        providerId: id,
-        upstreamBaseUrl,
-        ...(extraHeaders ? { extraHeaders } : {}),
-      });
-
-      if (customEntry) {
-        sanitizedProviders[id] = stripSecretFields(customEntry, proxyEndpoint);
-      } else {
-        sanitizedProviders[id] = { baseUrl: proxyEndpoint };
-      }
+      const hasExtraHeaders = Boolean(extraHeaders && Object.keys(extraHeaders).length > 0);
 
       if (hasAuth) {
+        routes.set(id, {
+          providerId: id,
+          upstreamBaseUrl,
+          ...(hasExtraHeaders ? { extraHeaders } : {}),
+        });
+        if (customEntry) {
+          sanitizedProviders[id] = stripSecretFields(customEntry, proxyEndpoint);
+          if (!hasExtraHeaders) {
+            directBaseUrls[id] = upstreamBaseUrl;
+          }
+        } else {
+          sanitizedProviders[id] = { baseUrl: proxyEndpoint };
+        }
         proxiedProviders.push(id);
+      } else if (customEntry) {
+        // 全局未配置凭据的自定义供应商不经过代理，保留真实上游 URL 便于用户使用个人凭据直连
+        sanitizedProviders[id] = stripSecretFields(customEntry, upstreamBaseUrl);
       }
     }
 
@@ -299,6 +339,7 @@ export class GlobalProviderProxy {
       defaultModel: typeof globalConfig.defaultModel === "string" ? globalConfig.defaultModel.trim() || undefined : undefined,
       routes,
       sanitizedProviders,
+      directBaseUrls,
       proxiedProviders,
     };
     this.cachedState = state;
@@ -314,6 +355,7 @@ export class GlobalProviderProxy {
       version: state.version,
       ...(state.defaultModel ? { defaultModel: state.defaultModel } : {}),
       providers: structuredClone(state.sanitizedProviders),
+      ...(Object.keys(state.directBaseUrls).length > 0 ? { directBaseUrls: { ...state.directBaseUrls } } : {}),
       proxiedProviders: [...state.proxiedProviders],
       proxyToken,
     };
@@ -341,7 +383,7 @@ export class GlobalProviderProxy {
       return;
     }
 
-    const { token, carrier } = extractIncomingToken(req, parsedUrl);
+    const { token, carrier } = extractIncomingToken(req, parsedUrl, (candidate) => this.userByToken.has(candidate));
     const userId = token ? this.userByToken.get(token) : undefined;
     if (!token || !userId) {
       this.sendJsonError(res, 401, "Invalid or revoked DI proxy token.");
@@ -386,19 +428,19 @@ export class GlobalProviderProxy {
       const upstreamBase = authResult?.auth.baseUrl?.trim() || route.upstreamBaseUrl;
 
       const forwardQuery = new URLSearchParams(parsedUrl.searchParams);
-      if (carrier === "query-key") {
-        if (realApiKey) forwardQuery.set("key", realApiKey);
+      if (forwardQuery.get("key")?.trim() === token) {
+        if (carrier === "query-key" && realApiKey) forwardQuery.set("key", realApiKey);
         else forwardQuery.delete("key");
       }
 
+      const reqDynamicHopByHop = parseConnectionHeaderTokens(req.headers.connection);
       const upstreamHeaders = new Headers();
       for (const [key, value] of Object.entries(req.headers)) {
         if (value === undefined) continue;
         const lower = key.toLowerCase();
-        if (HOP_BY_HOP_HEADERS.has(lower)) continue;
-        if (lower === "authorization" && carrier === "bearer") continue;
-        if (lower === "x-api-key" && carrier === "x-api-key") continue;
-        if (lower === "x-goog-api-key" && carrier === "x-goog-api-key") continue;
+        if (HOP_BY_HOP_HEADERS.has(lower) || reqDynamicHopByHop.has(lower)) continue;
+        // 无条件剥离所有可能携带代理临时 Token 的鉴权头，避免 authHeader=true 等场景泄漏 di_px_*
+        if (lower === "authorization" || lower === "x-api-key" || lower === "x-goog-api-key") continue;
         if (Array.isArray(value)) {
           for (const item of value) upstreamHeaders.append(key, item);
         } else {
@@ -416,10 +458,22 @@ export class GlobalProviderProxy {
           if (typeof value === "string") upstreamHeaders.set(key, value);
         }
       }
-      if (realApiKey) {
-        if (carrier === "x-api-key") upstreamHeaders.set("x-api-key", realApiKey);
-        else if (carrier === "x-goog-api-key") upstreamHeaders.set("x-goog-api-key", realApiKey);
-        else if (carrier === "bearer") upstreamHeaders.set("authorization", `Bearer ${realApiKey}`);
+      const hasExplicitAuthHeader =
+        upstreamHeaders.has("authorization") ||
+        upstreamHeaders.has("x-api-key") ||
+        upstreamHeaders.has("x-goog-api-key");
+      if (realApiKey && !hasExplicitAuthHeader) {
+        if (carrier === "x-api-key") {
+          if (realApiKey.includes("sk-ant-oat")) {
+            upstreamHeaders.set("authorization", `Bearer ${realApiKey}`);
+          } else {
+            upstreamHeaders.set("x-api-key", realApiKey);
+          }
+        } else if (carrier === "x-goog-api-key") {
+          upstreamHeaders.set("x-goog-api-key", realApiKey);
+        } else if (carrier === "bearer") {
+          upstreamHeaders.set("authorization", `Bearer ${realApiKey}`);
+        }
       }
 
       const method = (req.method ?? "GET").toUpperCase();
@@ -435,14 +489,16 @@ export class GlobalProviderProxy {
       const upstreamRes = await fetch(upstreamUrl, {
         method,
         headers: upstreamHeaders,
+        redirect: "error",
         ...(body && body.length > 0 ? { body: new Uint8Array(body) } : {}),
         signal: controller.signal,
       });
 
+      const resDynamicHopByHop = parseConnectionHeaderTokens(upstreamRes.headers.get("connection") ?? undefined);
       const responseHeaders: Record<string, string> = {};
       upstreamRes.headers.forEach((value, key) => {
         const lower = key.toLowerCase();
-        if (HOP_BY_HOP_HEADERS.has(lower)) return;
+        if (HOP_BY_HOP_HEADERS.has(lower) || resDynamicHopByHop.has(lower)) return;
         // fetch 自动解压 gzip/br，避免传递原始 content-encoding 导致下游再次解压失败
         if (lower === "content-encoding") return;
         responseHeaders[key] = value;
@@ -455,10 +511,14 @@ export class GlobalProviderProxy {
       }
 
       const reader = upstreamRes.body.getReader();
+      let completed = false;
       try {
         for (;;) {
           const { done, value } = await reader.read();
-          if (done) break;
+          if (done) {
+            completed = true;
+            break;
+          }
           if (res.destroyed || res.writableEnded) break;
           if (!res.write(value)) {
             const drained = await waitForDrain(res, controller.signal);
@@ -466,6 +526,10 @@ export class GlobalProviderProxy {
           }
         }
       } finally {
+        if (!completed) {
+          controller.abort();
+          await reader.cancel().catch(() => undefined);
+        }
         reader.releaseLock();
       }
       if (!res.writableEnded && !res.destroyed) res.end();
@@ -478,7 +542,8 @@ export class GlobalProviderProxy {
         if (!res.writableEnded && !res.destroyed) res.end();
         return;
       }
-      this.sendJsonError(res, 502, `Upstream provider error: ${error instanceof Error ? error.message : String(error)}`);
+      console.warn(`[proxy] 上游供应商 ${providerId} 请求失败:`, error instanceof Error ? error.message : String(error));
+      this.sendJsonError(res, 502, `Upstream provider request failed (${providerId}).`);
     } finally {
       const set = this.activeRequests.get(userId);
       set?.delete(controller);

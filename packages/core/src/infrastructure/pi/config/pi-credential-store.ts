@@ -12,8 +12,8 @@ import {
   type CredentialStore,
 } from "../sdk/pi-sdk.js";
 import { randomUUID } from "node:crypto";
-import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { chmod, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 
 async function readAuthFile(path: string): Promise<Record<string, Credential>> {
   try {
@@ -27,32 +27,50 @@ async function readAuthFile(path: string): Promise<Record<string, Credential>> {
 }
 
 async function writeAuthFileAtomic(path: string, data: Record<string, Credential>): Promise<void> {
-  await mkdir(dirname(path), { recursive: true });
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const tmp = `${path}.${randomUUID()}.tmp`;
-  await writeFile(tmp, JSON.stringify(data, null, 2), { encoding: "utf-8", mode: 0o600 });
-  await chmod(tmp, 0o600).catch(() => undefined);
-  await rename(tmp, path);
+  try {
+    await writeFile(tmp, JSON.stringify(data, null, 2), { encoding: "utf-8", mode: 0o600 });
+    await chmod(tmp, 0o600).catch(() => undefined);
+    await rename(tmp, path);
+  } catch (error) {
+    await unlink(tmp).catch(() => undefined);
+    throw error;
+  }
 }
 
 export class PiCredentialStore implements CredentialStore {
-  private chain: Promise<unknown> = Promise.resolve();
+  private static readonly writeChains = new Map<string, Promise<unknown>>();
+  private readonly lockKey: string;
 
   constructor(
     private readonly userAuthPath: string,
     private readonly globalAuthPath?: string,
     private readonly ephemeralFallback?: (providerId: string) => Credential | undefined,
-  ) {}
+    private readonly shouldSkipGlobalFallback?: (providerId: string) => boolean,
+  ) {
+    this.lockKey = resolve(userAuthPath);
+  }
 
-  /** 串行化所有写操作，避免并发读-改-写竞争 */
+  /** 按目标 auth.json 路径跨实例串行化写操作，避免同用户多 Scope 并发读-改-写竞争 */
   private serialized<T>(fn: () => Promise<T>): Promise<T> {
-    const result = this.chain.then(fn, fn);
-    this.chain = result.catch(() => undefined);
+    const previous = PiCredentialStore.writeChains.get(this.lockKey) ?? Promise.resolve();
+    const result = previous.then(fn, fn);
+    const tail = result.catch(() => undefined);
+    PiCredentialStore.writeChains.set(this.lockKey, tail);
+    void tail.finally(() => {
+      if (PiCredentialStore.writeChains.get(this.lockKey) === tail) {
+        PiCredentialStore.writeChains.delete(this.lockKey);
+      }
+    });
     return result;
   }
 
   async read(providerId: string, _options?: AuthOperationOptions): Promise<Credential | undefined> {
+    const userCred = readStoredCredential(providerId, this.userAuthPath);
+    if (userCred) return userCred;
+    if (this.shouldSkipGlobalFallback?.(providerId)) return undefined;
     return (
-      readStoredCredential(providerId, this.userAuthPath) ??
       (this.globalAuthPath ? readStoredCredential(providerId, this.globalAuthPath) : undefined) ??
       this.ephemeralFallback?.(providerId)
     );
@@ -74,10 +92,8 @@ export class PiCredentialStore implements CredentialStore {
   ): Promise<Credential | undefined> {
     return this.serialized(async () => {
       const user = await readAuthFile(this.userAuthPath);
-      const current =
-        user[providerId] ??
-        // 兜底凭证可被升级为用户凭证；但临时代理 Token 绝不写入用户 auth.json
-        (this.globalAuthPath ? readStoredCredential(providerId, this.globalAuthPath) : undefined);
+      // 绝不把全局共享凭据或临时代理 Token 复制/提升到用户 auth.json
+      const current = user[providerId];
       const next = await fn(current);
       if (next === undefined) return current; // undefined 表示保持不变
       user[providerId] = next;

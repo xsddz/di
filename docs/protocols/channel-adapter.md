@@ -8,7 +8,7 @@
 
 1. **渠道自闭环**：渠道 SDK、连接、事件、媒体、卡片、回复关联、更新和回调全部留在渠道实现内；
 2. **核心单一实现**：身份、权限、命令、模型、会话和业务规则只在 core 中实现；
-3. **渠道无关交互**：核心只声明 `picker`、`confirmation` 等交互意图，渠道决定使用下拉、按钮、菜单或文本降级；
+3. **渠道无关交互**：核心只声明 `picker`、`multi_picker`、`confirmation`、`actions`、`toggles`、`item_list` 等交互意图，渠道决定使用下拉、勾选器、按钮、菜单或文本降级；
 4. **能力真实声明**：Adapter 只声明当前已实现能力，不声明路线图能力；
 5. **可降级**：缺少富交互能力的渠道使用 `fallbackText` 和编号输入完成同一功能。
 
@@ -150,6 +150,8 @@ interface OutgoingMessage {
   status?: MessageStatus;
   interaction?: MessageInteraction;
   attachments?: OutgoingAttachment[];
+  /** 可选：动作已触发原流式卡片自行收敛（如 chat.abort）时，提示渠道跳过覆写。 */
+  suppressUpdate?: boolean;
 }
 
 interface OutgoingAttachment {
@@ -171,39 +173,28 @@ interface OutgoingAttachment {
 | `status` | 只用于模型运行、占位、模型异常等；纯命令通常不提供 |
 | `interaction` | 渠道无关交互意图；渠道有能力则原生渲染，否则降级 |
 | `attachments` | core 已安全读取的出站附件；渠道只能上传该内容，不读取服务器路径 |
+| `suppressUpdate` | 可选；当交互动作已触发原流式卡片自行更新（如 `chat.abort`）时跳过原地覆写 |
 
-### 3.5 Picker 与 Confirmation
+### 3.5 结构化交互类型
 
-```ts
-interface PickerInteraction {
-  type: "picker";
-  action: string;
-  placeholder: string;
-  options: Array<{ label: string; value: string }>;
-  selectedValue?: string;
-}
+完整类型定义位于 `packages/core/src/ports/platform/types.ts` 与[结构化交互协议](./interaction.md)，当前支持 6 种渠道无关交互意图：
 
-interface ConfirmationInteraction {
-  type: "confirmation";
-  confirmAction: string;
-  cancelAction: string;
-  token: string;
-  confirmLabel: string;
-  cancelLabel: string;
-  confirmTitle?: string;
-  confirmText?: string;
-}
-```
+- `picker`：单选下拉选择器（可附底部辅助 `actions` 与 `disabled` 锁定态）；
+- `multi_picker`：多选下拉筛选器（一次性提交选中列表，用于 `/scoped-models`）；
+- `confirmation`：有副作用操作的双按钮确认（携带短时单次有效 `token` 及可选 `confirmTitle`/`confirmText`）；
+- `actions`：轻量直达按钮组（如流式生成中的「停止」或快捷后续操作，支持原生 `confirm`）；
+- `toggles`：独立布尔开关列表（如 `/settings` 勾选器）；
+- `item_list`：异构状态对象列表（每行按状态展示行内操作按钮，底部可附接入选择器，用于 `/provider`）。
 
 渠道映射建议：
 
-| 渠道 | Picker | Confirmation |
-|------|--------|--------------|
-| 飞书 | Card 2.0 `select_static` | Card 2.0 主按钮 + 取消按钮，回调走 `card.action.trigger` |
-| Slack | Block Kit `static_select` | Block Kit actions 按钮 |
-| Discord | String Select Menu | Buttons |
-| CLI | 打印 `fallbackText` 编号列表，命令参数或交互式 stdin 选择 | 交互终端可显式 y/n 并结构化回传；非交互模式不得自动确认 |
-| 不支持交互的平台 | 输出 `fallbackText`，由后续文本消息完成选择 | 输出 `fallbackText`，不得自动执行有副作用的操作 |
+| 渠道 | `picker` / `multi_picker` | `confirmation` / `actions` | `toggles` / `item_list` |
+|------|--------|--------------|--------------|
+| 飞书 | Card 2.0 `select_static` / `multi_select_static` | Card 2.0 按钮组与原生二次确认框（`card.action.trigger`） | Card 2.0 `checker` / `column_set` 行内按钮 |
+| Slack | Block Kit `static_select` / `multi_static_select` | Block Kit actions 按钮 | Block Kit checkboxes / section + accessory |
+| Discord | String Select Menu | Buttons | Buttons / Select 降级 |
+| CLI | 打印 `fallbackText` 编号列表，命令参数或交互式 stdin 选择 | 交互终端显式 y/n 并结构化回传；非交互模式不得自动确认 | 输出 `fallbackText` 文本清单 |
+| 不支持交互的平台 | 输出 `fallbackText`，由后续文本消息完成选择 | 输出 `fallbackText`，不得自动执行有副作用的操作 | 输出 `fallbackText` |
 
 `confirmation` 规则：
 
@@ -257,6 +248,8 @@ interface OutgoingProgress {
   // 截至当前的完整 assistant 正文快照，不是单个 token
   text: string;
   status?: MessageStatus;
+  // 可选：运行中提供的交互控件（如「停止生成」按钮），最终回复卡片会自动替换移除
+  interaction?: MessageInteraction;
 }
 ```
 
@@ -279,7 +272,9 @@ interface PlatformCapabilities {
   reply: boolean;
   update: boolean;
   richMessage: boolean;
-  interactions: Array<"picker" | "confirmation">;
+  interactions: Array<
+    "picker" | "multi_picker" | "confirmation" | "actions" | "toggles" | "item_list"
+  >;
   streaming: boolean;
   files: { receive: boolean; send: boolean };
   images: { receive: boolean; send: boolean };
@@ -295,7 +290,7 @@ interface PlatformCapabilities {
   reply: true,
   update: true,
   richMessage: true,
-  interactions: ["picker", "confirmation"],
+  interactions: ["picker", "multi_picker", "confirmation", "actions", "toggles", "item_list"],
   streaming: true,
   files: { receive: true, send: true },
   images: { receive: true, send: true },
@@ -365,40 +360,16 @@ interface PlatformCapabilities {
 | 能力 | 位置 |
 |------|------|
 | SDK、WS、重连、去重 | `feishu-adapter.ts` |
-| p2p 文本、图片、文件过滤与身份提取 | `feishu-adapter.ts` |
-| file_key/image_key 下载、格式识别和渠道大小限制 | `feishu-adapter.ts` |
-| OutgoingAttachment 上传并回复图片/文件 | `feishu-adapter.ts` |
-| replyTo、占位卡片、最终更新、失败降级 | `feishu-adapter.ts` |
-| Card 2.0、分割线、灰色备注、picker 与 confirmation 渲染 | `card-renderer.ts` |
-| 正文增量卡片更新、1 秒节流、快照合并和串行化 | `feishu-adapter.ts` |
-| card.action.trigger 解析 | `feishu-adapter.ts` |
-| `model.select`、`model.select.default`、`session.select`、`session.fork`、`session.tree`、`session.tree.confirm`、`file.delivery.confirm`、`file.delivery.cancel`、`thinking.select`、`thinking.select.default`、`settings.toggle`、`models.scope.toggle`、`provider.auth.select`、`provider.logout.select`、`provider.logout.confirm`、`provider.logout.cancel`、`provider.protocol`、`provider.save`、`provider.cancel` 结构化上报 | `feishu-adapter.ts` |
+| 私聊与群聊/话题消息解析、群策略过滤（`mention`/`disabled`/`open`）与身份提取 | `feishu-adapter.ts` / `feishu-policy.ts` |
+| `im.v1.messageResource.get` 附件下载、流式字节限额与格式识别 | `feishu-adapter.ts` |
+| OutgoingAttachment 上传并回复图片/文件（超 10 MiB 图片自动降级文件） | `feishu-adapter.ts` |
+| replyTo、占位卡片、最终更新、失败降级与 UTF-8 字节预算分卡 | `feishu-adapter.ts` / `card-renderer.ts` |
+| Card 2.0、分割线、灰色备注与 6 类结构化交互控件渲染 | `card-renderer.ts` |
+| 正文增量卡片更新、1 秒节流、快照合并、串行化与运行中停止按钮 | `feishu-adapter.ts` |
+| `card.action.trigger` 解析、发起人校验、卡面修订号防重与原位置灰 | `feishu-adapter.ts` |
+| 全部协议注册 action 的结构化上报（完整目录见[结构化交互协议](./interaction.md)） | `feishu-adapter.ts` |
 
-core 只看见：
-
-```ts
-{ type: "text", platform: "feishu", channelInstanceId, platformUserId, text }
-```
-
-附件消息：
-
-```ts
-{ type: "attachment", platform: "feishu", channelInstanceId, platformUserId,
-  text?, attachments: [{ type, name, mimeType, size, data }] }
-```
-
-或交互：
-
-```ts
-{ type: "interaction", platform: "feishu", channelInstanceId, platformUserId,
-  action: "model.select" | "session.select" | "session.fork" | "session.tree" |
-    "session.tree.confirm" | "file.delivery.confirm" | "file.delivery.cancel" |
-    "thinking.select" | "thinking.select.default" | "settings.toggle" | "models.scope.toggle" | "provider.auth.select" | "provider.logout.select" | "provider.logout.confirm" |
-    "provider.logout.cancel" | "provider.protocol" | "provider.save" | "provider.cancel",
-  value: string }
-```
-
-因此当前仍符合“飞书渠道自闭环”的设计，而且比此前拼接命令文本的实现边界更清晰。
+core 只看见标准化 `IncomingTextMessage`、`IncomingAttachmentMessage` 与 `IncomingInteraction`（含可选 `conversationScope`），不感知任何飞书 SDK 或卡片 schema。因此飞书渠道完全自闭环。
 
 ---
 

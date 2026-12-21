@@ -116,9 +116,10 @@ di service install
 ### 服务托管与热重载
 
 ```bash
+di service start           # 启动已安装的后台服务
 di service status          # 查看运行状态（Linux 同步支持 systemctl status di）
 di service logs -f         # 实时日志（Linux 同步支持 journalctl -u di -f）
-di service reload          # 增删机器人后 SIGHUP 增量热重载（未变更机器人不断线）
+di service reload          # 修改 service.json 或 daemon.env 后 SIGHUP 增量热重载（未变更机器人不断线）
 di service restart         # 重启服务（切换 isolation.mode 后必需）
 di service stop
 di service uninstall       # 仅卸载后台服务注册，保留二进制与数据目录
@@ -148,6 +149,7 @@ di admin revoke <userId>                               # 撤销管理员权限
 di admin user rename <userId> <newName>                # 修改渠道账号名（保留家目录与会话）
 di admin user unbind <userId> [--instance feishu:abc]  # 解绑身份以便重新 /init（保留原家目录）
 di admin user bind-os <userId> <linuxUser>             # 绑定到宿主机已有 Linux 用户（os-user 模式）
+di admin user add-os <linuxUser> [--name <display>]    # 为宿主机已有 Linux 用户直接建 DI 账号并授权使用 di ask
 di admin user merge <fromUserId> <toUserId>            # 合并身份绑定（不合并目录文件）
 di admin user disable <userId>                         # 禁用并立即终止活动 runtime/worker
 di admin user enable <userId>

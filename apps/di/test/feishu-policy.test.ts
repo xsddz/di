@@ -88,4 +88,33 @@ test("Feishu skips pending card for /init and instant commands", () => {
   assert.equal(feishuPendingCardHint("", true).text, "正在处理附件…");
   assert.equal(feishuPendingCardHint("你好", false).text, "思考中…");
   assert.equal(feishuPendingCardHint("你好", false).abortable, true);
+
+  // /tree <id> summarize triggers LLM summary pending card
+  assert.equal(shouldSendFeishuPendingCard("/tree 2 summarize", false), true);
+  assert.equal(shouldSendFeishuPendingCard("/tree 2", false), false);
+  assert.equal(feishuPendingCardHint("/tree 2 summarize", false).label, "摘要中");
+  assert.equal(feishuPendingCardHint("/tree 2 summarize", false).abortable, true);
+});
+
+test("Feishu group replyInThread keeps Turn 1 root message and Turn 2 thread replies in the same conversation scope", () => {
+  const turn1 = feishuConversationScope(
+    { chatType: "group", chatId: "oc_group", messageId: "om_root_1" },
+    "abc",
+    { replyInThread: true },
+  );
+  const turn2 = feishuConversationScope(
+    { chatType: "group", chatId: "oc_group", messageId: "om_reply_2", rootId: "om_root_1", threadId: "omt_thread_1" },
+    "abc",
+    { replyInThread: true },
+  );
+  assert.deepEqual(turn1, { kind: "thread", id: "abc\0om_root_1" });
+  assert.deepEqual(turn2, turn1);
+
+  // When replyInThread is false, root group message stays in group scope
+  const nonThread = feishuConversationScope(
+    { chatType: "group", chatId: "oc_group", messageId: "om_root_1" },
+    "abc",
+    { replyInThread: false },
+  );
+  assert.deepEqual(nonThread, { kind: "group", id: "abc\0oc_group" });
 });

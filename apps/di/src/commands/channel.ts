@@ -413,7 +413,16 @@ export function registerChannelCommand(program: Command): void {
       }
 
       const targetEnvFile = resolve(options.envFile ?? defaultEnvFilePath(dataDir));
-      const envLoaded = await loadEffectiveEnv({ dataDir, envFile: options.envFile });
+      let envLoaded: Awaited<ReturnType<typeof loadEffectiveEnv>>;
+      try {
+        envLoaded = await loadEffectiveEnv({ dataDir, envFile: options.envFile });
+      } catch (error) {
+        if (options.envFile && /\bENOENT\b|no such file/i.test(error instanceof Error ? error.message : String(error))) {
+          envLoaded = { explicit: true, env: { ...process.env }, loadedKeys: [] };
+        } else {
+          throw error;
+        }
+      }
       let savedCreds: { appId: string; appSecret: string } | undefined;
       if (!options.skipAuth) {
         savedCreds = await collectCredentials({
@@ -500,6 +509,7 @@ export function registerChannelCommand(program: Command): void {
     .option("--clear-template-dir", "清除资源模板目录")
     .option("--app-id-env <envName>", "修改 App ID 环境变量名")
     .option("--app-secret-env <envName>", "修改 App Secret 环境变量名")
+    .option("--env-file <path>", "环境变量文件路径（用于校验 App ID 冲突）")
     .action(async function (this: Command, name: string, options: {
       description?: string;
       clearDescription?: boolean;
@@ -517,12 +527,33 @@ export function registerChannelCommand(program: Command): void {
       clearTemplateDir?: boolean;
       appIdEnv?: string;
       appSecretEnv?: string;
+      envFile?: string;
     }) {
       const paths = globalPaths(this, {});
       const { dataDir } = resolveServicePaths(paths, process.env);
       const nextPrompt = await resolvePromptText(options.systemPrompt, options.systemPromptFile);
       const nextTools = options.defaultTools ? parseToolsOption(options.defaultTools) : undefined;
       const replyInThreadSet = this.getOptionValueSource("replyInThread") === "cli";
+
+      const envLoaded = await loadEffectiveEnv({ dataDir, envFile: options.envFile });
+      const existingConfig = await loadServiceConfig(paths, envLoaded.env);
+      const existingInst = existingConfig.channels.feishu.instances[name];
+      if (!existingInst) throw new Error(`飞书实例不存在: ${name}`);
+      const nextDomain = options.domain ?? existingInst.domain ?? "feishu";
+      const nextAppIdEnv = options.appIdEnv ?? existingInst.appIdEnv;
+      const effectiveAppId = envLoaded.env[nextAppIdEnv]?.trim();
+      if (existingInst.enabled && effectiveAppId) {
+        const conflicts = findFeishuInstancesByAppId(existingConfig.channels.feishu.instances, effectiveAppId, envLoaded.env, {
+          domain: nextDomain,
+          excludeInstanceId: name,
+          enabledOnly: true,
+        });
+        if (conflicts.length > 0) {
+          throw new Error(
+            `飞书 App ID (${effectiveAppId}) 已被已启用实例 ${conflicts.join("、")} 使用，无法修改为冲突配置。`,
+          );
+        }
+      }
 
       const { configPath, current } = await mutateFeishuInstanceConfig(paths, name, (existing) => {
         if (!existing) throw new Error(`飞书实例不存在: ${name}`);
@@ -587,7 +618,16 @@ export function registerChannelCommand(program: Command): void {
       });
       if (!creds) throw new Error("未提供凭据。");
 
-      const envLoaded = await loadEffectiveEnv({ dataDir: config.dataDir, envFile: options.envFile });
+      let envLoaded: Awaited<ReturnType<typeof loadEffectiveEnv>>;
+      try {
+        envLoaded = await loadEffectiveEnv({ dataDir: config.dataDir, envFile: options.envFile });
+      } catch (error) {
+        if (options.envFile && /\bENOENT\b|no such file/i.test(error instanceof Error ? error.message : String(error))) {
+          envLoaded = { explicit: true, env: { ...process.env }, loadedKeys: [] };
+        } else {
+          throw error;
+        }
+      }
       if (instance.enabled) {
         const conflicts = findFeishuInstancesByAppId(config.channels.feishu.instances, creds.appId, envLoaded.env, {
           domain: instance.domain ?? "feishu",
@@ -623,9 +663,10 @@ export function registerChannelCommand(program: Command): void {
   feishu.command("enable")
     .description("启用指定飞书机器人实例")
     .argument("<name>", "实例名称")
-    .action(async function (this: Command, name: string) {
+    .option("--env-file <path>", "环境变量文件路径（用于校验 App ID 冲突）")
+    .action(async function (this: Command, name: string, options: { envFile?: string }) {
       const paths = globalPaths(this, {});
-      const envLoaded = await loadEffectiveEnv({ dataDir: paths.dataDir });
+      const envLoaded = await loadEffectiveEnv({ dataDir: paths.dataDir, envFile: options.envFile });
       const config = await loadServiceConfig(paths, envLoaded.env);
       const target = config.channels.feishu.instances[name];
       if (!target) throw new Error(`飞书实例不存在: ${name}`);

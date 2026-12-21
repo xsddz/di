@@ -10,11 +10,18 @@ export function shouldHandleFeishuMessage(message: Pick<NormalizedMessage, "chat
 }
 
 export function feishuConversationScope(
-  message: Pick<NormalizedMessage, "chatType" | "chatId" | "threadId" | "rootId">,
+  message: Pick<NormalizedMessage, "chatType" | "chatId" | "threadId" | "rootId"> & { messageId?: string },
   instanceId: string,
+  options?: { replyInThread?: boolean },
 ): ConversationScope {
   const scoped = (id: string) => `${instanceId}\0${id}`;
   if (message.chatType === "p2p") return { kind: "direct", id: scoped(message.chatId) };
+  if (options?.replyInThread) {
+    // 开启 replyInThread 时，首条群消息（messageId=om_root）与后续话题内回复（rootId=om_root）共享同一 thread scope，
+    // 避免首轮在 group scope、次轮在 thread scope 导致上下文割裂。
+    const anchor = message.rootId ?? (message.threadId ? message.threadId : message.messageId);
+    if (anchor) return { kind: "thread", id: scoped(anchor) };
+  }
   const threadId = message.threadId ?? message.rootId;
   return threadId ? { kind: "thread", id: scoped(threadId) } : { kind: "group", id: scoped(message.chatId) };
 }
@@ -60,6 +67,7 @@ export function shouldSendFeishuPendingCard(text: string, hasMedia: boolean): bo
   if (hasMedia || !text.startsWith("/")) return true;
   if (/^\/(?:compact|export|import|reload|login|skill:)(?:\s|$)/i.test(text)) return true;
   if (/^\/provider\s+(?:add|edit|save|auth)(?:\s|$)/i.test(text)) return true;
+  if (/^\/tree\s+\S+\s+summarize(?:\s|$)/i.test(text)) return true;
   return !/^\/(?:init|help|new|session|abort|compact|resume|thinking|model|settings|scoped-models|provider|logout|name|fork|clone|tree|export|import|reload|admin)(?:\s|$)/i.test(text);
 }
 
@@ -74,6 +82,9 @@ export function feishuPendingCardHint(
   }
   if (/^\/compact(?:\s|$)/i.test(trimmed)) {
     return { text: "正在压缩会话上下文…", label: "压缩中", abortable: false };
+  }
+  if (/^\/tree\s+\S+\s+summarize(?:\s|$)/i.test(trimmed)) {
+    return { text: "正在生成分支摘要并切换节点…", label: "摘要中", abortable: true, stopLabel: "停止" };
   }
   if (/^\/export(?:\s|$)/i.test(trimmed)) {
     return { text: "正在导出会话…", label: "导出中", abortable: false };

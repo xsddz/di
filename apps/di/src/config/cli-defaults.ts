@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { chmod, mkdir, rename, writeFile } from "node:fs/promises";
+import { chmod, mkdir, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 
 export interface CliDefaults {
@@ -40,8 +40,7 @@ export function readSavedDefaultDataDir(env: NodeJS.ProcessEnv = process.env): s
     if (saved) return saved;
   }
   const hasExplicitConfigDir = Boolean(env.DI_CONFIG_DIR?.trim());
-  const hasHomeContext = Boolean(env.HOME?.trim() || env.USERPROFILE?.trim() || env.XDG_CONFIG_HOME?.trim());
-  if (process.platform !== "win32" && !hasExplicitConfigDir && hasHomeContext && env.DI_NO_SYSTEM_CLI_CONFIG !== "1") {
+  if (process.platform !== "win32" && !hasExplicitConfigDir && env.DI_NO_SYSTEM_CLI_CONFIG !== "1") {
     return readDataDirFromFile(SYSTEM_CLI_CONFIG_PATH);
   }
   return undefined;
@@ -91,11 +90,16 @@ export async function saveDefaultDataDir(
   await mkdir(dirname(targetPath), { recursive: true });
   const tmp = `${targetPath}.${randomUUID()}.tmp`;
   const payload: CliDefaults = { dataDir: resolvedDataDir };
-  await writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
-  if (options.system) {
-    await chmod(dirname(targetPath), 0o755).catch(() => undefined);
-    await chmod(tmp, 0o644).catch(() => undefined);
+  try {
+    await writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`, "utf8");
+    if (options.system) {
+      await chmod(dirname(targetPath), 0o755).catch(() => undefined);
+      await chmod(tmp, 0o644).catch(() => undefined);
+    }
+    await rename(tmp, targetPath);
+  } catch (error) {
+    await unlink(tmp).catch(() => undefined);
+    throw error;
   }
-  await rename(tmp, targetPath);
   return targetPath;
 }

@@ -33,6 +33,7 @@ export interface ResolveServiceTargetOptions {
 }
 
 const SERVICE_NAME_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
+const POSIX_USERNAME_PATTERN = /^[a-z_][a-z0-9_-]{0,31}$/;
 
 async function pathExists(filePath: string): Promise<boolean> {
   try {
@@ -60,7 +61,7 @@ export function resolveDaemonExecArgs(
   const execBase = basename(proc.execPath).replace(/\.exe$/i, "").toLowerCase();
   const entry = proc.argv[1];
   const isBunVirtual = Boolean(entry && (entry.startsWith("/$bunfs/") || entry.startsWith("B:/~BUN/") || entry.startsWith("B:\\~BUN\\")));
-  if (isBunVirtual || !entry || !["node", "bun", "tsx"].includes(execBase)) {
+  if (isBunVirtual || !entry || !["node", "nodejs", "bun", "tsx"].includes(execBase)) {
     return [resolve(proc.execPath)];
   }
   return [resolve(proc.execPath), resolve(entry)];
@@ -75,9 +76,20 @@ function escapeXml(value: string): string {
     .replace(/'/g, "&apos;");
 }
 
+function escapeSystemdSpecifiers(value: string): string {
+  return value.replace(/%/g, "%%");
+}
+
 function quoteSystemdArg(arg: string): string {
-  if (/^[A-Za-z0-9_./:@=+-]+$/.test(arg)) return arg;
-  return `"${arg.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+  const escaped = escapeSystemdSpecifiers(arg);
+  if (/^[A-Za-z0-9_./:@=+-]+$/.test(escaped)) return escaped;
+  return `"${escaped.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+}
+
+function formatSystemdPathValue(pathValue: string, prefix = ""): string {
+  const escaped = escapeSystemdSpecifiers(pathValue);
+  if (/^[A-Za-z0-9_./:@=+-]+$/.test(escaped)) return `${prefix}${escaped}`;
+  return `${prefix}"${escaped.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
 }
 
 function defaultRunAsUser(env: NodeJS.ProcessEnv): string | undefined {
@@ -165,9 +177,18 @@ export async function resolveServiceTarget(options: ResolveServiceTargetOptions)
   if (options.osUserIsolation && scope === "user") {
     throw new Error("isolation.mode = \"os-user\" 需要 Linux 系统级 systemd 控制面（请勿传 --user）。");
   }
+  const explicitRunAs = options.runAsUser?.trim();
+  if (explicitRunAs) {
+    if (!POSIX_USERNAME_PATTERN.test(explicitRunAs)) {
+      throw new Error(`无效的 --run-as 用户名: ${explicitRunAs}`);
+    }
+    if (options.osUserIsolation && explicitRunAs !== "root") {
+      throw new Error("isolation.mode = \"os-user\" 要求控制面以 root 运行（以便 setpriv 降权拉起每用户 Worker），不能通过 --run-as 指定非 root 用户。");
+    }
+  }
   const runAsUser =
     scope === "system"
-      ? (options.runAsUser?.trim() || (options.osUserIsolation ? "root" : defaultRunAsUser(env)))
+      ? (explicitRunAs || (options.osUserIsolation ? "root" : defaultRunAsUser(env)))
       : undefined;
   return {
     platform: "systemd",
@@ -195,9 +216,9 @@ export function renderSystemdUnit(target: ServiceTarget): string {
     "[Service]",
     "Type=simple",
     ...(target.scope === "system" && target.runAsUser ? [`User=${target.runAsUser}`] : []),
-    `WorkingDirectory=${target.dataDir}`,
+    `WorkingDirectory=${formatSystemdPathValue(target.dataDir)}`,
     `Environment=${quoteSystemdArg(`PI_SERVICE_DATA_DIR=${target.dataDir}`)}`,
-    `EnvironmentFile=-${envFile}`,
+    `EnvironmentFile=${formatSystemdPathValue(envFile, "-")}`,
     `ExecStart=${daemonArgs.map(quoteSystemdArg).join(" ")}`,
     "ExecReload=/bin/kill -HUP $MAINPID",
     "Restart=on-failure",
@@ -361,8 +382,20 @@ export async function installService(
   options: { start?: boolean } = {},
 ): Promise<InstallServiceResult> {
   const start = options.start ?? true;
+  const dataDirExisted = await pathExists(target.dataDir);
   await mkdir(target.dataDir, { recursive: true });
   await hardenDataDirPermissions(target.dataDir);
+  if (
+    !dataDirExisted &&
+    target.platform === "systemd" &&
+    target.scope === "system" &&
+    !target.osUserIsolation &&
+    target.runAsUser &&
+    target.runAsUser !== "root" &&
+    isRoot()
+  ) {
+    runCommandSync("chown", ["-R", `${target.runAsUser}:`, target.dataDir], { allowNonZero: true });
+  }
   const unitContent = renderServiceDefinition(target);
 
   if (target.platform === "launchd") {
@@ -383,11 +416,15 @@ export async function installService(
   assertSystemdAvailable();
   if (target.scope === "system") {
     try {
+      const wasActive = start && runSystemctl("system", ["is-active", target.serviceName], { allowNonZero: true }).stdout.trim() === "active";
       await writeSystemFilePrivileged(target.unitPath, unitContent);
       runSystemctl("system", ["daemon-reload"], { privileged: true });
       runSystemctl("system", start ? ["enable", "--now", target.serviceName] : ["enable", target.serviceName], {
         privileged: true,
       });
+      if (wasActive) {
+        runSystemctl("system", ["restart", target.serviceName], { privileged: true });
+      }
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       throw new Error(
@@ -395,10 +432,14 @@ export async function installService(
       );
     }
   } else {
+    const wasActive = start && runSystemctl("user", ["is-active", target.serviceName], { allowNonZero: true }).stdout.trim() === "active";
     await mkdir(dirname(target.unitPath), { recursive: true });
     await writeFile(target.unitPath, unitContent, "utf8");
     runSystemctl("user", ["daemon-reload"]);
     runSystemctl("user", start ? ["enable", "--now", target.serviceName] : ["enable", target.serviceName]);
+    if (wasActive) {
+      runSystemctl("user", ["restart", target.serviceName]);
+    }
   }
   return { target, started: start, unitContent };
 }
@@ -489,7 +530,7 @@ export async function showServiceStatus(target: ServiceTarget): Promise<{ active
       output: [
         `服务未安装：${target.unitPath}`,
         `数据目录：${target.dataDir}`,
-        "提示：运行 di service install --start 一键安装并启动后台服务。",
+        "提示：运行 di service install 一键安装并启动后台服务。",
       ].join("\n"),
     };
   }

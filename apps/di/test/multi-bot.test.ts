@@ -77,6 +77,20 @@ test("env-file upsert/remove preserves comments, uses 0600 permissions, and enfo
     const afterRemove = await loadEffectiveEnv({ dataDir }, {});
     assert.equal(afterRemove.env.FEISHU_OPS_APP_ID, undefined);
     assert.equal(afterRemove.env.FEISHU_DEFAULT_APP_ID, "cli_default");
+
+    // Quoted values with inline comments and duplicate keys are parsed and deduplicated cleanly
+    await writeFile(
+      envPath,
+      'DUP_KEY="old value" # trailing comment\nDUP_KEY="first-duplicate"\nQUOTED_HASH="a#b" # note\n',
+      "utf-8",
+    );
+    const parsed = await loadEffectiveEnv({ dataDir }, {});
+    assert.equal(parsed.env.QUOTED_HASH, "a#b");
+    await upsertEnvFile(envPath, { DUP_KEY: "final-value" });
+    const dedupedRaw = await readFile(envPath, "utf-8");
+    assert.equal(dedupedRaw.match(/^DUP_KEY=/gm)?.length, 1);
+    const afterDedup = await loadEffectiveEnv({ dataDir }, {});
+    assert.equal(afterDedup.env.DUP_KEY, "final-value");
   } finally {
     await rm(dataDir, { recursive: true, force: true });
   }

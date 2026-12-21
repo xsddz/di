@@ -28,9 +28,9 @@ async function withService<T>(command: Command, fn: (service: PiService) => Prom
   }
 }
 
-async function executeAdmin(command: Command, args: string): Promise<void> {
+async function executeAdmin(command: Command, parts: readonly string[]): Promise<void> {
   await withService(command, async (service) => {
-    console.log(await service.admin.execute(args));
+    console.log(await service.admin.executeTokens(parts, { throwOnUsage: true }));
   });
 }
 
@@ -67,7 +67,7 @@ export function registerAdminCommand(program: Command): void {
   model.command("list")
     .description("列出全局 Provider 及模型")
     .action(async function (this: Command) {
-      await executeAdmin(this, "model list");
+      await executeAdmin(this, ["model", "list"]);
     });
   model.command("default")
     .description("查看、设置或清除全局默认模型")
@@ -76,10 +76,10 @@ export function registerAdminCommand(program: Command): void {
     .action(async function (this: Command, target: string | undefined, options: { clear?: boolean }) {
       if (options.clear && target) throw new Error("不能同时指定模型与 --clear。");
       if (options.clear) {
-        await executeAdmin(this, "model default --clear");
+        await executeAdmin(this, ["model", "default", "--clear"]);
         return;
       }
-      await executeAdmin(this, target ? `model default ${target}` : "model default");
+      await executeAdmin(this, target ? ["model", "default", target] : ["model", "default"]);
     });
 
   const provider = admin.command("provider").description("管理全局供应商与自定义模型");
@@ -88,7 +88,7 @@ export function registerAdminCommand(program: Command): void {
     .description("列出全局已配置和已认证供应商")
     .option("--all", "显示全部内置与自定义供应商")
     .action(async function (this: Command, options: { all?: boolean }) {
-      await executeAdmin(this, options.all ? "provider list --all" : "provider list");
+      await executeAdmin(this, options.all ? ["provider", "list", "--all"] : ["provider", "list"]);
     });
   provider.command("add")
     .description("添加或更新全局自定义供应商（支持中转或本地兼容接口）")
@@ -178,13 +178,13 @@ export function registerAdminCommand(program: Command): void {
     .argument("<providerId>", "内置供应商 ID（如 openai、anthropic、google）")
     .argument("<baseUrl>", "代理或自定义 Base URL")
     .action(async function (this: Command, providerId: string, baseUrl: string) {
-      await executeAdmin(this, `provider override ${providerId} ${baseUrl}`);
+      await executeAdmin(this, ["provider", "override", providerId, baseUrl]);
     });
   provider.command("remove")
     .description("删除全局自定义供应商或内置覆盖")
     .argument("<providerId>", "供应商 ID")
     .action(async function (this: Command, providerId: string) {
-      await executeAdmin(this, `provider remove ${providerId}`);
+      await executeAdmin(this, ["provider", "remove", providerId]);
     });
   provider.command("add-model")
     .description("向全局自定义供应商添加或更新单个模型")
@@ -212,7 +212,7 @@ export function registerAdminCommand(program: Command): void {
     .argument("<providerId>", "自定义供应商 ID")
     .argument("<modelId>", "模型 ID")
     .action(async function (this: Command, providerId: string, modelId: string) {
-      await executeAdmin(this, `provider remove-model ${providerId} ${modelId}`);
+      await executeAdmin(this, ["provider", "remove-model", providerId, modelId]);
     });
 
   const auth = admin.command("auth").description("管理全局共享凭据");
@@ -220,7 +220,7 @@ export function registerAdminCommand(program: Command): void {
   auth.command("list")
     .description("列出全局 auth.json 中已保存凭据的供应商")
     .action(async function (this: Command) {
-      await executeAdmin(this, "auth list");
+      await executeAdmin(this, ["auth", "list"]);
     });
   auth.command("set")
     .description("安全保存全局供应商 API Key（不接收命令行明文参数）")
@@ -233,6 +233,9 @@ export function registerAdminCommand(program: Command): void {
       }
       let apiKey: string;
       if (options.fromEnv) {
+        const { dataDir: rawDataDir, envFile } = resolveAdminOptions(this);
+        const dataDir = resolveEffectiveDataDir(rawDataDir, process.env);
+        await applyEffectiveEnvToProcess({ dataDir, envFile });
         const envName = options.fromEnv.trim();
         if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(envName)) {
           throw new Error(`环境变量名称无效: ${envName}`);
@@ -260,7 +263,7 @@ export function registerAdminCommand(program: Command): void {
     .description("删除全局 auth.json 中的供应商凭据")
     .argument("<providerId>", "供应商 ID")
     .action(async function (this: Command, providerId: string) {
-      await executeAdmin(this, `auth remove ${providerId}`);
+      await executeAdmin(this, ["auth", "remove", providerId]);
     });
 
   const user = admin.command("user").description("管理内部用户");
@@ -268,14 +271,14 @@ export function registerAdminCommand(program: Command): void {
   user.command("list")
     .description("列出内部用户、权限和状态")
     .action(async function (this: Command) {
-      await executeAdmin(this, "user list");
+      await executeAdmin(this, ["user", "list"]);
     });
   user.command("merge")
     .description("转移身份绑定，不合并用户数据")
     .argument("<from>", "来源用户 ID")
     .argument("<to>", "目标用户 ID")
     .action(async function (this: Command, from: string, to: string) {
-      await executeAdmin(this, `user merge ${from} ${to}`);
+      await executeAdmin(this, ["user", "merge", from, to]);
     });
   user.command("rename")
     .description("修改用户的渠道账号名称（保留 userId、家目录与会话）")
@@ -283,28 +286,32 @@ export function registerAdminCommand(program: Command): void {
     .argument("<newName>", "新的账号名称")
     .option("--instance <platform:instance>", "仅修改指定渠道实例（例如 feishu:default）")
     .action(async function (this: Command, userId: string, newName: string, options: { instance?: string }) {
-      const suffix = options.instance ? ` ${options.instance}` : "";
-      await executeAdmin(this, `user rename ${userId} ${newName}${suffix}`);
+      const args = options.instance
+        ? ["user", "rename", userId, newName, options.instance]
+        : ["user", "rename", userId, newName];
+      await executeAdmin(this, args);
     });
   user.command("unbind")
     .description("解绑用户的渠道身份以便其重新 /init（保留原家目录数据）")
     .argument("<userId>", "用户 ID")
     .option("--instance <platform:instance>", "仅解绑指定渠道实例（例如 feishu:default）")
     .action(async function (this: Command, userId: string, options: { instance?: string }) {
-      const suffix = options.instance ? ` ${options.instance}` : "";
-      await executeAdmin(this, `user unbind ${userId}${suffix}`);
+      const args = options.instance
+        ? ["user", "unbind", userId, options.instance]
+        : ["user", "unbind", userId];
+      await executeAdmin(this, args);
     });
   user.command("enable")
     .description("启用用户")
     .argument("<userId>", "用户 ID")
     .action(async function (this: Command, userId: string) {
-      await executeAdmin(this, `user enable ${userId}`);
+      await executeAdmin(this, ["user", "enable", userId]);
     });
   user.command("disable")
     .description("禁用用户并终止其活动 runtime")
     .argument("<userId>", "用户 ID")
     .action(async function (this: Command, userId: string) {
-      await executeAdmin(this, `user disable ${userId}`);
+      await executeAdmin(this, ["user", "disable", userId]);
     });
   user.command("bind-os")
     .description("将 DI 用户显式绑定到宿主机已有的 Linux 系统用户（os-user 隔离模式）")
@@ -312,8 +319,9 @@ export function registerAdminCommand(program: Command): void {
     .argument("<linuxUser>", "宿主机已存在的普通 Linux 用户名")
     .option("--allow-system-uid", "允许绑定 UID < 1000 的非 root 系统账号")
     .action(async function (this: Command, userId: string, linuxUser: string, options: { allowSystemUid?: boolean }) {
-      const { dataDir: rawDataDir } = resolveAdminOptions(this);
+      const { dataDir: rawDataDir, envFile } = resolveAdminOptions(this);
       const dataDir = resolveEffectiveDataDir(rawDataDir, process.env);
+      await applyEffectiveEnvToProcess({ dataDir, envFile });
       const serviceConfig = await loadServiceConfig({ dataDir }, process.env);
       const provisioner = new LinuxUserProvisioner({ settings: serviceConfig.isolation });
       await withService(this, async (service) => {
@@ -329,8 +337,9 @@ export function registerAdminCommand(program: Command): void {
     .option("--name <displayName>", "显示名称（默认使用 Linux 用户名）")
     .option("--allow-system-uid", "允许绑定 UID < 1000 的非 root 系统账号")
     .action(async function (this: Command, linuxUser: string, options: { name?: string; allowSystemUid?: boolean }) {
-      const { dataDir: rawDataDir } = resolveAdminOptions(this);
+      const { dataDir: rawDataDir, envFile } = resolveAdminOptions(this);
       const dataDir = resolveEffectiveDataDir(rawDataDir, process.env);
+      await applyEffectiveEnvToProcess({ dataDir, envFile });
       const serviceConfig = await loadServiceConfig({ dataDir }, process.env);
       const provisioner = new LinuxUserProvisioner({ settings: serviceConfig.isolation });
       await withService(this, async (service) => {
@@ -346,12 +355,12 @@ export function registerAdminCommand(program: Command): void {
     .description("授予用户管理员权限")
     .argument("<userId>", "用户 ID")
     .action(async function (this: Command, userId: string) {
-      await executeAdmin(this, `grant ${userId}`);
+      await executeAdmin(this, ["grant", userId]);
     });
   admin.command("revoke")
     .description("撤销用户管理员权限")
     .argument("<userId>", "用户 ID")
     .action(async function (this: Command, userId: string) {
-      await executeAdmin(this, `revoke ${userId}`);
+      await executeAdmin(this, ["revoke", userId]);
     });
 }

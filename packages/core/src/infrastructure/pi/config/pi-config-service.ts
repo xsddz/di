@@ -8,6 +8,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { lookup } from "node:dns/promises";
+import { readFileSync } from "node:fs";
 import { chmod, mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
 import { dirname } from "node:path";
@@ -86,6 +87,8 @@ export interface VirtualGlobalConfig {
   version: string;
   defaultModel?: string;
   providers: Record<string, StoredProviderEntry>;
+  /** 无私密固定头的自定义全局供应商真实上游 URL，用于用户自配个人凭据时直连而非走代理 401。 */
+  directBaseUrls?: Record<string, string>;
   proxiedProviders: string[];
   proxyToken: string;
 }
@@ -125,19 +128,39 @@ async function readJsonStrict<T extends Record<string, unknown>>(path: string, l
 async function writeJsonAtomic(path: string, data: unknown, mode = 0o600): Promise<void> {
   await mkdir(dirname(path), { recursive: true });
   const tmp = `${path}.${randomUUID()}.tmp`;
-  await writeFile(tmp, `${JSON.stringify(data, null, 2)}\n`, { encoding: "utf-8", mode });
-  await chmod(tmp, mode).catch(() => undefined);
-  await rename(tmp, path);
+  try {
+    await writeFile(tmp, `${JSON.stringify(data, null, 2)}\n`, { encoding: "utf-8", mode });
+    await chmod(tmp, mode).catch(() => undefined);
+    await rename(tmp, path);
+  } catch (error) {
+    await unlink(tmp).catch(() => undefined);
+    throw error;
+  }
 }
 
 async function fileVersion(path: string): Promise<string> {
   try {
     const info = await stat(path);
-    return `${info.mtimeMs}:${info.size}`;
+    return `${info.ino}:${info.mtimeMs}:${info.size}`;
   } catch (error) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") return "missing";
     return "error";
   }
+}
+
+function readUserBaseUrlOverridesSync(path: string): Set<string> {
+  const overridden = new Set<string>();
+  try {
+    const parsed = JSON.parse(readFileSync(path, "utf-8")) as ModelsConfig;
+    for (const [id, entry] of Object.entries(parsed?.providers ?? {})) {
+      if (typeof entry?.baseUrl === "string" && entry.baseUrl.trim()) {
+        overridden.add(id);
+      }
+    }
+  } catch {
+    // 缺失或不可读时不阻塞同步读取；后续 resolveModelsPath 会做严格校验
+  }
+  return overridden;
 }
 
 export function parseProviderProtocol(value: string): ProviderProtocol {
@@ -163,7 +186,9 @@ function normalizeBaseUrl(value: string): string {
   }
   url.username = "";
   url.password = "";
-  return url.toString().replace(/\/$/, "");
+  url.pathname = url.pathname.replace(/\/+$/, "") || "/";
+  const formatted = url.toString();
+  return url.pathname === "/" && !url.search && !url.hash ? formatted.replace(/\/$/, "") : formatted;
 }
 
 function normalizeModelEntry(input: GlobalModelDefinitionInput): StoredModelEntry {
@@ -188,23 +213,87 @@ function normalizeModelEntry(input: GlobalModelDefinitionInput): StoredModelEntr
   return entry;
 }
 
-function isPrivateAddress(address: string): boolean {
-  if (address === "::1" || address === "::" || address.startsWith("fe80:") || address.startsWith("fc") || address.startsWith("fd")) return true;
-  const mapped = address.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i)?.[1];
-  const ipv4 = mapped ?? (isIP(address) === 4 ? address : undefined);
-  if (!ipv4) return false;
-  const [a, b] = ipv4.split(".").map(Number);
+function isPrivateIpv4(ipv4: string): boolean {
+  const parts = ipv4.split(".").map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+  const [a, b, c] = parts;
   return a === 0 || a === 10 || a === 127 || a >= 224 ||
     (a === 169 && b === 254) ||
     (a === 172 && b >= 16 && b <= 31) ||
     (a === 192 && b === 168) ||
+    (a === 192 && b === 0 && (c === 0 || c === 2)) ||
+    (a === 198 && (b === 18 || b === 19)) ||
     (a === 100 && b >= 64 && b <= 127);
 }
 
+export function isPrivateAddress(raw: string): boolean {
+  const cleaned = raw.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/%.*$/, "");
+  if (!cleaned) return true;
+  if (cleaned === "::1" || cleaned === "::" || cleaned === "0:0:0:0:0:0:0:1" || cleaned === "0:0:0:0:0:0:0:0") {
+    return true;
+  }
+  // IPv6 链路本地 fe80::/10、ULA fc00::/7、多播 ff00::/8、NAT64 64:ff9b::/96、文档地址 2001:db8::/32
+  if (/^(?:fe[89ab][0-9a-f]:|f[cd][0-9a-f]{2}:|ff[0-9a-f]{2}:|64:ff9b(?::1)?:|2001:db8:)/i.test(cleaned)) {
+    return true;
+  }
+  const dottedMapped = cleaned.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i)?.[1];
+  if (dottedMapped) return isPrivateIpv4(dottedMapped);
+  const hexMapped = cleaned.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
+  if (hexMapped) {
+    const hi = parseInt(hexMapped[1]!, 16);
+    const lo = parseInt(hexMapped[2]!, 16);
+    return isPrivateIpv4(`${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`);
+  }
+  if (isIP(cleaned) === 4) return isPrivateIpv4(cleaned);
+  return false;
+}
+
+export const MAX_DISCOVERY_RESPONSE_BYTES = 2 * 1024 * 1024;
+
+export async function readJsonResponseWithLimit(
+  response: Response,
+  maxBytes = MAX_DISCOVERY_RESPONSE_BYTES,
+): Promise<unknown> {
+  const contentLength = Number(response.headers.get("content-length"));
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    throw new Error(`模型发现响应体过大（超过 ${Math.floor(maxBytes / 1024 / 1024)} MiB）`);
+  }
+  if (!response.body) {
+    const text = await response.text();
+    if (Buffer.byteLength(text, "utf8") > maxBytes) {
+      throw new Error(`模型发现响应体过大（超过 ${Math.floor(maxBytes / 1024 / 1024)} MiB）`);
+    }
+    return JSON.parse(text);
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error(`模型发现响应体过大（超过 ${Math.floor(maxBytes / 1024 / 1024)} MiB）`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return JSON.parse(Buffer.concat(chunks, total).toString("utf8"));
+}
+
 function discoveryUrl(baseUrl: string, protocol: ProviderProtocol): string {
-  const root = baseUrl.replace(/\/$/, "");
-  if (protocol === "anthropic-messages") return `${root.endsWith("/v1") ? root : `${root}/v1`}/models`;
-  return `${root}/models`;
+  const parsed = new URL(baseUrl);
+  const path = parsed.pathname.replace(/\/+$/, "");
+  if (protocol === "anthropic-messages") {
+    parsed.pathname = `${path.endsWith("/v1") ? path : `${path}/v1`}/models`;
+  } else {
+    parsed.pathname = `${path}/models`;
+  }
+  return parsed.toString();
 }
 
 function discoveryHeaders(credential: Credential | undefined, protocol: ProviderProtocol): Record<string, string> {
@@ -284,8 +373,22 @@ export class PiConfigService implements GlobalModelCatalog {
     return `${models}|${auth}`;
   }
 
-  /** 用户优先、全局兜底的 pi CredentialStore；写入始终落到用户 auth.json。 */
-  createCredentialStore(userId: string): PiCredentialStore {
+  /** 判断 providerId 是否为全局自定义供应商（区别于 pi 内置供应商）。 */
+  async isGlobalCustomProvider(providerId: string): Promise<boolean> {
+    const id = providerId.trim().toLowerCase();
+    const providers = this.virtualGlobal
+      ? this.virtualGlobal.providers
+      : (await readJsonStrict<ModelsConfig>(this.userSpace.globalModelsPath(), "全局 models.json")).data.providers;
+    const entry = providers?.[id];
+    return Boolean(entry && (entry.api || (entry.models && entry.models.length > 0)));
+  }
+
+  /** 用户优先、全局兜底的 pi CredentialStore；用户覆写 baseUrl 时阻断全局兜底防凭据外泄。 */
+  createCredentialStore(userId: string, overriddenBaseUrlProviders?: ReadonlySet<string>): PiCredentialStore {
+    const skipGlobal = (providerId: string): boolean => {
+      if (overriddenBaseUrlProviders) return overriddenBaseUrlProviders.has(providerId);
+      return readUserBaseUrlOverridesSync(this.userSpace.userModelsPath(userId)).has(providerId);
+    };
     if (this.virtualGlobal) {
       return new PiCredentialStore(
         this.userSpace.userAuthPath(userId),
@@ -295,16 +398,19 @@ export class PiConfigService implements GlobalModelCatalog {
           if (!snapshot || !snapshot.proxiedProviders.includes(providerId)) return undefined;
           return { type: "api_key", key: snapshot.proxyToken };
         },
+        skipGlobal,
       );
     }
     return new PiCredentialStore(
       this.userSpace.userAuthPath(userId),
       this.userSpace.globalAuthPath(),
+      undefined,
+      skipGlobal,
     );
   }
 
-  /** 只读全局 CredentialStore，用于管理员查询、校验与自检，不触碰任何用户目录。 */
-  private createReadOnlyGlobalCredentialStore(): CredentialStore {
+  /** 全局 CredentialStore：默认只读；代理层可启用受限的 OAuth 续期写回。 */
+  private createGlobalCredentialStore(allowOAuthRefresh = false): CredentialStore {
     const globalAuthPath = this.userSpace.globalAuthPath();
     return {
       async read(providerId: string): Promise<Credential | undefined> {
@@ -314,46 +420,76 @@ export class PiConfigService implements GlobalModelCatalog {
         const { data } = await readJsonStrict<Record<string, Credential>>(globalAuthPath, "全局 auth.json");
         return Object.entries(data).map(([providerId, cred]) => ({ providerId, type: cred.type }));
       },
-      async modify(): Promise<Credential | undefined> {
-        throw new Error("只读全局凭据存储不支持直接修改。");
+      modify: async (providerId, fn): Promise<Credential | undefined> => {
+        if (!allowOAuthRefresh) {
+          throw new Error("只读全局凭据存储不支持直接修改。");
+        }
+        return this.serializedGlobal(async () => {
+          const { data } = await readJsonStrict<Record<string, Credential>>(globalAuthPath, "全局 auth.json");
+          const current = data[providerId];
+          if (!current || current.type !== "oauth") {
+            throw new Error("代理全局凭据存储仅允许刷新已有的全局 OAuth 凭据。");
+          }
+          const next = await fn(current);
+          if (next === undefined) return current;
+          if (next.type !== "oauth") {
+            throw new Error("代理全局凭据存储拒绝将 OAuth 凭据替换为其他类型。");
+          }
+          data[providerId] = next;
+          await writeJsonAtomic(globalAuthPath, data, 0o600);
+          return next;
+        });
       },
       async delete(): Promise<void> {
-        throw new Error("只读全局凭据存储不支持直接删除。");
+        throw new Error("全局凭据存储不支持通过 ModelRuntime 直接删除。");
       },
     };
   }
 
-  /** 创建仅包含内置供应商 + 全局配置的 ModelRuntime（不写 models-store.json）。 */
-  async createGlobalModelRuntime(): Promise<ModelRuntime> {
+  /** 创建仅包含内置供应商 + 全局配置的 ModelRuntime（离线预热本地认证快照，不发网络请求）。 */
+  async createGlobalModelRuntime(options: { allowOAuthRefresh?: boolean } = {}): Promise<ModelRuntime> {
     const globalPath = this.userSpace.globalModelsPath();
     const { exists } = await readJsonStrict<ModelsConfig>(globalPath, "全局 models.json");
     return ModelRuntime.create({
-      credentials: this.createReadOnlyGlobalCredentialStore(),
+      credentials: this.createGlobalCredentialStore(options.allowOAuthRefresh === true),
       modelsPath: exists ? globalPath : null,
       modelsStore: NOOP_MODELS_STORE,
-      refreshOnCreate: false,
+      allowModelNetwork: false,
+      refreshOnCreate: true,
     });
   }
 
-  /**
-   * 合并全局 + 用户 models.json，返回应传给 ModelRuntime 的 modelsPath。
-   * - 两者都无 → null（仅内置模型）
-   * - 仅全局 → 全局路径（无需合并文件）
-   * - 有用户配置 → 写入用户目录下 models.merged.json 后返回
-   */
-  async resolveModelsPath(userId: string): Promise<string | null> {
+  private async resolveModelsConfig(userId: string): Promise<{
+    modelsPath: string | null;
+    overriddenBaseUrlProviders: Set<string>;
+  }> {
     const userPath = this.userSpace.userModelsPath(userId);
     const userFile = await readJsonStrict<ModelsConfig>(userPath, "用户 models.json");
     const userConfig = userFile.data;
+    const overriddenBaseUrlProviders = new Set<string>();
+    for (const [id, entry] of Object.entries(userConfig.providers ?? {})) {
+      if (typeof entry?.baseUrl === "string" && entry.baseUrl.trim()) {
+        overriddenBaseUrlProviders.add(id);
+      }
+    }
 
     if (this.virtualGlobal) {
       const userAuthPath = this.userSpace.userAuthPath(userId);
       const filteredGlobalProviders: Record<string, StoredProviderEntry> = {};
       for (const [id, entry] of Object.entries(this.virtualGlobal.providers)) {
-        // 若该条目只是内置供应商的代理重定向，且用户已配置个人凭据，则保留直连官方上游
+        const hasPersonalCred = Boolean(readStoredCredential(id, userAuthPath));
         const isBuiltInProxyOverride = !entry.api && !(entry.models && entry.models.length > 0);
-        if (isBuiltInProxyOverride && readStoredCredential(id, userAuthPath)) {
-          continue;
+        if (hasPersonalCred) {
+          if (isBuiltInProxyOverride) {
+            // 用户为内置供应商配置了个人凭据：跳过代理重定向，直连官方上游
+            continue;
+          }
+          const directBaseUrl = this.virtualGlobal.directBaseUrls?.[id];
+          if (directBaseUrl) {
+            // 用户为全局自定义供应商配置了个人凭据：改用其真实上游 URL 直连，避免代理 401
+            filteredGlobalProviders[id] = { ...entry, baseUrl: directBaseUrl };
+            continue;
+          }
         }
         filteredGlobalProviders[id] = entry;
       }
@@ -361,14 +497,16 @@ export class PiConfigService implements GlobalModelCatalog {
         ...filteredGlobalProviders,
         ...(userConfig.providers ?? {}),
       };
-      if (Object.keys(mergedProviders).length === 0) return null;
+      if (Object.keys(mergedProviders).length === 0) {
+        return { modelsPath: null, overriddenBaseUrlProviders };
+      }
       const merged: ModelsConfig = {
         ...(this.virtualGlobal.defaultModel ? { defaultModel: this.virtualGlobal.defaultModel } : {}),
         providers: mergedProviders,
       };
       const mergedPath = this.userSpace.mergedModelsPath(userId);
       await writeJsonAtomic(mergedPath, merged, 0o600);
-      return mergedPath;
+      return { modelsPath: mergedPath, overriddenBaseUrlProviders };
     }
 
     const globalPath = this.userSpace.globalModelsPath();
@@ -378,7 +516,7 @@ export class PiConfigService implements GlobalModelCatalog {
     const hasGlobalProviders = Boolean(globalConfig.providers && Object.keys(globalConfig.providers).length > 0);
 
     if (!hasUserProviders) {
-      return hasGlobalProviders ? globalPath : null;
+      return { modelsPath: hasGlobalProviders ? globalPath : null, overriddenBaseUrlProviders };
     }
 
     const merged: ModelsConfig = {
@@ -391,17 +529,28 @@ export class PiConfigService implements GlobalModelCatalog {
 
     const mergedPath = this.userSpace.mergedModelsPath(userId);
     await writeJsonAtomic(mergedPath, merged, 0o600);
-    return mergedPath;
+    return { modelsPath: mergedPath, overriddenBaseUrlProviders };
   }
 
-  /** 为用户创建 ModelRuntime（认证 + 模型配置 + 目录缓存均按用户隔离） */
+  /**
+   * 合并全局 + 用户 models.json，返回应传给 ModelRuntime 的 modelsPath。
+   * - 两者都无 → null（仅内置模型）
+   * - 仅全局 → 全局路径（无需合并文件）
+   * - 有用户配置 → 写入用户目录下 models.merged.json 后返回
+   */
+  async resolveModelsPath(userId: string): Promise<string | null> {
+    return (await this.resolveModelsConfig(userId)).modelsPath;
+  }
+
+  /** 为用户创建 ModelRuntime（认证 + 模型配置 + 目录缓存均按用户隔离，离线预热本地认证快照） */
   async createModelRuntime(userId: string): Promise<ModelRuntime> {
-    const modelsPath = await this.resolveModelsPath(userId);
+    const { modelsPath, overriddenBaseUrlProviders } = await this.resolveModelsConfig(userId);
     return ModelRuntime.create({
-      credentials: this.createCredentialStore(userId),
+      credentials: this.createCredentialStore(userId, overriddenBaseUrlProviders),
       modelsPath,
       modelsStorePath: `${this.userSpace.agentDir(userId)}/models-store.json`,
-      refreshOnCreate: false,
+      allowModelNetwork: false,
+      refreshOnCreate: true,
     });
   }
 
@@ -796,7 +945,7 @@ export class PiConfigService implements GlobalModelCatalog {
       signal: AbortSignal.timeout(10_000),
     });
     if (!response.ok) throw new Error(`模型发现请求失败: HTTP ${response.status}`);
-    return extractDiscoveredModels(await response.json());
+    return extractDiscoveredModels(await readJsonResponseWithLimit(response));
   }
 
   async listGlobalCredentials(): Promise<GlobalCredentialSummary[]> {

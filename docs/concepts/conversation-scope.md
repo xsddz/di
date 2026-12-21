@@ -26,8 +26,9 @@ Scope 不创建新用户，也不改变身份绑定；它只在用户内部划�
 | 消息位置 | Scope | ID 来源 |
 |----------|-------|---------|
 | 私聊 | `direct` | `chatId` |
-| 群内普通消息 | `group` | `chatId` |
-| 群话题消息 | `thread` | 优先 `threadId`，否则 `rootId` |
+| 群内普通消息（`replyInThread: false`） | `group` | `chatId` |
+| 群内首条根消息（`replyInThread: true`） | `thread` | 该根消息 `messageId`（与后续话题回复的 `rootId` 保持同一 Scope） |
+| 群话题消息 | `thread` | 优先 `rootId`（`replyInThread: true` 时与首条根消息对齐），否则 `threadId` |
 
 不同 `kind` 即使收到相同 ID 也不会视为同一范围。同一群中的不同用户仍有不同内部 `userId`，所以当前语义是“每个用户在每个群或话题中拥有自己的 Agent 会话”，不是全群共享会话。
 
@@ -43,7 +44,7 @@ Scope ID 必须非空且不超过 512 个字符。Session 目录只保存 SHA-25
 {home}/.pi/agent/sessions/scopes/{kind}-{digest}/
 ```
 
-未提供 Scope 的入口使用 `{home}/.pi/agent/sessions/`；当前 CLI 独立任务使用该无 Scope 目录。
+未提供 Scope 的入口使用 `{home}/.pi/agent/sessions/`；`di ask` 每次任务使用独立 `direct` Scope（`cli:<uuid>`）并开启新会话，避免并发 CLI 调用相互覆盖或串入飞书会话（加 `--no-session` 时仅使用内存 Session）。
 
 ## 三、隔离与共享边界
 
@@ -98,16 +99,16 @@ Scope ID 必须非空且不超过 512 个字符。Session 目录只保存 SHA-25
 card messageId → ConversationScope
 ```
 
-回调按 card messageId 恢复原 Scope。映射有效期为 24 小时；服务重启或映射过期后，旧卡片会显示“操作已过期”，不会降级到私聊或其他默认 session。
+回调按 card messageId 恢复原 Scope。映射有效期为 24 小时；服务重启或映射过期后，点击旧卡片会发送非破坏性的过期提示而不会覆写原卡片正文，也不会降级到私聊或其他默认 session。
 
-普通群根消息没有 `threadId/rootId` 时属于 `group` Scope。若机器人回复后平台创建了新话题，后续话题消息属于新的 `thread` Scope；当前不会自动把群根 session 继承或复制到该话题。这是避免隐式上下文扩散的安全默认值。
+当飞书实例启用默认 `replyInThread: true` 时，用户在群内发出的首条根消息会以自身 `messageId` 归入 `thread` Scope，机器人回复建立话题后，后续话题内消息的 `rootId` 与首条 `messageId` 一致，因此首轮与后续话题回复天然保持同一上下文。当显式配置 `replyInThread: false` 时，普通群消息仍归入 `group` Scope（`chatId`），不与已有话题混合。
 
 ## 七、生命周期
 
 - 同一 `user + scope` 复用同一个有效 runtime handle；不同 Scope 使用不同 handle。
 - Scope 空闲回收时，同时清理 session runtime、handle 和 binding，避免大量话题留下无界内存映射。
 - 用户级配置变更只使全部 Scope 的底层缓存失效，Scope handle 和 session 归属保持不变。
-- CLI 无 Scope 模式与飞书 direct/group/thread Scope 使用不同 Session 目录，不自动合并历史。
+- `di ask` 每次调用使用独立临时 Scope（`cli:<uuid>`），不与并发 CLI 或飞书 `direct/group/thread` Scope 混用历史。
 
 ## 八、相关实现
 

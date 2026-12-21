@@ -27,6 +27,10 @@ test("user-home-scoped pi definitions access workspace and agent state", async (
     const secretResult = await read.execute("read-2", { path: "..\/.pi/agent/auth.json" }, undefined, undefined, undefined);
     assert.match(JSON.stringify(secretResult), /credential/);
     await write.execute("write-1", { path: "../notes/created.txt", content: "created" }, undefined, undefined, undefined);
+    // Files starting with ASCII "BM" (e.g. BM25) must NOT be misclassified as BMP images
+    await writeFile(join(workspace, "bm25.md"), "BM25 ranking algorithm\nscore = idf * tf\n", "utf8");
+    const bmResult = await read.execute("read-3", { path: "bm25.md" }, undefined, undefined, undefined);
+    assert.match(JSON.stringify(bmResult), /BM25 ranking algorithm/);
   } finally {
     await rm(home, { recursive: true, force: true });
   }

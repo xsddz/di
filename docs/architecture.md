@@ -24,8 +24,8 @@ DI 是基于 `pi coding agent` 的**多用户 AI 助手服务平台**，核心�
 di（apps/di · 唯一应用与单文件入口）
 ├── commands/   setup / service / channel / admin / ask / doctor / info / uninstall / init / daemon / _worker
 ├── channels/   CliAdapter（进程内）· FeishuAdapter（WS 多实例 + Card 2.0）· ChannelLifecycleManager
-├── config/     service.json · 0600 daemon.env · 本机默认 dataDir (~/.config/di/cli.json)
-└── service/    Linux systemd · macOS launchd
+├── config/     service.json · 0600 daemon.env · 本机默认 dataDir (~/.config/di/cli.json 或 /etc/di/cli.json)
+└── service/    Linux systemd · macOS launchd · LocalControlServer（Unix Socket）
 
 @di/core（packages/core · 平台无关共享核心）
 ├── ports/      PlatformAdapter · AgentBackend · ProviderManagement · RuntimeAdministration
@@ -34,7 +34,7 @@ di（apps/di · 唯一应用与单文件入口）
 └── infrastructure/
     ├── pi/
     │   ├── sdk/       唯一 @earendil-works/* 防腐蚀适配层
-    │   ├── config/    PiConfigService（全局+用户合并）· ChainedCredentialStore · GlobalProviderProxy
+    │   ├── config/    PiConfigService（全局+用户合并）· PiCredentialStore · GlobalProviderProxy
     │   ├── agent/     PiAgentBackend · PiUserAgentRuntime · UserHome 文件工具
     │   └── worker/    OsUserAgentBackend · PiWorkerHost（NDJSON RPC）
     ├── isolation/     LinuxUserProvisioner（useradd / groupadd / setpriv）
@@ -51,7 +51,7 @@ di（apps/di · 唯一应用与单文件入口）
 
 - `identities` 以 `(platform, channelInstanceId, platformUserId)` 唯一绑定到 `userId`；
 - 飞书成员首次在某个机器人实例中发送 `/init <账号名>` 完成初始化，`accountName` 在该实例内唯一，不直接作为磁盘路径；
-- 管理员可通过 `di admin user rename / unbind / merge / bind-os / enable / disable` 管理用户生命周期；
+- 管理员可通过 `di admin user rename / unbind / merge / bind-os / add-os / enable / disable` 管理用户生命周期；
 - 同一用户在不同私聊、群聊与话题下的会话、队列与 `/abort` 按 `user + ConversationScope` 严格隔离，详见 [Conversation Scope](./concepts/conversation-scope.md)。
 
 ### 2. 两种运行隔离模式
@@ -73,13 +73,13 @@ DI 始终保持「家目录即用户的世界边界」（`.pi/agent/` + `workspa
 ### 1. 服务配置优先级
 
 ```text
-代码默认值 → 本机默认目录 (~/.config/di/cli.json) → {DATA_DIR}/config/service.json
+代码默认值 → 本机默认目录 (~/.config/di/cli.json 或 /etc/di/cli.json) → {DATA_DIR}/config/service.json
   → {DATA_DIR}/config/daemon.env (0600) → --env-file → 显式进程环境变量 → CLI flags
 ```
 
 - 非秘密服务策略（并发队列上限、`isolation` 配置、飞书多实例列表与角色画像）存放在 `service.json`；
 - 飞书凭据只存放在环境变量或 `0600` 权限的 `daemon.env`，绝不写入 `service.json`；
-- `di daemon` 收到 `SIGHUP`（`di service reload`）时增量对账飞书实例，未变更机器人保持在线不断线。
+- `di daemon` 收到 `SIGHUP`（`di service reload`）时会重新加载 `daemon.env`（支持新增、修改与删除）并增量对账飞书实例，未变更机器人保持在线不断线。
 
 ### 2. 模型与凭据双层合并
 

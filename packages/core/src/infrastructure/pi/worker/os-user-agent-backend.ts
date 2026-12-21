@@ -15,6 +15,7 @@ import type { Readable, Writable } from "node:stream";
 import type { FileDeliveryService } from "../../../domain/delivery/file-delivery-service.js";
 import type { IdentityService, OsUserBinding } from "../../../domain/identity/identity-service.js";
 import type {
+  TemplateFilePayload,
   UserSpace,
   UserSpaceDriver,
   WorkspaceFileContent,
@@ -219,7 +220,7 @@ class RemoteUserAgentRuntime implements UserAgentRuntime {
     readonly conversationScope: ConversationScope | undefined,
     private preferredDefaultModel: string | undefined,
     private readonly ephemeral?: boolean,
-    private readonly freshSession?: boolean,
+    private freshSession?: boolean,
   ) {}
 
   get capabilities(): AgentBackendCapabilities {
@@ -228,6 +229,10 @@ class RemoteUserAgentRuntime implements UserAgentRuntime {
 
   setPreferredDefaultModel(model?: string): void {
     this.preferredDefaultModel = model;
+  }
+
+  setFreshSession(freshSession?: boolean): void {
+    this.freshSession = freshSession;
   }
 
   invalidateFromBackend(): void {
@@ -336,7 +341,8 @@ class RemoteUserAgentRuntime implements UserAgentRuntime {
   }
 
   abort(): Promise<AbortResult> {
-    return this.call("runtime.abort");
+    this.assertActive();
+    return this.backend.abortRunningRuntime(this.userId, this.conversationScope);
   }
 
   compact(instructions?: string): Promise<CompactResultInfo> {
@@ -636,15 +642,31 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
       for (const line of chunk.split(/\r?\n/)) {
         const trimmed = line.trim();
         if (!trimmed) continue;
-        if (stderrChunks.length < 20) stderrChunks.push(trimmed);
+        stderrChunks.push(trimmed);
+        if (stderrChunks.length > 20) stderrChunks.shift();
         this.options.onWorkerLog?.(userId, trimmed);
       }
     });
 
+    const rejectAllPending = (err: Error) => {
+      for (const req of handle.pending.values()) {
+        req.reject(err);
+      }
+      handle.pending.clear();
+    };
+
     const sendRaw = (message: WorkerWireMessage): void => {
       if (handle.closed || !child.stdin.writable) return;
-      child.stdin.write(`${JSON.stringify(message)}\n`);
+      try {
+        child.stdin.write(`${JSON.stringify(message)}\n`);
+      } catch (error) {
+        this.options.onWorkerLog?.(userId, `[ipc-stdin-error] ${error instanceof Error ? error.message : String(error)}`);
+      }
     };
+
+    child.stdin.on("error", (error) => {
+      this.options.onWorkerLog?.(userId, `[ipc-stdin-error] ${error.message}`);
+    });
 
     const parser = createNdjsonParser(
       (msg) => {
@@ -685,29 +707,39 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
       if (this.workers.get(userId) === handle) {
         this.workers.delete(userId);
       }
+      this.options.proxy.revokeUser(userId);
+      this.providerDraftTokens.delete(userId);
+      this.knownHomeDirs.delete(userId);
+      killProcessTree(child, detached, "SIGTERM");
       const detail = stderrChunks.length > 0 ? ` (${stderrChunks.slice(-3).join(" | ")})` : "";
       const err = backendError("backend.unavailable", `用户隔离 Worker 已退出：${reason}${detail}`);
-      for (const req of handle.pending.values()) {
-        req.reject(err);
-      }
-      handle.pending.clear();
+      rejectAllPending(err);
     };
 
     child.once("error", (error) => onExit(error.message));
     child.once("exit", (code, signal) => onExit(signal ? `signal ${signal}` : `code ${code ?? "unknown"}`));
 
-    this.workers.set(userId, handle);
     try {
-      await this.sendRpc(handle, "init", {
-        userId,
-        homeDir: spec.homeDir,
-        virtualGlobal: snapshot,
-        sessionMode: this.sessionMode,
-        maxPendingOperationsPerUser: this.maxPendingOperationsPerUser,
-      });
+      await this.sendRpc(
+        handle,
+        "init",
+        {
+          userId,
+          homeDir: spec.homeDir,
+          virtualGlobal: snapshot,
+          sessionMode: this.sessionMode,
+          maxPendingOperationsPerUser: this.maxPendingOperationsPerUser,
+        },
+        undefined,
+        30_000,
+      );
+      if (handle.closed) {
+        throw backendError("backend.unavailable", "用户隔离 Worker 在初始化完成前已退出。");
+      }
+      this.workers.set(userId, handle);
       return handle;
     } catch (error) {
-      await this.terminateWorker(userId, false);
+      await this.terminateHandle(handle, false);
       throw error;
     }
   }
@@ -728,6 +760,7 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
       onEvent?: (event: string, payload: unknown) => void;
       onCallback?: (callback: string, payload: unknown) => Promise<unknown>;
     },
+    timeoutMs?: number,
   ): Promise<T> {
     if (handle.closed || !handle.child.stdin.writable) {
       return Promise.reject(backendError("backend.unavailable", "用户隔离 Worker 连接已关闭。"));
@@ -736,13 +769,30 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
     handle.activeCalls += 1;
     handle.lastAccess = Date.now();
     return new Promise<T>((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const clearTimer = () => {
+        if (timer) {
+          clearTimeout(timer);
+          timer = undefined;
+        }
+      };
+      if (timeoutMs && timeoutMs > 0) {
+        timer = setTimeout(() => {
+          if (!handle.pending.delete(id)) return;
+          handle.activeCalls = Math.max(0, handle.activeCalls - 1);
+          reject(backendError("backend.unavailable", `用户隔离 Worker RPC 超时 (${method}, ${timeoutMs}ms)。`));
+        }, timeoutMs);
+        timer.unref?.();
+      }
       handle.pending.set(id, {
         resolve: (value) => {
+          clearTimer();
           handle.activeCalls = Math.max(0, handle.activeCalls - 1);
           handle.lastAccess = Date.now();
           resolve(value as T);
         },
         reject: (error) => {
+          clearTimer();
           handle.activeCalls = Math.max(0, handle.activeCalls - 1);
           handle.lastAccess = Date.now();
           reject(error);
@@ -750,7 +800,24 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
         onEvent: hooks?.onEvent,
         onCallback: hooks?.onCallback,
       });
-      handle.child.stdin.write(`${JSON.stringify({ kind: "req", id, method, params })}\n`);
+      try {
+        handle.child.stdin.write(`${JSON.stringify({ kind: "req", id, method, params })}\n`);
+      } catch (error) {
+        clearTimer();
+        handle.pending.delete(id);
+        handle.activeCalls = Math.max(0, handle.activeCalls - 1);
+        reject(backendError("backend.unavailable", `写入 Worker IPC 失败: ${error instanceof Error ? error.message : String(error)}`));
+      }
+    });
+  }
+
+  async abortRunningRuntime(userId: string, scope?: ConversationScope): Promise<AbortResult> {
+    const handle = this.workers.get(userId);
+    if (!handle || handle.closed) {
+      return { aborted: false, clearedQueuedRequests: false };
+    }
+    return this.sendRpc<AbortResult>(handle, "runtime.abort", {
+      ...(scope ? { scope } : {}),
     });
   }
 
@@ -771,18 +838,25 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
     return this.options.fileDelivery.propose(userId, relativePath);
   }
 
-  private async terminateWorker(userId: string, graceful: boolean): Promise<boolean> {
-    this.options.proxy.revokeUser(userId);
-    this.providerDraftTokens.delete(userId);
-    const handle = this.workers.get(userId);
-    if (!handle) return false;
-    this.workers.delete(userId);
+  private async terminateHandle(handle: WorkerProcessHandle, graceful: boolean): Promise<void> {
+    this.options.proxy.revokeUser(handle.userId);
+    this.providerDraftTokens.delete(handle.userId);
+    this.knownHomeDirs.delete(handle.userId);
+    if (this.workers.get(handle.userId) === handle) {
+      this.workers.delete(handle.userId);
+    }
 
     if (graceful && !handle.closed) {
+      let graceTimer: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([
         this.sendRpc(handle, "shutdown").catch(() => undefined),
-        new Promise((resolve) => setTimeout(resolve, 1_500)),
-      ]);
+        new Promise<void>((resolve) => {
+          graceTimer = setTimeout(resolve, 1_500);
+          graceTimer.unref?.();
+        }),
+      ]).finally(() => {
+        if (graceTimer) clearTimeout(graceTimer);
+      });
     }
     if (!handle.closed) {
       killProcessTree(handle.child, handle.detached, "SIGTERM");
@@ -791,13 +865,28 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
           if (!handle.closed) killProcessTree(handle.child, handle.detached, "SIGKILL");
           resolve();
         }, 500);
+        timer.unref?.();
         handle.child.once("exit", () => {
           clearTimeout(timer);
           resolve();
         });
       });
     }
+    if (handle.pending.size > 0) {
+      const err = backendError("backend.unavailable", "用户隔离 Worker 已停止。");
+      for (const req of handle.pending.values()) req.reject(err);
+      handle.pending.clear();
+    }
     handle.closed = true;
+  }
+
+  private async terminateWorker(userId: string, graceful: boolean): Promise<boolean> {
+    this.options.proxy.revokeUser(userId);
+    this.providerDraftTokens.delete(userId);
+    this.knownHomeDirs.delete(userId);
+    const handle = this.workers.get(userId);
+    if (!handle) return false;
+    await this.terminateHandle(handle, graceful);
     return true;
   }
 
@@ -819,16 +908,23 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
     const existing = this.runtimeHandles.get(key);
     if (existing) {
       if (preferredDefaultModel !== undefined) existing.setPreferredDefaultModel(preferredDefaultModel);
+      if (freshSession !== undefined) existing.setFreshSession(freshSession);
       return existing;
     }
     const handle = new RemoteUserAgentRuntime(this, userId, key, conversationScope, preferredDefaultModel, ephemeral, freshSession);
     this.runtimeHandles.set(key, handle);
-    await this.callWorker(userId, "runtime.open", {
-      ...(conversationScope ? { scope: conversationScope } : {}),
-      ...(preferredDefaultModel ? { preferredDefaultModel } : {}),
-      ...(ephemeral ? { ephemeral: true } : {}),
-      ...(freshSession ? { freshSession: true } : {}),
-    });
+    try {
+      await this.callWorker(userId, "runtime.open", {
+        ...(conversationScope ? { scope: conversationScope } : {}),
+        ...(preferredDefaultModel ? { preferredDefaultModel } : {}),
+        ...(ephemeral ? { ephemeral: true } : {}),
+        ...(freshSession ? { freshSession: true } : {}),
+      });
+    } catch (error) {
+      if (this.runtimeHandles.get(key) === handle) this.runtimeHandles.delete(key);
+      handle.invalidateFromBackend();
+      throw error;
+    }
     return handle;
   }
 
@@ -864,7 +960,7 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
     for (const [userId, handle] of this.workers) {
       if (handle.closed) continue;
       try {
-        const list = await this.sendRpc<ActiveRuntimeInfo[]>(handle, "admin.listActiveRuntimes");
+        const list = await this.sendRpc<ActiveRuntimeInfo[]>(handle, "admin.listActiveRuntimes", undefined, undefined, 5_000);
         results.push(...list);
       } catch {
         results.push({
@@ -910,8 +1006,31 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
     await this.callWorker(userId, "userSpace.ensureHome");
   }
 
-  async applyInstanceProfile(userId: string, profile?: ChannelInstanceProfile): Promise<void> {
-    await this.callWorker(userId, "userSpace.applyInstanceProfile", { profile });
+  async applyInstanceProfile(
+    userId: string,
+    profile?: ChannelInstanceProfile,
+    templateFiles?: TemplateFilePayload[],
+  ): Promise<void> {
+    await this.callWorker(userId, "userSpace.applyInstanceProfile", {
+      profile,
+      ...(templateFiles?.length
+        ? {
+            templateFiles: templateFiles.map((item) => ({
+              relativePath: item.relativePath,
+              dataBase64: item.dataBase64,
+            })),
+          }
+        : {}),
+    });
+  }
+
+  async resolveWorkspaceOutputPath(
+    userId: string,
+    relativePath: string,
+  ): Promise<{ path: string; relativePath: string }> {
+    return this.callWorker<{ path: string; relativePath: string }>(userId, "userSpace.resolveWorkspaceOutputPath", {
+      relativePath,
+    });
   }
 
   async writeInboxFile(userId: string, filename: string, data: Buffer): Promise<string> {
@@ -997,8 +1116,10 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
     const handle = this.workers.get(userId);
     if (handle && !handle.closed) {
       void this.sendRpc(handle, "provider.cancel", { token }).catch(() => undefined);
+    } else if (token.startsWith("pv_") || token.startsWith("pp_")) {
+      void this.callWorker(userId, "provider.cancel", { token }).catch(() => undefined);
     }
-    return existed;
+    return existed || token.startsWith("pv_") || token.startsWith("pp_");
   }
 
   remove(userId: string, providerId: string): Promise<boolean> {

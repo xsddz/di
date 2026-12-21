@@ -136,6 +136,7 @@ function localDate(date: Date): string {
 
 const IMPORT_CONFIRM_TTL_MS = 10 * 60 * 1000;
 const SCOPED_FILTER_TTL_MS = 30 * 60 * 1000;
+const MAX_PENDING_ENTRIES = 1_000;
 
 export class CommandService {
   private commands = new Map<string, CommandDef>();
@@ -543,13 +544,28 @@ export class CommandService {
     return text.startsWith("/");
   }
 
+  private parseCommandInvocation(text: string): { rawName: string; name: string; args: string } {
+    const body = text.trim().slice(1);
+    const splitIdx = body.search(/\s/);
+    const rawName = (splitIdx === -1 ? body : body.slice(0, splitIdx)).toLowerCase();
+    const rawArgs = splitIdx === -1 ? "" : body.slice(splitIdx + 1).trim();
+    const alias = COMMAND_ALIASES[rawName];
+    const name = alias ? alias.command : rawName;
+    const args = alias ? [alias.prefixArgs, rawArgs].filter(Boolean).join(" ") : rawArgs;
+    return { rawName, name, args };
+  }
+
   hasCommand(text: string): boolean {
     if (!this.isCommand(text)) return false;
-    const body = text.trim().slice(1);
-    const spaceIdx = body.indexOf(" ");
-    const rawName = (spaceIdx === -1 ? body : body.slice(0, spaceIdx)).toLowerCase();
-    const resolved = COMMAND_ALIASES[rawName]?.command ?? rawName;
-    return this.commands.has(resolved);
+    const { name } = this.parseCommandInvocation(text);
+    return this.commands.has(name);
+  }
+
+  /** 判断内置命令在当前 AgentBackend 能力下是否实际可执行（用于避免对不支持命令空建 runtime）。 */
+  canExecuteCommand(text: string): boolean {
+    if (!this.isCommand(text)) return false;
+    const { name } = this.parseCommandInvocation(text);
+    return this.commands.has(name) && this.supportsCommand(name);
   }
 
   private providerProtocolResult(choice: ProviderProtocolChoice): CommandResult {
@@ -631,7 +647,7 @@ export class CommandService {
 
   private async buildProviderListResult(ctx: CommandContext, notice?: string): Promise<CommandResult> {
     const [configured, methods, credentials, globalList] = await Promise.all([
-      this.provider.list(ctx.user.userId),
+      this.provider.capabilities.list ? this.provider.list(ctx.user.userId) : Promise.resolve([]),
       ctx.chat.listLoginMethods(),
       ctx.chat.listStoredCredentials(),
       this.globalModels ? this.globalModels.listGlobalModels().catch(() => []) : Promise.resolve([]),
@@ -816,6 +832,10 @@ export class CommandService {
     conversationScope?: ConversationScope,
     preferredDefaultModel?: string,
   ): Promise<CommandResult> {
+    if (!this.supportsCommand("provider")) {
+      return { title: "能力不支持", text: `当前 Agent Backend（${this.chat.id}）不支持供应商认证管理。` };
+    }
+    const normalizedId = providerId.trim().toLowerCase();
     const runtime = await this.chat.openUserRuntime({
       userId: user.userId,
       workspaceDir: this.userSpace.workspace(user.userId),
@@ -825,9 +845,9 @@ export class CommandService {
     });
     const ctx: CommandContext = { user, args: "", chat: runtime, userSpace: this.userSpace, conversationScope };
     const credentials = await runtime.listStoredCredentials();
-    const target = credentials.find((item) => item.providerId === providerId);
+    const target = credentials.find((item) => item.providerId.toLowerCase() === normalizedId);
     if (!target) {
-      return this.buildProviderListResult(ctx, `${providerId} 尚未保存凭据`);
+      return this.buildProviderListResult(ctx, `${normalizedId} 尚未保存凭据`);
     }
     await runtime.logout(target.providerId);
     return this.buildProviderListResult(ctx, `已退出 ${target.providerId}`);
@@ -839,6 +859,10 @@ export class CommandService {
     conversationScope?: ConversationScope,
     preferredDefaultModel?: string,
   ): Promise<CommandResult> {
+    if (!this.supportsCommand("provider") || !this.provider.capabilities.customProviders) {
+      return { title: "能力不支持", text: `当前 Agent Backend（${this.chat.id}）不支持删除个人供应商。` };
+    }
+    const normalizedId = providerId.trim().toLowerCase();
     const runtime = await this.chat.openUserRuntime({
       userId: user.userId,
       workspaceDir: this.userSpace.workspace(user.userId),
@@ -847,13 +871,13 @@ export class CommandService {
       preferredDefaultModel,
     });
     const ctx: CommandContext = { user, args: "", chat: runtime, userSpace: this.userSpace, conversationScope };
-    const current = await this.provider.get(user.userId, providerId);
+    const current = await this.provider.get(user.userId, normalizedId);
     if (!current) {
-      return this.buildProviderListResult(ctx, `${providerId} 已不存在`);
+      return this.buildProviderListResult(ctx, `${normalizedId} 已不存在`);
     }
-    await this.provider.remove(user.userId, providerId);
+    await this.provider.remove(user.userId, normalizedId);
     await runtime.invalidate();
-    return this.buildProviderListResult(ctx, `已删除 ${providerId}`);
+    return this.buildProviderListResult(ctx, `已删除 ${normalizedId}`);
   }
 
   async handleProviderInlineReset(
@@ -862,6 +886,10 @@ export class CommandService {
     conversationScope?: ConversationScope,
     preferredDefaultModel?: string,
   ): Promise<CommandResult> {
+    if (!this.supportsCommand("provider") || !this.provider.capabilities.builtInOverrides) {
+      return { title: "能力不支持", text: `当前 Agent Backend（${this.chat.id}）不支持重置内置供应商覆盖。` };
+    }
+    const normalizedId = providerId.trim().toLowerCase();
     const runtime = await this.chat.openUserRuntime({
       userId: user.userId,
       workspaceDir: this.userSpace.workspace(user.userId),
@@ -870,13 +898,13 @@ export class CommandService {
       preferredDefaultModel,
     });
     const ctx: CommandContext = { user, args: "", chat: runtime, userSpace: this.userSpace, conversationScope };
-    const current = await this.provider.get(user.userId, providerId);
+    const current = await this.provider.get(user.userId, normalizedId);
     if (!current?.builtInOverride) {
-      return this.buildProviderListResult(ctx, `${providerId} 无需重置`);
+      return this.buildProviderListResult(ctx, `${normalizedId} 无需重置`);
     }
-    await this.provider.reset(user.userId, providerId);
+    await this.provider.reset(user.userId, normalizedId);
     await runtime.invalidate();
-    return this.buildProviderListResult(ctx, `已重置 ${providerId}`);
+    return this.buildProviderListResult(ctx, `已重置 ${normalizedId}`);
   }
 
   private async handleProviderCommand(ctx: CommandContext): Promise<CommandResult> {
@@ -895,7 +923,9 @@ export class CommandService {
       if (!token) throw new Error("缺少供应商配置确认 token。");
       const saved = await this.provider.commit(ctx.user.userId, token);
       await ctx.chat.invalidate();
-      if (!saved.authConfigured && (ctx.requestContext?.requestSecret || ctx.requestContext?.onProgress)) {
+      const isGroupScope = Boolean(ctx.conversationScope && ctx.conversationScope.kind !== "direct");
+      const canContinueAuth = !isGroupScope && Boolean(ctx.requestContext?.requestSecret);
+      if (!saved.authConfigured && canContinueAuth) {
         return this.handleProviderAuth(ctx, saved.id, {
           title: "供应商已保存，继续认证",
           prefix: [`${saved.id} · ${saved.protocol ? providerProtocolLabel(saved.protocol) : "pi 内置协议"}`, `模型：${saved.builtInOverride ? "保留 pi 内置目录" : saved.models.map((item) => item.id).join("、") || "空列表"}`],
@@ -908,7 +938,9 @@ export class CommandService {
           `模型：${saved.builtInOverride ? "保留 pi 内置目录" : saved.models.map((item) => item.id).join("、") || "空列表"}`,
           saved.authConfigured
             ? "认证已配置。可使用 /model 选择模型。"
-            : `当前渠道未继续安全认证；使用 /provider auth ${saved.id} 完成认证。`,
+            : isGroupScope
+              ? `请在机器人私聊中发送 \`/provider auth ${saved.id}\` 完成安全认证。`
+              : `当前渠道未继续安全认证；使用 /provider auth ${saved.id} 完成认证。`,
         ].join("\n"),
       };
     }
@@ -919,7 +951,7 @@ export class CommandService {
     if (subcommand === "auth") return this.handleProviderAuth(ctx, rest.join(" "));
     if (subcommand === "logout") return this.handleProviderLogout(ctx, rest.join(" "));
     if (subcommand === "reset") {
-      const providerId = rest[0];
+      const providerId = rest[0]?.trim().toLowerCase();
       const confirmed = rest[1] === "--confirm";
       if (!providerId) return { title: "供应商管理", text: "用法：`/provider reset <供应商 ID>`" };
       const current = await this.provider.get(ctx.user.userId, providerId);
@@ -954,7 +986,7 @@ export class CommandService {
       return { title: "供应商已重置", text: `${providerId} 已恢复 pi 内置配置；用户认证未删除。` };
     }
     if (subcommand === "remove") {
-      const providerId = rest[0];
+      const providerId = rest[0]?.trim().toLowerCase();
       const confirmed = rest[1] === "--confirm";
       if (!providerId) return { title: "供应商管理", text: "用法：`/provider remove <供应商 ID>`" };
       const current = await this.provider.get(ctx.user.userId, providerId);
@@ -988,16 +1020,21 @@ export class CommandService {
       return { title: "供应商已删除", text: providerId };
     }
     if (subcommand === "add" || subcommand === "edit") {
-      const [providerId, baseUrl, modelList = ""] = rest;
+      const [providerId, baseUrl, ...modelTokens] = rest;
       if (!providerId || !baseUrl) {
         return { title: "供应商管理", text: `用法：\`/provider ${subcommand} <名称> <Base URL> [模型ID,模型ID]\`` };
       }
+      const requestedModelIds = modelTokens
+        .join(" ")
+        .split(",")
+        .map((item) => item.trim())
+        .filter(Boolean);
       const result = await this.provider.prepareAuto(
         ctx.user.userId,
         subcommand,
         providerId,
         baseUrl,
-        modelList.split(","),
+        requestedModelIds,
       );
       return result.kind === "protocol-choice"
         ? this.providerProtocolResult(result)
@@ -1064,18 +1101,18 @@ export class CommandService {
     const args = ctx.args.trim().split(/\s+/).filter(Boolean);
     if (args.length === 0) return this.settingsResult(await ctx.chat.getSafeSettings());
     const aliases: Record<string, { key: import("../ports/agent/types.js").SafeSettingKey; invert?: boolean }> = {
-      autoCompact: { key: "autoCompact" },
+      autocompact: { key: "autoCompact" },
       "auto-compact": { key: "autoCompact" },
-      autoRetry: { key: "autoRetry" },
+      autoretry: { key: "autoRetry" },
       "auto-retry": { key: "autoRetry" },
-      blockImages: { key: "blockImages" },
+      blockimages: { key: "blockImages" },
       "block-images": { key: "blockImages" },
-      allowImages: { key: "blockImages", invert: true },
+      allowimages: { key: "blockImages", invert: true },
       "allow-images": { key: "blockImages", invert: true },
-      enableSkillCommands: { key: "enableSkillCommands" },
+      enableskillcommands: { key: "enableSkillCommands" },
       "enable-skill-commands": { key: "enableSkillCommands" },
     };
-    const matched = aliases[args[0] ?? ""];
+    const matched = aliases[(args[0] ?? "").toLowerCase()];
     if (!matched) return { title: "个人设置", text: "不支持的设置项，发送 `/settings` 查看可调开关。" };
     const value = (args[1] ?? "").toLowerCase();
     if (value !== "on" && value !== "off") return { title: "个人设置", text: `用法：\`/settings ${args[0]} <on|off>\`` };
@@ -1091,6 +1128,11 @@ export class CommandService {
     const now = Date.now();
     for (const [key, item] of this.scopedVisibleViews) {
       if (item.expiresAt <= now) this.scopedVisibleViews.delete(key);
+    }
+    while (this.scopedVisibleViews.size >= MAX_PENDING_ENTRIES) {
+      const oldest = this.scopedVisibleViews.keys().next().value as string | undefined;
+      if (!oldest) break;
+      this.scopedVisibleViews.delete(oldest);
     }
   }
 
@@ -1120,16 +1162,16 @@ export class CommandService {
     const pageModels = filtered.slice((currentPage - 1) * pageSize, currentPage * pageSize);
     const selectedValues = pageModels.filter((model) => model.enabled).map((model) => modelValue(model));
     const locked = Boolean(options?.locked);
-    if (!locked && options?.userId) {
+    if (options?.userId) {
       this.pruneScopedViews();
       const viewKey = this.scopedViewKey(options.userId, options.conversationScope);
-      if (pageModels.length < scope.models.length) {
+      if (locked || pageModels.length >= scope.models.length) {
+        this.scopedVisibleViews.delete(viewKey);
+      } else {
         this.scopedVisibleViews.set(viewKey, {
           visibleIds: new Set(pageModels.map((model) => modelValue(model))),
           expiresAt: Date.now() + SCOPED_FILTER_TTL_MS,
         });
-      } else {
-        this.scopedVisibleViews.delete(viewKey);
       }
     }
     const titleBase = options?.filterKeyword ? `常用模型 · 筛选：${options.filterKeyword}` : "常用模型";
@@ -1138,12 +1180,14 @@ export class CommandService {
       : `${titleBase}（${enabledCount}/${scope.models.length}）`;
     const notes: string[] = [];
     if (filtered.length > pageSize) {
-      notes.push(`共 ${filtered.length} 个模型，当前展示前 ${pageSize} 个；可发送 \`/scoped-models <关键词>\` 筛选。`);
+      const rangeStart = (currentPage - 1) * pageSize + 1;
+      const rangeEnd = Math.min(currentPage * pageSize, filtered.length);
+      notes.push(`共 ${filtered.length} 个模型，当前展示第 ${rangeStart}–${rangeEnd} 个；可发送 \`/scoped-models <关键词>\` 筛选。`);
     }
     if (scope.diagnostics.length > 0) {
       notes.push(`配置提示：${scope.diagnostics.join("；")}`);
     }
-    const lines = sorted.map((model, index) =>
+    const lines = filtered.map((model, index) =>
       `${String(index + 1).padStart(2, "0")}. ${model.enabled ? "✓" : "○"} ${modelValue(model)}${model.current ? " · 当前" : ""}`,
     );
     const actions: ActionButton[] = [
@@ -1188,6 +1232,9 @@ export class CommandService {
     conversationScope?: ConversationScope,
     preferredDefaultModel?: string,
   ): Promise<CommandResult> {
+    if (!this.supportsCommand("scoped-models")) {
+      return { title: "能力不支持", text: `当前 Agent Backend（${this.chat.id}）不支持常用模型范围。` };
+    }
     const runtime = await this.chat.openUserRuntime({
       userId: user.userId,
       workspaceDir: this.userSpace.workspace(user.userId),
@@ -1206,7 +1253,6 @@ export class CommandService {
         .filter((model) => model.enabled && !partialView.visibleIds.has(modelValue(model)))
         .map((model) => modelValue(model));
       mergedRefs = [...new Set([...preservedOutsideView, ...normalized])];
-      this.scopedVisibleViews.delete(viewKey);
     }
     if (mergedRefs.length === 0) {
       throw new Error("至少需要保留一个模型；如需恢复全部模型，请点击「恢复全部」。");
@@ -1233,7 +1279,8 @@ export class CommandService {
       }
       scope = await runtime.saveModelScope();
     }
-    return this.modelScopeResult(scope, { locked: true, statusNote: "已保存" });
+    this.scopedVisibleViews.delete(viewKey);
+    return this.modelScopeResult(scope, { userId: user.userId, conversationScope, locked: true, statusNote: "已保存" });
   }
 
   private async handleScopedModelsCommand(ctx: CommandContext): Promise<CommandResult> {
@@ -1265,7 +1312,7 @@ export class CommandService {
     }
     if (subcommand === "save") {
       const scope = await ctx.chat.saveModelScope();
-      return this.modelScopeResult(scope, { locked: true, statusNote: "已保存" });
+      return this.modelScopeResult(scope, { ...baseOpts, locked: true, statusNote: "已保存" });
     }
     if (subcommand === "reset") {
       const persist = rest.includes("--save");
@@ -1281,9 +1328,10 @@ export class CommandService {
       if (!reference) return { title: "常用模型", text: "用法：`/scoped-models toggle <序号|provider/modelId>`" };
       const scope = await loadScope();
       if (!("models" in scope)) return scope;
+      const sorted = sortModelsForDisplay(scope.models);
       const selected = /^\d+$/.test(reference)
-        ? scope.models[Number(reference) - 1]
-        : scope.models.find((model) => modelValue(model) === reference);
+        ? sorted[Number(reference) - 1]
+        : sorted.find((model) => modelValue(model) === reference);
       if (!selected) return { title: "常用模型", text: `未找到模型：${reference}` };
       return this.modelScopeResult(await ctx.chat.toggleScopedModel(selected.provider, selected.id), baseOpts);
     }
@@ -1308,12 +1356,25 @@ export class CommandService {
     providerValue: string,
     resultOptions?: { title: string; prefix: string[] },
   ): Promise<CommandResult> {
+    if (ctx.conversationScope && ctx.conversationScope.kind !== "direct") {
+      return {
+        title: "仅限私聊认证",
+        text: "为避免在群聊中泄露授权链接、设备码或凭据，请在机器人单聊中执行 `/provider` 或 `/login` 完成认证。",
+      };
+    }
     const providerRef = providerValue.trim().toLowerCase();
     const methods = await ctx.chat.listLoginMethods();
     if (!providerRef) {
       const providers = new Map<string, typeof methods>();
       for (const method of methods) {
+        if (method.type !== "oauth" && !method.interactive) continue;
         providers.set(method.providerId, [...(providers.get(method.providerId) ?? []), method]);
+      }
+      if (providers.size === 0) {
+        return {
+          title: "供应商认证",
+          text: "当前没有可交互认证的供应商。",
+        };
       }
       return {
         title: "供应商认证",
@@ -1391,7 +1452,8 @@ export class CommandService {
   private async handleProviderLogout(ctx: CommandContext, providerValue: string): Promise<CommandResult> {
     const args = providerValue.trim().split(/\s+/).filter(Boolean);
     const confirmed = args.at(-1) === "--confirm";
-    const providerId = confirmed ? args[0] : args[0];
+    const providerArgs = confirmed ? args.slice(0, -1) : args;
+    const providerId = providerArgs[0]?.trim().toLowerCase();
     const credentials = await ctx.chat.listStoredCredentials();
     if (credentials.length === 0) {
       return {
@@ -1419,7 +1481,7 @@ export class CommandService {
       };
     }
     const selected = credentials.find((item, index) =>
-      item.providerId === providerId || (/^\d+$/.test(providerId) && index === Number(providerId) - 1),
+      item.providerId.toLowerCase() === providerId || (/^\d+$/.test(providerId) && index === Number(providerId) - 1),
     );
     if (!selected) throw new Error(`没有已保存的供应商用户凭据：${providerId}`);
     if (!confirmed) {
@@ -1501,16 +1563,20 @@ export class CommandService {
           text: `当前模型可用：${current.available.map(thinkingLabel).join("、")}`,
         };
       }
-      const changed = await ctx.chat.setThinking(selected, persist);
+      const supportsPersist = ctx.chat.capabilities.models.persistentDefault;
+      const effectivePersist = persist && supportsPersist;
+      const changed = await ctx.chat.setThinking(selected, effectivePersist);
       return {
-        title: persist ? "思考等级 · 已设为默认" : "思考等级 · 已切换",
+        title: effectivePersist ? "思考等级 · 已设为默认" : "思考等级 · 已切换",
         text: "",
         fallbackText: [
           `当前等级：${thinkingLabel(changed.current)}`,
           `当前模型：${modelValue(changed.model)}`,
-          persist
+          effectivePersist
             ? "已保存为个人默认思考等级。"
-            : `仅当前会话生效（设为个人默认请发 /thinking ${changed.current} --default）。`,
+            : supportsPersist
+              ? `仅当前会话生效（设为个人默认请发 /thinking ${changed.current} --default）。`
+              : "仅当前会话生效。",
         ].join("\n"),
         interaction: {
           type: "picker",
@@ -1518,15 +1584,19 @@ export class CommandService {
           placeholder: "选择思考等级",
           selectedValue: changed.current,
           options: buildThinkingOptions(changed.available),
-          actions: [
-            {
-              label: persist ? "已设为默认" : "设为默认",
-              action: "thinking.select.default",
-              value: changed.current,
-              style: "default",
-              ...(persist ? { disabled: true } : {}),
-            },
-          ],
+          ...(supportsPersist
+            ? {
+                actions: [
+                  {
+                    label: effectivePersist ? "已设为默认" : "设为默认",
+                    action: "thinking.select.default",
+                    value: changed.current,
+                    style: "default" as const,
+                    ...(effectivePersist ? { disabled: true } : {}),
+                  },
+                ],
+              }
+            : {}),
         },
       };
     }
@@ -1751,9 +1821,14 @@ export class CommandService {
   }
 
   private async handleExportCommand(ctx: CommandContext): Promise<CommandResult> {
+    const allowedFormats = ctx.chat.capabilities.sessions.export;
+    const defaultFormat = allowedFormats.includes("html") ? "html" : allowedFormats[0];
+    if (!defaultFormat) {
+      return { title: "能力不支持", text: `当前 Agent Backend（${this.chat.id}）不支持导出会话。` };
+    }
     const arg = ctx.args.trim();
     const timestamp = new Date().toISOString().replace(/[:.]/g, "-");
-    const outputPath = arg || `exports/session-${timestamp}.html`;
+    const outputPath = arg || `exports/session-${timestamp}.${defaultFormat}`;
     const lowerPath = outputPath.toLowerCase();
     if (!lowerPath.endsWith(".html") && !lowerPath.endsWith(".jsonl")) {
       return {
@@ -1761,7 +1836,13 @@ export class CommandService {
         text: "导出路径仅支持 `.html` 或 `.jsonl` 后缀，例如：`/export` 或 `/export exports/backup.jsonl`。",
       };
     }
-    const format = lowerPath.endsWith(".jsonl") ? "jsonl" : "html";
+    const format: "html" | "jsonl" = lowerPath.endsWith(".jsonl") ? "jsonl" : "html";
+    if (!allowedFormats.includes(format)) {
+      return {
+        title: "能力不支持",
+        text: `当前 Agent Backend（${this.chat.id}）仅支持导出：${allowedFormats.map((f) => `.${f}`).join("、")}。`,
+      };
+    }
     let result;
     try {
       result = await ctx.chat.exportSession(outputPath, format);
@@ -1811,6 +1892,11 @@ export class CommandService {
     for (const [token, item] of this.pendingImports) {
       if (item.expiresAt <= now) this.pendingImports.delete(token);
     }
+    while (this.pendingImports.size >= MAX_PENDING_ENTRIES) {
+      const oldest = this.pendingImports.keys().next().value as string | undefined;
+      if (!oldest) break;
+      this.pendingImports.delete(oldest);
+    }
   }
 
   private createPendingImport(userId: string, relativePath: string): string {
@@ -1841,6 +1927,9 @@ export class CommandService {
     }
     this.pendingImports.delete(token);
     const result = await this.execute(user, `/import ${pending.relativePath} --confirm`, undefined, conversationScope, preferredDefaultModel);
+    if (result.title !== "会话已导入") {
+      return result;
+    }
     return {
       ...result,
       interaction: {
@@ -1856,9 +1945,10 @@ export class CommandService {
   }
 
   private async handleImportCommand(ctx: CommandContext): Promise<CommandResult> {
-    const args = ctx.args.trim().split(/\s+/).filter(Boolean);
-    const confirmed = args.at(-1) === "--confirm";
-    const relativePath = confirmed ? args.slice(0, -1).join(" ") : args.join(" ");
+    const rawArg = ctx.args.trim();
+    const confirmMatch = rawArg.match(/^(.*?)\s+--confirm$/);
+    const confirmed = Boolean(confirmMatch) || rawArg === "--confirm";
+    const relativePath = confirmMatch ? confirmMatch[1]!.trim() : rawArg === "--confirm" ? "" : rawArg;
     if (!relativePath) {
       let jsonlFiles: Array<{ relativePath: string; size: number; modified: Date }> = [];
       try {
@@ -2071,19 +2161,23 @@ export class CommandService {
       }
 
       if (selected) {
-        if (!selected.current || persist) {
-          selected = await ctx.chat.switchModel(selected.provider, selected.id, persist);
+        const supportsPersist = ctx.chat.capabilities.models.persistentDefault;
+        const effectivePersist = persist && supportsPersist;
+        if (!selected.current || effectivePersist) {
+          selected = await ctx.chat.switchModel(selected.provider, selected.id, effectivePersist);
         }
         const selectedVal = modelValue(selected);
         return {
-          title: persist ? "切换模型 · 已设为默认" : "切换模型 · 已切换",
+          title: effectivePersist ? "切换模型 · 已设为默认" : "切换模型 · 已切换",
           text: "",
           fallbackText: [
             `当前模型：${selectedVal}`,
             selected.name && selected.name !== selected.id ? selected.name : undefined,
-            persist
+            effectivePersist
               ? "已保存为个人默认模型。"
-              : `仅当前会话生效（设为个人默认请发 /model ${selectedVal} --default）。`,
+              : supportsPersist
+                ? `仅当前会话生效（设为个人默认请发 /model ${selectedVal} --default）。`
+                : "仅当前会话生效。",
           ].filter(Boolean).join("\n"),
           interaction: {
             type: "picker",
@@ -2091,15 +2185,19 @@ export class CommandService {
             placeholder: "选择要使用的模型",
             selectedValue: selectedVal,
             options: buildModelOptions(models, selectedVal),
-            actions: [
-              {
-                label: persist ? "已设为默认" : "设为默认",
-                action: "model.select.default",
-                value: selectedVal,
-                style: "default",
-                ...(persist ? { disabled: true } : {}),
-              },
-            ],
+            ...(supportsPersist
+              ? {
+                  actions: [
+                    {
+                      label: effectivePersist ? "已设为默认" : "设为默认",
+                      action: "model.select.default",
+                      value: selectedVal,
+                      style: "default" as const,
+                      ...(effectivePersist ? { disabled: true } : {}),
+                    },
+                  ],
+                }
+              : {}),
           },
         };
       }
@@ -2147,13 +2245,7 @@ export class CommandService {
   ): Promise<CommandResult> {
     const trimmed = text.trim();
     if (!this.isCommand(trimmed)) throw new Error("not a command");
-    const body = trimmed.slice(1);
-    const spaceIdx = body.indexOf(" ");
-    const rawName = (spaceIdx === -1 ? body : body.slice(0, spaceIdx)).toLowerCase();
-    const rawArgs = spaceIdx === -1 ? "" : body.slice(spaceIdx + 1).trim();
-    const alias = COMMAND_ALIASES[rawName];
-    const name = alias ? alias.command : rawName;
-    const args = alias ? [alias.prefixArgs, rawArgs].filter(Boolean).join(" ") : rawArgs;
+    const { rawName, name, args } = this.parseCommandInvocation(trimmed);
 
     const def = this.commands.get(name);
     if (!def) {

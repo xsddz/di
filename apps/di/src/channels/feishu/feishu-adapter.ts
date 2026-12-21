@@ -52,17 +52,20 @@ const STREAM_UPDATE_INTERVAL_MS = 1_000;
 const MAX_ATTACHMENTS = 5;
 const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 const MAX_TOTAL_ATTACHMENT_BYTES = 30 * 1024 * 1024;
+const MAX_FEISHU_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024;
 const MAX_MESSAGE_SCOPES = 10_000;
 
 function imageMimeType(data: Buffer): string | undefined {
-  if (data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
-  if (data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return "image/jpeg";
-  if (data.subarray(0, 4).toString("ascii") === "RIFF" && data.subarray(8, 12).toString("ascii") === "WEBP") return "image/webp";
+  if (data.length >= 8 && data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
+  if (data.length >= 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return "image/jpeg";
+  if (data.length >= 12 && data.subarray(0, 4).toString("ascii") === "RIFF" && data.subarray(8, 12).toString("ascii") === "WEBP") return "image/webp";
   return undefined;
 }
 
 function mimeFromFileName(name: string): string {
-  const extension = name.toLowerCase().split(".").pop();
+  const dotIndex = name.lastIndexOf(".");
+  if (dotIndex <= 0 || dotIndex === name.length - 1) return "application/octet-stream";
+  const extension = name.slice(dotIndex + 1).toLowerCase();
   const types: Record<string, string> = {
     txt: "text/plain", md: "text/markdown", json: "application/json", csv: "text/csv",
     pdf: "application/pdf", html: "text/html", xml: "application/xml", yaml: "application/yaml",
@@ -72,7 +75,69 @@ function mimeFromFileName(name: string): string {
     pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     zip: "application/zip",
   };
-  return (extension && types[extension]) || "application/octet-stream";
+  return types[extension] || "application/octet-stream";
+}
+
+/** 以字节上限增量读取飞书 im.v1.messageResource.get 响应，防止超大附件 OOM 并支持中途取消。 */
+async function readBoundedFeishuResource(
+  raw: unknown,
+  maxBytes: number,
+  label: string,
+  signal?: AbortSignal,
+): Promise<Buffer> {
+  if (signal?.aborted) throw new Error("操作已取消。");
+  if (Buffer.isBuffer(raw)) {
+    if (raw.length > maxBytes) throw new Error(`附件 ${label} 超过 ${Math.floor(maxBytes / 1024 / 1024)} MiB 限制。`);
+    return raw;
+  }
+  if (raw instanceof Uint8Array) {
+    if (raw.byteLength > maxBytes) throw new Error(`附件 ${label} 超过 ${Math.floor(maxBytes / 1024 / 1024)} MiB 限制。`);
+    return Buffer.from(raw);
+  }
+  if (raw && typeof raw === "object") {
+    const obj = raw as {
+      getReadableStream?: () => NodeJS.ReadableStream & { destroy?: (err?: Error) => void };
+      data?: unknown;
+    };
+    if (typeof obj.getReadableStream === "function") {
+      const stream = obj.getReadableStream();
+      return new Promise<Buffer>((resolveBuf, rejectBuf) => {
+        const chunks: Buffer[] = [];
+        let total = 0;
+        let settled = false;
+        const finish = (err?: Error, buf?: Buffer) => {
+          if (settled) return;
+          settled = true;
+          signal?.removeEventListener("abort", onAbort);
+          if (err) {
+            stream.destroy?.();
+            rejectBuf(err);
+          } else {
+            resolveBuf(buf!);
+          }
+        };
+        const onAbort = () => finish(new Error("操作已取消。"));
+        signal?.addEventListener("abort", onAbort, { once: true });
+        stream.on("data", (chunk: Buffer | Uint8Array | string) => {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          total += buf.length;
+          if (total > maxBytes) {
+            finish(new Error(`附件 ${label} 超过 ${Math.floor(maxBytes / 1024 / 1024)} MiB 限制。`));
+            return;
+          }
+          chunks.push(buf);
+        });
+        stream.on("end", () => finish(undefined, Buffer.concat(chunks, total)));
+        stream.on("error", (err: Error) => finish(err));
+      });
+    }
+    if (Buffer.isBuffer(obj.data) || obj.data instanceof Uint8Array) {
+      const buf = Buffer.isBuffer(obj.data) ? obj.data : Buffer.from(obj.data);
+      if (buf.length > maxBytes) throw new Error(`附件 ${label} 超过 ${Math.floor(maxBytes / 1024 / 1024)} MiB 限制。`);
+      return buf;
+    }
+  }
+  throw new Error(`下载附件 ${label} 返回了无法解析的响应格式。`);
 }
 
 interface ProgressUpdater {
@@ -146,8 +211,10 @@ export class FeishuAdapter implements PlatformAdapter {
   };
   private readonly channel: ReturnType<typeof lark.createLarkChannel>;
   private readonly pendingAuthInputs = new Map<string, PendingAuthInput>();
+  private readonly authSessionGenerations = new Map<string, number>();
   private readonly messageScopes = new Map<string, RememberedCard>();
   private readonly activeInteractiveCards = new Map<string, { messageId: string; message: OutgoingMessage; elapsedMs?: number }>();
+  private readonly inflightCards = new Map<string, AbortController>();
 
   constructor(private readonly options: FeishuAdapterOptions) {
     this.channel = lark.createLarkChannel({
@@ -328,8 +395,9 @@ export class FeishuAdapter implements PlatformAdapter {
 
   private async onMessage(message: NormalizedMessage, handler: PlatformMessageHandler): Promise<void> {
     if (!shouldHandleFeishuMessage(message, this.options.groupMode ?? "disabled")) return;
-    const conversationScope = feishuConversationScope(message, this.options.instanceId);
-    this.rememberScope(message.messageId, conversationScope, message.senderId);
+    const conversationScope = feishuConversationScope(message, this.options.instanceId, {
+      replyInThread: this.options.replyInThread !== false,
+    });
     const unsupportedResources = message.resources.filter(
       (resource) => resource.type !== "image" && resource.type !== "file",
     );
@@ -357,6 +425,7 @@ export class FeishuAdapter implements PlatformAdapter {
 
     const startedAt = Date.now();
     let cardMessageId: string | undefined;
+    const inflightController = new AbortController();
     // 普通对话和耗时命令需要等待反馈；其余本地命令直接回复。
     const needsPending = shouldSendFeishuPendingCard(text, mediaResources.length > 0);
     if (needsPending) {
@@ -368,6 +437,7 @@ export class FeishuAdapter implements PlatformAdapter {
         );
         cardMessageId = sent.messageId;
         this.rememberScope(sent.messageId, conversationScope, message.senderId);
+        this.inflightCards.set(sent.messageId, inflightController);
       } catch (error) {
         console.error(`${this.logTag} 发送占位卡片失败，将在完成后直接回复:`, error);
       }
@@ -391,7 +461,7 @@ export class FeishuAdapter implements PlatformAdapter {
             displayName: message.senderName,
             conversationScope,
             text: text || undefined,
-            attachments: await this.downloadAttachments(mediaResources),
+            attachments: await this.downloadAttachments(message.messageId, mediaResources, inflightController.signal),
           }
         : {
             type: "text",
@@ -409,12 +479,20 @@ export class FeishuAdapter implements PlatformAdapter {
       });
     } catch (error) {
       failed = true;
-      result = {
-        title: "处理失败",
-        text: error instanceof Error ? error.message : String(error),
-        status: { state: "error", label: "处理失败" },
-      };
+      const errMsg = error instanceof Error ? error.message : String(error);
+      result = inflightController.signal.aborted
+        ? {
+            title: "已中止",
+            text: "已停止当前处理。",
+            status: { state: "info", label: "已停止" },
+          }
+        : {
+            title: "处理失败",
+            text: errMsg,
+            status: { state: "error", label: "处理失败" },
+          };
     } finally {
+      if (cardMessageId) this.inflightCards.delete(cardMessageId);
       if (submittedAuthCards.length > 0) {
         await this.finalizeSubmittedAuthCards(submittedAuthCards, !failed);
       }
@@ -459,12 +537,21 @@ export class FeishuAdapter implements PlatformAdapter {
   private async onCardAction(event: CardActionEvent, handler: PlatformMessageHandler): Promise<void> {
     if (this.handleSecretCardAction(event)) return;
 
-    const scopeEntry = this.messageScopes.get(event.messageId);
+    const rawEntry = this.messageScopes.get(event.messageId);
+    const scopeEntry = rawEntry && rawEntry.expiresAt > Date.now() ? rawEntry : undefined;
     if (!scopeEntry) {
-      await this.channel.updateCard(event.messageId, buildFeishuCard({
-        title: "操作已过期",
-        text: "服务重启或卡片超过有效期，请重新执行对应命令。",
-      })).catch(() => undefined);
+      if (rawEntry) this.messageScopes.delete(event.messageId);
+      // 不覆盖原卡片内容（避免把已完成的对话回复冲掉），改为在原卡片下轻提示
+      await this.channel.send(
+        event.chatId,
+        {
+          card: buildFeishuCard({
+            title: "操作已过期",
+            text: "服务已重启或该卡片超过有效期，请重新发送对应命令。",
+          }),
+        },
+        { replyTo: event.messageId },
+      ).catch(() => undefined);
       return;
     }
     const { scope: conversationScope, ownerOpenId } = scopeEntry;
@@ -535,11 +622,28 @@ export class FeishuAdapter implements PlatformAdapter {
     }
     if (!action || !VALID_INTERACTION_ACTION.test(action) || interactionValue === undefined) return;
 
+    // 渠道级保护：点击「停止」绝不覆写已完成的回复卡片，且同时取消仍在进行的附件下载
+    if (action === "chat.abort") {
+      this.inflightCards.get(event.messageId)?.abort();
+      await handler({
+        type: "interaction",
+        platform: this.platform,
+        channelInstanceId: this.options.instanceId,
+        platformUserId: event.operator.openId,
+        displayName: event.operator.name,
+        conversationScope,
+        action,
+        value: interactionValue,
+      }, {}).catch(() => undefined);
+      return;
+    }
+
     const startedAt = Date.now();
     const isDirectChat = conversationScope.kind === "direct";
     const isAuthFlow = action === "provider.auth.select" || action === "provider.save";
     let authProgressMessageId: string | undefined;
     let authProgressUpdater: ProgressUpdater | undefined;
+    let authProgressCreating: Promise<void> | undefined;
     let parentFrozenForAuth = false;
     const freezeParentForAuth = async () => {
       if (parentFrozenForAuth) return;
@@ -551,18 +655,25 @@ export class FeishuAdapter implements PlatformAdapter {
           push: async (progress: OutgoingProgress) => {
             await freezeParentForAuth();
             if (!authProgressMessageId) {
-              const sent = await this.channel.send(
-                event.chatId,
-                { card: buildFeishuCard(progress, Date.now() - startedAt) },
-                { replyTo: event.messageId },
-              );
-              authProgressMessageId = sent.messageId;
-              authProgressUpdater = this.createProgressUpdater(sent.messageId, startedAt);
-              return;
+              if (!authProgressCreating) {
+                authProgressCreating = (async () => {
+                  const sent = await this.channel.send(
+                    event.chatId,
+                    { card: buildFeishuCard(progress, Date.now() - startedAt) },
+                    { replyTo: event.messageId },
+                  );
+                  authProgressMessageId = sent.messageId;
+                  authProgressUpdater = this.createProgressUpdater(sent.messageId, startedAt);
+                })();
+                await authProgressCreating;
+                return;
+              }
+              await authProgressCreating;
             }
             await authProgressUpdater?.push(progress);
           },
           flush: async () => {
+            await authProgressCreating?.catch(() => undefined);
             await authProgressUpdater?.flush();
           },
         }
@@ -619,9 +730,19 @@ export class FeishuAdapter implements PlatformAdapter {
       return;
     }
 
-    // 若从列表卡打开的认证表单被取消，恢复原列表卡可继续操作，无需多发报错卡
+    // 若从列表卡打开的认证表单被取消，恢复原列表卡（provider.save 草稿已消费则保持锁定），并收尾 OAuth 进度卡
     if (authCancelled) {
-      await this.restoreCardSnapshot(event.messageId);
+      if (action === "provider.save") {
+        await this.freezeCardSnapshot(event.messageId, "供应商配置已保存");
+      } else {
+        await this.restoreCardSnapshot(event.messageId);
+      }
+      if (authProgressMessageId) {
+        await this.channel.updateCard(
+          authProgressMessageId,
+          buildFeishuCard({ title: "已取消认证", text: "已取消本次认证流程。", status: { state: "info", label: "已取消" } }),
+        ).catch(() => undefined);
+      }
       return;
     }
 
@@ -641,12 +762,15 @@ export class FeishuAdapter implements PlatformAdapter {
         ? totalElapsed
         : undefined;
 
-    // 若本次交互冻结了父卡片以发起认证子流：保持父卡片原位置灰留档，把结果发在认证子流中；失败时恢复父卡方便重试
+    // 若本次交互冻结了父卡片以发起认证子流：保持父卡片原位置灰留档，把结果发在认证子流中；失败时非消费型卡恢复方便重试
     if (parentFrozenForAuth) {
       const cards = parts.map((part) => buildFeishuCard(part, elapsedFor(part)));
-      if (failed) {
+      if (failed && action !== "provider.save") {
         await this.restoreCardSnapshot(event.messageId);
       } else {
+        if (action === "provider.save") {
+          await this.freezeCardSnapshot(event.messageId, "供应商配置已保存");
+        }
         const owner = ownerOpenId ?? event.operator.openId;
         const activeKey = activeCardKey(conversationScope, owner);
         if (this.activeInteractiveCards.get(activeKey)?.messageId === event.messageId) {
@@ -733,6 +857,9 @@ export class FeishuAdapter implements PlatformAdapter {
     card: object,
     onSubmitted?: (card: SubmittedAuthCard) => void,
   ): Promise<string> {
+    const generation = (this.authSessionGenerations.get(operatorOpenId) ?? 0) + 1;
+    this.authSessionGenerations.set(operatorOpenId, generation);
+
     const current = this.pendingAuthInputs.get(operatorOpenId);
     if (current) {
       this.pendingAuthInputs.delete(operatorOpenId);
@@ -745,6 +872,15 @@ export class FeishuAdapter implements PlatformAdapter {
     }
 
     const sent = await this.channel.send(chatId, { card }, { replyTo });
+    // 若在等待 send 返回期间同一用户已发起新的认证输入，立即置灰本卡并拒绝，避免孤儿 Promise 永久挂起
+    if (this.authSessionGenerations.get(operatorOpenId) !== generation) {
+      void this.channel.updateCard(
+        sent.messageId,
+        this.buildFrozenAuthCard({ messageId: sent.messageId, kind, request }, "已替换"),
+      ).catch(() => undefined);
+      throw new Error("认证流程已被新的输入请求替换。");
+    }
+
     const timeoutMs = Math.min(Math.max(request.timeoutMs ?? 10 * 60 * 1000, 30_000), 10 * 60 * 1000);
     return new Promise<string>((resolve, reject) => {
       const timer = setTimeout(() => {
@@ -757,6 +893,7 @@ export class FeishuAdapter implements PlatformAdapter {
           this.buildFrozenAuthCard({ messageId: sent.messageId, kind, request }, "已超时"),
         ).catch(() => undefined);
       }, timeoutMs);
+      timer.unref?.();
       this.pendingAuthInputs.set(operatorOpenId, {
         operatorOpenId,
         messageId: sent.messageId,
@@ -791,12 +928,14 @@ export class FeishuAdapter implements PlatformAdapter {
     }
 
     const form = parseFormValue(raw?.action?.form_value);
-    const value = pending.kind === "secret"
+    const rawValue = pending.kind === "secret"
       ? (typeof form?.secret === "string" ? form.secret : undefined)
       : event.action.option ??
         (typeof raw?.action?.option === "string" ? raw.action.option : undefined) ??
         (typeof form?.auth_input === "string" ? form.auth_input : undefined);
-    if (!value) return false;
+    const value = rawValue?.trim();
+    // 纯空白输入直接拦截，不穿透到 !scopeEntry 分支误报「操作已过期」
+    if (!value) return true;
 
     this.pendingAuthInputs.delete(event.operator.openId);
     clearTimeout(pending.timer);
@@ -819,6 +958,8 @@ export class FeishuAdapter implements PlatformAdapter {
     if (attachments.length > MAX_ATTACHMENTS) {
       throw new Error(`一次最多发送 ${MAX_ATTACHMENTS} 个附件。`);
     }
+    // 两阶段：先完整校验并解码全部附件，全部通过后再逐个上传发送，避免部分发送后报错
+    const decoded: Array<{ type: "image" | "file"; name: string; data: Buffer }> = [];
     let totalBytes = 0;
     for (const attachment of attachments) {
       if (attachment.size > MAX_ATTACHMENT_BYTES) {
@@ -835,12 +976,19 @@ export class FeishuAdapter implements PlatformAdapter {
       if (totalBytes > MAX_TOTAL_ATTACHMENT_BYTES) {
         throw new Error("本次发送的附件总大小超过 30 MiB 限制。");
       }
-      if (attachment.type === "image") {
-        await this.channel.send(chatId, { image: { source: data } }, options);
+      // 飞书图片接口上限 10 MiB，超限时自动降级为文件附件发送（文件接口支持至 30 MiB）
+      const sendType = attachment.type === "image" && data.length <= MAX_FEISHU_IMAGE_UPLOAD_BYTES
+        ? "image"
+        : "file";
+      decoded.push({ type: sendType, name: attachment.name, data });
+    }
+    for (const item of decoded) {
+      if (item.type === "image") {
+        await this.channel.send(chatId, { image: { source: item.data } }, options);
       } else {
         await this.channel.send(
           chatId,
-          { file: { source: data, fileName: attachment.name } },
+          { file: { source: item.data, fileName: item.name } },
           options,
         );
       }
@@ -848,7 +996,9 @@ export class FeishuAdapter implements PlatformAdapter {
   }
 
   private async downloadAttachments(
+    messageId: string,
     resources: NormalizedMessage["resources"],
+    signal?: AbortSignal,
   ): Promise<IncomingAttachment[]> {
     if (resources.length > MAX_ATTACHMENTS) {
       throw new Error(`一次最多处理 ${MAX_ATTACHMENTS} 个附件。`);
@@ -858,10 +1008,14 @@ export class FeishuAdapter implements PlatformAdapter {
     let totalBytes = 0;
     for (const [index, resource] of resources.entries()) {
       if (resource.type !== "image" && resource.type !== "file") continue;
-      const data = await this.channel.downloadResource(resource.fileKey, resource.type);
-      if (data.length > MAX_ATTACHMENT_BYTES) {
-        throw new Error(`附件 ${resource.fileName ?? index + 1} 超过 20 MiB 限制。`);
-      }
+      if (signal?.aborted) throw new Error("操作已取消。");
+      const label = resource.fileName ?? `${resource.type}-${index + 1}`;
+      // 用户发送的消息附件必须通过 im.v1.messageResource.get 下载（im.v1.image.get/file.get 仅支持机器人自上传资源）
+      const raw = await this.channel.rawClient.im.v1.messageResource.get({
+        path: { message_id: messageId, file_key: resource.fileKey },
+        params: { type: resource.type },
+      });
+      const data = await readBoundedFeishuResource(raw, MAX_ATTACHMENT_BYTES, label, signal);
       totalBytes += data.length;
       if (totalBytes > MAX_TOTAL_ATTACHMENT_BYTES) {
         throw new Error("本条消息的附件总大小超过 30 MiB 限制。");
@@ -876,9 +1030,10 @@ export class FeishuAdapter implements PlatformAdapter {
       const extension = mimeType === "image/png" ? ".png"
         : mimeType === "image/jpeg" ? ".jpg"
           : mimeType === "image/webp" ? ".webp" : "";
+      const defaultName = resource.type === "image" ? `image-${index + 1}${extension}` : `file-${index + 1}`;
       attachments.push({
         type: resource.type,
-        name: resource.fileName || `image-${index + 1}${extension}`,
+        name: resource.fileName || defaultName,
         mimeType: mimeType ?? "application/octet-stream",
         size: data.length,
         data: data.toString("base64"),
@@ -908,6 +1063,7 @@ export class FeishuAdapter implements PlatformAdapter {
         if (!progress || disabled) return;
         updateTail = updateTail
           .then(async () => {
+            if (disabled) return;
             await this.channel.updateCard(
               messageId,
               buildFeishuCard(progress, Date.now() - startedAt),
@@ -929,23 +1085,29 @@ export class FeishuAdapter implements PlatformAdapter {
         schedule();
       },
       flush: async () => {
+        // 先置 disabled 并清空 pending 快照，防止等待 updateTail 期间 finally(schedule) 重排定时器
+        disabled = true;
+        latest = undefined;
         if (timer) {
           clearTimeout(timer);
           timer = undefined;
         }
         await updateTail;
-        // 最终卡片即将覆盖，未发送的中间快照无需再写入。
-        latest = undefined;
       },
     };
   }
 
   async shutdown(): Promise<void> {
+    for (const controller of this.inflightCards.values()) {
+      controller.abort();
+    }
+    this.inflightCards.clear();
     for (const pending of this.pendingAuthInputs.values()) {
       clearTimeout(pending.timer);
       pending.reject(new Error("服务正在关闭，认证已取消。"));
     }
     this.pendingAuthInputs.clear();
+    this.authSessionGenerations.clear();
     this.messageScopes.clear();
     this.activeInteractiveCards.clear();
     await this.channel.disconnect();

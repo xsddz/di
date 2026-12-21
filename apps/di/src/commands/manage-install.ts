@@ -1,5 +1,6 @@
-import { readFile, rm, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { readdir, readFile, rm, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import { stdin, stdout } from "node:process";
 import { createInterface } from "node:readline/promises";
 import type { Command } from "commander";
@@ -60,6 +61,7 @@ export interface InstallInventory {
   platform: NodeJS.Platform;
   dataDir: string;
   dataDirExists: boolean;
+  permissionDenied?: boolean;
   isolationMode: IsolationMode;
   isolationGroup?: string;
   binary: {
@@ -100,7 +102,14 @@ async function readSavedDir(path: string): Promise<string | undefined> {
   }
 }
 
-async function readOsUsers(dataDir: string): Promise<InventoryOsUserItem[]> {
+function isPermissionDeniedError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  if (code === "EACCES" || code === "EPERM") return true;
+  const msg = error instanceof Error ? error.message : String(error);
+  return /\b(?:EACCES|EPERM)\b|permission denied/i.test(msg);
+}
+
+async function readOsUsers(dataDir: string): Promise<{ users: InventoryOsUserItem[]; permissionDenied: boolean }> {
   try {
     const raw = JSON.parse(await readFile(join(dataDir, "users.json"), "utf8")) as {
       users?: Array<{
@@ -122,9 +131,65 @@ async function readOsUsers(dataDir: string): Promise<InventoryOsUserItem[]> {
         homeExists: homeInfo.exists,
       });
     }
-    return items;
-  } catch {
-    return [];
+    return { users: items, permissionDenied: false };
+  } catch (error) {
+    return { users: [], permissionDenied: isPermissionDeniedError(error) };
+  }
+}
+
+/** 防止 `--purge-data` 误删根目录、家目录、系统目录或非 DI 数据目录。 */
+async function assertSafePurgeDataDir(
+  dataDir: string,
+  inv: InstallInventory,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<void> {
+  const target = resolve(dataDir);
+  const forbidden = new Set<string>([
+    "/",
+    "/bin",
+    "/boot",
+    "/dev",
+    "/etc",
+    "/home",
+    "/lib",
+    "/lib64",
+    "/opt",
+    "/proc",
+    "/root",
+    "/run",
+    "/sbin",
+    "/srv",
+    "/sys",
+    "/tmp",
+    "/usr",
+    "/usr/local",
+    "/var",
+    "/var/lib",
+    "/Users",
+    "/Applications",
+    "/System",
+    "/Library",
+    resolve(process.cwd()),
+  ]);
+  for (const candidate of [env.HOME, env.USERPROFILE, (() => { try { return homedir(); } catch { return undefined; } })()]) {
+    if (candidate?.trim()) forbidden.add(resolve(candidate.trim()));
+  }
+  if (forbidden.has(target)) {
+    throw new Error(`安全拒绝：不允许通过 --purge-data 递归删除受保护目录 (${target})。`);
+  }
+  const hasDiMarker = inv.dataFiles.some((item) => item.exists);
+  if (!hasDiMarker) {
+    let entries: string[] = [];
+    try {
+      entries = await readdir(target);
+    } catch (error) {
+      throw new Error(`无法检查数据目录 ${target}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    if (entries.length > 0) {
+      throw new Error(
+        `安全拒绝：目录 ${target} 非空且不包含任何 DI 特征文件（config/service.json、users.json、homes 等），拒绝递归删除。`,
+      );
+    }
   }
 }
 
@@ -139,11 +204,13 @@ export async function collectInstallInventory(options: CollectInventoryOptions =
 
   let isolationMode: IsolationMode = "none";
   let isolationGroup: string | undefined;
+  let permissionDenied = false;
   try {
     const config = await loadServiceConfig({ dataDir }, env);
     isolationMode = config.isolation.mode;
     isolationGroup = config.isolation.group;
-  } catch {
+  } catch (error) {
+    if (isPermissionDeniedError(error)) permissionDenied = true;
     // 尚未初始化或配置损坏时按默认值展示清单
   }
 
@@ -225,13 +292,15 @@ export async function collectInstallInventory(options: CollectInventoryOptions =
     });
   }
 
-  const osUsers = await readOsUsers(dataDir);
+  const osUsersResult = await readOsUsers(dataDir);
+  if (osUsersResult.permissionDenied) permissionDenied = true;
 
   return {
     version: CLI_VERSION,
     platform,
     dataDir,
     dataDirExists: dataDirInfo.exists,
+    ...(permissionDenied ? { permissionDenied: true } : {}),
     isolationMode,
     ...(isolationMode === "os-user" && isolationGroup ? { isolationGroup } : {}),
     binary: {
@@ -242,7 +311,7 @@ export async function collectInstallInventory(options: CollectInventoryOptions =
     cliConfigs,
     services,
     dataFiles,
-    osUsers,
+    osUsers: osUsersResult.users,
   };
 }
 
@@ -250,7 +319,10 @@ export function formatInstallInventory(inv: InstallInventory): string {
   const lines: string[] = [];
   const mark = (exists: boolean) => (exists ? "存在" : "未创建");
 
-  lines.push(`DI v${inv.version} (${inv.platform} · isolation=${inv.isolationMode})`);
+  lines.push(`DI v${inv.version} (${inv.platform} · isolation=${inv.permissionDenied ? "未知（权限不足）" : inv.isolationMode})`);
+  if (inv.permissionDenied) {
+    lines.push("  ! 权限不足，无法读取部分配置或用户映射；请使用 sudo di info 查看完整清单。");
+  }
   lines.push("");
   lines.push("可执行文件:");
   lines.push(
@@ -448,8 +520,13 @@ export async function runUninstall(
   const removedServices: string[] = [];
   const removedFiles: string[] = [];
   const warnings: string[] = [];
+  let serviceRemovalFailed = false;
   let removedDataDir = false;
   let removedBinary = false;
+
+  if (willPurgeData) {
+    await assertSafePurgeDataDir(inv.dataDir, inv, options.env);
+  }
 
   for (const svc of installedServices) {
     try {
@@ -464,6 +541,7 @@ export async function runUninstall(
       removedServices.push(svc.unitPath);
       log(`✓ 已停止并移除后台服务: ${svc.label}`);
     } catch (error) {
+      serviceRemovalFailed = true;
       const msg = `移除后台服务 ${svc.label} 失败: ${error instanceof Error ? error.message : String(error)}`;
       warnings.push(msg);
       log(`! ${msg}`);
@@ -483,14 +561,20 @@ export async function runUninstall(
   }
 
   if (willPurgeData) {
-    try {
-      await rm(inv.dataDir, { recursive: true, force: true });
-      removedDataDir = true;
-      log(`✓ 已删除数据目录: ${inv.dataDir}`);
-    } catch (error) {
-      const msg = `删除数据目录失败（可手动执行 sudo rm -rf ${inv.dataDir}）: ${error instanceof Error ? error.message : String(error)}`;
+    if (serviceRemovalFailed) {
+      const msg = `后台服务未能成功停止，已中止删除数据目录 ${inv.dataDir} 以避免破坏运行中进程；请先以 sudo 停止服务后重试。`;
       warnings.push(msg);
       log(`! ${msg}`);
+    } else {
+      try {
+        await rm(inv.dataDir, { recursive: true, force: true });
+        removedDataDir = true;
+        log(`✓ 已删除数据目录: ${inv.dataDir}`);
+      } catch (error) {
+        const msg = `删除数据目录失败（可手动执行 sudo rm -rf ${inv.dataDir}）: ${error instanceof Error ? error.message : String(error)}`;
+        warnings.push(msg);
+        log(`! ${msg}`);
+      }
     }
   }
 

@@ -4,50 +4,95 @@ import { stdin, stdout } from "node:process";
 export async function readSecretFromTty(
   header: string,
   maxLength = 1000,
-  options: { allowEmpty?: boolean; inline?: boolean } = {},
+  options: { allowEmpty?: boolean; inline?: boolean; output?: NodeJS.WriteStream } = {},
 ): Promise<string> {
-  if (!stdin.isTTY || !stdout.isTTY || typeof stdin.setRawMode !== "function") {
+  const out = options.output ?? stdout;
+  if (!stdin.isTTY || !out.isTTY || typeof stdin.setRawMode !== "function") {
     throw new Error("当前输入不是交互终端，不能安全读取认证秘密。请改用 --stdin 或 --from-env。");
   }
-  stdout.write(options.inline ? header : `${header}\n> `);
-  stdin.setRawMode(true);
-  stdin.resume();
-  stdin.setEncoding("utf8");
+  out.write(options.inline ? header : `${header}\n> `);
+  let rawEnabled = false;
   try {
+    stdin.setRawMode(true);
+    rawEnabled = true;
+    stdin.resume();
+    stdin.setEncoding("utf8");
     return await new Promise<string>((resolve, reject) => {
-      let value = "";
+      const chars: string[] = [];
       const limit = Math.min(Math.max(maxLength, 1), 4096);
+      let settled = false;
+
+      const finish = (err?: Error, value?: string) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        out.write("\n");
+        if (err) reject(err);
+        else resolve(value!);
+      };
+
       const onData = (chunk: string) => {
-        for (const char of chunk) {
-          if (char === "\u0003" || char === "\u001b") {
-            cleanup();
-            stdout.write("\n");
-            reject(new Error("已取消输入。"));
+        // 剥离终端 Bracketed Paste 包装符，避免粘贴时触发 ESC 误取消
+        const cleaned = chunk.replaceAll("\x1b[200~", "").replaceAll("\x1b[201~", "");
+        if (cleaned === "\u001b") {
+          finish(new Error("已取消输入。"));
+          return;
+        }
+        // 忽略方向键 / 功能键等 CSI / SS3 逃逸序列，不误判为取消
+        if (cleaned.startsWith("\x1b[") || cleaned.startsWith("\x1bO")) {
+          return;
+        }
+        for (const char of cleaned) {
+          if (char === "\u0003") {
+            finish(new Error("已取消输入。"));
             return;
           }
           if (char === "\r" || char === "\n") {
-            cleanup();
-            stdout.write("\n");
-            if (!value.trim()) {
-              if (options.allowEmpty) resolve("");
-              else reject(new Error("输入内容不能为空。"));
+            const trimmed = chars.join("").trim();
+            if (!trimmed) {
+              if (options.allowEmpty) finish(undefined, "");
+              else finish(new Error("输入内容不能为空。"));
             } else {
-              resolve(value.trim());
+              finish(undefined, trimmed);
             }
             return;
           }
           if (char === "\u007f" || char === "\b") {
-            value = value.slice(0, -1);
+            chars.pop();
             continue;
           }
-          if (char >= " " && value.length < limit) value += char;
+          if (char === "\u001b") continue;
+          if (char >= " ") {
+            if (chars.length >= limit) {
+              finish(new Error(`输入内容超过 ${limit} 字符限制。`));
+              return;
+            }
+            chars.push(char);
+          }
         }
       };
-      const cleanup = () => stdin.off("data", onData);
+
+      const onEnd = () => finish(new Error("已取消输入。"));
+      const onError = (error: Error) => finish(error);
+      const onSignal = () => finish(new Error("已取消输入。"));
+
+      const cleanup = () => {
+        stdin.off("data", onData);
+        stdin.off("end", onEnd);
+        stdin.off("close", onEnd);
+        stdin.off("error", onError);
+        process.off("SIGTERM", onSignal);
+      };
       stdin.on("data", onData);
+      stdin.once("end", onEnd);
+      stdin.once("close", onEnd);
+      stdin.once("error", onError);
+      process.once("SIGTERM", onSignal);
     });
   } finally {
-    stdin.setRawMode(false);
+    if (rawEnabled) {
+      try { stdin.setRawMode(false); } catch { /* ignore */ }
+    }
     stdin.pause();
   }
 }

@@ -1,6 +1,6 @@
 {
   "name": "@di/core",
-  "version": "0.1.14",
+  "version": "0.1.15",
   "description": "Shared core domain, ports, and pi agent backend for DI",
   "repository": {
     "type": "git",

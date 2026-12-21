@@ -22,7 +22,7 @@ di ask /help
 | `--model <provider/modelId>` | 仅覆盖本次任务的模型（严格校验，模糊多匹配时直接报错），不修改用户默认模型 |
 | `--thinking <level>` | 仅覆盖本次任务的思考等级（严格校验），不修改默认值 |
 | `--file <path>` | 附加本地文件或图片（可重复指定，校验后写入用户 `workspace/inbox/`） |
-| `--data-dir <path>` | 显式覆盖本机默认数据目录 |
+| `--data-dir <path>` | 显式覆盖本机默认数据目录（优先级：`--data-dir` > `PI_SERVICE_DATA_DIR` > 本机记忆配置 `~/.config/di/cli.json` / `/etc/di/cli.json` > 默认目录） |
 
 ### Session 语义
 
@@ -39,10 +39,10 @@ di ask /help
 | 命令 | 用途 |
 |---|---|
 | `di setup` | 一站式交互部署与重配向导（推荐首次使用） |
-| `di service <action>` | 系统后台服务托管（`install / status / logs / reload / restart / stop / uninstall`） |
+| `di service <action>` | 系统后台服务托管（`install / start / status / logs / reload / restart / stop / uninstall`） |
 | `di channel feishu <action>` | 多飞书机器人管理（`list / add / update / auth / enable / disable / remove / test`） |
 | `di admin <group>` | 全局模型、供应商、凭据、用户（`list/rename/unbind/merge/bind-os/add-os/enable/disable`）与 `grant/revoke` |
-| `di ask [prompt]` | 进程内一次性对话、斜杠命令或直接 Shell 执行 |
+| `di ask [prompt]` | 一次性对话、斜杠命令或直接 Shell 执行（daemon 运行时自动经本地控制面走隔离 Worker，未运行时按隔离模式本地执行） |
 | `di doctor [--probe]` | 部署配置自检与飞书凭据连通实测 |
 | `di info [--json]` | 盘点本机安装的二进制、配置文件、后台服务与托管 Linux 账号 |
 | `di uninstall` | 卸载整套 DI（支持 `--dry-run` / `--purge-data` / `-y`，默认保留数据） |

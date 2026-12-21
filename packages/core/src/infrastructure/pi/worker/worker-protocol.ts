@@ -7,6 +7,7 @@
  * - 双向交互回调：kind = "callback_req" | "callback_res"（用于 login 时的交互式 prompt）
  * - stdout 专用于 NDJSON 帧；所有非协议日志统一重定向到 stderr。
  */
+import { StringDecoder } from "node:string_decoder";
 import { BackendError, type BackendErrorCode } from "../../../ports/agent/backend-error.js";
 
 export interface SerializedError {
@@ -40,34 +41,70 @@ export function deserializeError(error: SerializedError): Error {
 }
 
 /**
- * 增量按行解析 NDJSON 流（容忍单块多行与跨块拆分，默认单行上限 64 MiB 以承载 20 MiB 附件 base64）。
+ * 增量按行解析 NDJSON 流：
+ * - 使用 StringDecoder("utf8") 正确拼接跨 Buffer 块拆分的中文/Emoji 多字节 UTF-8 序列；
+ * - 对每一行严格执行 maxLineBytes 字节上限；超长行进入丢弃模式直至下一个换行符，保持帧同步。
  */
 export function createNdjsonParser(
   onMessage: (message: WorkerWireMessage) => void,
   onError: (error: Error) => void,
   maxLineBytes = 64 * 1024 * 1024,
 ): (chunk: Buffer | string) => void {
-  let buffer = "";
-  return (chunk: Buffer | string) => {
-    buffer += typeof chunk === "string" ? chunk : chunk.toString("utf8");
-    if (Buffer.byteLength(buffer, "utf8") > maxLineBytes && !buffer.includes("\n")) {
-      buffer = "";
-      onError(new Error(`NDJSON 单行消息超过 ${maxLineBytes} 字节限制。`));
-      return;
+  const decoder = new StringDecoder("utf8");
+  let parts: string[] = [];
+  let lineBytes = 0;
+  let droppingOversizeLine = false;
+
+  const flushLine = () => {
+    const raw = parts.join("");
+    parts = [];
+    lineBytes = 0;
+    const line = raw.trim();
+    if (!line) return;
+    try {
+      const parsed = JSON.parse(line) as WorkerWireMessage;
+      onMessage(parsed);
+    } catch (error) {
+      onError(new Error(`NDJSON 消息解析失败: ${error instanceof Error ? error.message : String(error)}`));
     }
-    let newlineIndex = buffer.indexOf("\n");
-    while (newlineIndex !== -1) {
-      const line = buffer.slice(0, newlineIndex).trim();
-      buffer = buffer.slice(newlineIndex + 1);
-      if (line) {
-        try {
-          const parsed = JSON.parse(line) as WorkerWireMessage;
-          onMessage(parsed);
-        } catch (error) {
-          onError(new Error(`NDJSON 消息解析失败: ${error instanceof Error ? error.message : String(error)}`));
+  };
+
+  return (chunk: Buffer | string) => {
+    const text = typeof chunk === "string" ? chunk : decoder.write(chunk);
+    let offset = 0;
+    while (offset < text.length) {
+      const newlineIndex = text.indexOf("\n", offset);
+      const segmentEnd = newlineIndex === -1 ? text.length : newlineIndex;
+      if (droppingOversizeLine) {
+        if (newlineIndex !== -1) {
+          droppingOversizeLine = false;
+          offset = newlineIndex + 1;
+          continue;
         }
+        return;
       }
-      newlineIndex = buffer.indexOf("\n");
+
+      const segment = text.slice(offset, segmentEnd);
+      const segBytes = Buffer.byteLength(segment, "utf8");
+      if (lineBytes + segBytes > maxLineBytes) {
+        parts = [];
+        lineBytes = 0;
+        onError(new Error(`NDJSON 单行消息超过 ${maxLineBytes} 字节限制。`));
+        if (newlineIndex === -1) {
+          droppingOversizeLine = true;
+          return;
+        }
+        offset = newlineIndex + 1;
+        continue;
+      }
+
+      if (segment.length > 0) {
+        parts.push(segment);
+        lineBytes += segBytes;
+      }
+      if (newlineIndex === -1) return;
+      flushLine();
+      offset = newlineIndex + 1;
     }
   };
 }

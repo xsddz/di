@@ -8,8 +8,9 @@
  * 3. 不读取控制面目录的任何全局 auth.json / models.json，仅使用经 stdin 下发的内存脱敏快照。
  */
 import { randomUUID } from "node:crypto";
+import { inspect } from "node:util";
 import { FileDeliveryService } from "../../../domain/delivery/file-delivery-service.js";
-import { UserSpace } from "../../../domain/userspace/user-space.js";
+import { UserSpace, type TemplateFilePayload } from "../../../domain/userspace/user-space.js";
 import type {
   BackendAuthEvent,
   BackendAuthPrompt,
@@ -56,14 +57,19 @@ function assertPrivilegesDropped(options: RunPiWorkerOptions): void {
   }
   const actualUid = process.getuid();
   const actualGid = process.getgid();
-  if (actualUid === 0) {
+  const effectiveUid = typeof process.geteuid === "function" ? process.geteuid() : actualUid;
+  const effectiveGid = typeof process.getegid === "function" ? process.getegid() : actualGid;
+  if (actualUid === 0 || effectiveUid === 0) {
     throw new Error("安全拒绝：隔离 Worker 禁止以 root (uid=0) 运行。");
   }
-  if (options.expectUid !== undefined && actualUid !== options.expectUid) {
-    throw new Error(`安全拒绝：Worker 实际 UID (${actualUid}) 与预期 (${options.expectUid}) 不匹配。`);
+  if (actualGid === 0 || effectiveGid === 0) {
+    throw new Error("安全拒绝：隔离 Worker 禁止以 root 组 (gid=0) 运行。");
   }
-  if (options.expectGid !== undefined && actualGid !== options.expectGid) {
-    throw new Error(`安全拒绝：Worker 实际 GID (${actualGid}) 与预期 (${options.expectGid}) 不匹配。`);
+  if (options.expectUid !== undefined && (actualUid !== options.expectUid || effectiveUid !== options.expectUid)) {
+    throw new Error(`安全拒绝：Worker 实际 UID (${actualUid}/${effectiveUid}) 与预期 (${options.expectUid}) 不匹配。`);
+  }
+  if (options.expectGid !== undefined && (actualGid !== options.expectGid || effectiveGid !== options.expectGid)) {
+    throw new Error(`安全拒绝：Worker 实际 GID (${actualGid}/${effectiveGid}) 与预期 (${options.expectGid}) 不匹配。`);
   }
   if (typeof process.getgroups === "function") {
     const groups = process.getgroups();
@@ -83,9 +89,17 @@ export async function runPiWorker(options: RunPiWorkerOptions = {}): Promise<voi
 
   // 独占原始 stdout 写函数，并将 console.* 重定向至 stderr，防止任意库/Extension 污染 NDJSON 帧
   const rawStdoutWrite = process.stdout.write.bind(process.stdout);
+  const formatArg = (item: unknown): string => {
+    if (typeof item === "string") return item;
+    if (item instanceof Error) return item.stack || item.message;
+    try {
+      return JSON.stringify(item);
+    } catch {
+      return inspect(item, { depth: 3, breakLength: Infinity });
+    }
+  };
   const logToStderr = (...args: unknown[]) => {
-    const line = args.map((item) => (typeof item === "string" ? item : JSON.stringify(item))).join(" ");
-    process.stderr.write(`${line}\n`);
+    process.stderr.write(`${args.map(formatArg).join(" ")}\n`);
   };
   console.log = logToStderr;
   console.info = logToStderr;
@@ -106,12 +120,31 @@ export async function runPiWorker(options: RunPiWorkerOptions = {}): Promise<voi
 
   const pendingCallbacks = new Map<string, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
 
-  const requestCallback = <T>(requestId: string, callback: string, payload?: unknown): Promise<T> => {
+  const requestCallback = <T>(
+    requestId: string,
+    callback: string,
+    payload?: unknown,
+    signal?: AbortSignal,
+  ): Promise<T> => {
+    if (signal?.aborted) {
+      return Promise.reject(new Error("认证输入已超时或取消。"));
+    }
     const id = `cb_${randomUUID()}`;
     return new Promise<T>((resolve, reject) => {
+      const onAbort = () => {
+        if (!pendingCallbacks.delete(id)) return;
+        reject(new Error("认证输入已超时或取消。"));
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
       pendingCallbacks.set(id, {
-        resolve: (value) => resolve(value as T),
-        reject,
+        resolve: (value) => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve(value as T);
+        },
+        reject: (error) => {
+          signal?.removeEventListener("abort", onAbort);
+          reject(error);
+        },
       });
       send({ kind: "callback_req", id, requestId, callback, payload });
     });
@@ -135,8 +168,13 @@ export async function runPiWorker(options: RunPiWorkerOptions = {}): Promise<voi
   };
 
   let shuttingDown = false;
-  const shutdownAndExit = async (): Promise<void> => {
-    if (shuttingDown) return;
+  const shutdownAndExit = async (forceAbort = false): Promise<void> => {
+    if (shuttingDown) {
+      if (forceAbort && initialized) {
+        await backend.abortUser(userId).catch(() => undefined);
+      }
+      return;
+    }
     shuttingDown = true;
     for (const pending of pendingCallbacks.values()) {
       pending.reject(new Error("Worker 正在关闭。"));
@@ -197,8 +235,23 @@ export async function runPiWorker(options: RunPiWorkerOptions = {}): Promise<voi
       return { ok: true };
     }
     if (method === "userSpace.applyInstanceProfile") {
-      await userSpace.applyInstanceProfile(userId, p.profile as ChannelInstanceProfile | undefined);
+      const rawTemplates = Array.isArray(p.templateFiles)
+        ? (p.templateFiles as Array<{ relativePath?: unknown; dataBase64?: unknown }>)
+            .filter((item) => typeof item?.relativePath === "string" && typeof item?.dataBase64 === "string")
+            .map((item): TemplateFilePayload => ({
+              relativePath: String(item.relativePath),
+              dataBase64: String(item.dataBase64),
+            }))
+        : undefined;
+      await userSpace.applyInstanceProfile(
+        userId,
+        p.profile as ChannelInstanceProfile | undefined,
+        rawTemplates,
+      );
       return { ok: true };
+    }
+    if (method === "userSpace.resolveWorkspaceOutputPath") {
+      return userSpace.resolveWorkspaceOutputPath(userId, String(p.relativePath ?? ""));
     }
     if (method === "userSpace.writeInboxFile") {
       const data = Buffer.from(String(p.dataBase64 ?? ""), "base64");
@@ -325,8 +378,8 @@ export async function runPiWorker(options: RunPiWorkerOptions = {}): Promise<voi
           String(p.providerId ?? ""),
           p.type as "api_key" | "oauth",
           async (promptReq: BackendAuthPrompt) => {
-            const { signal: _signal, ...serializable } = promptReq;
-            return requestCallback<string>(id, "auth.prompt", serializable);
+            const { signal, ...serializable } = promptReq;
+            return requestCallback<string>(id, "auth.prompt", serializable, signal);
           },
           async (authEvent: BackendAuthEvent) => {
             send({ kind: "event", requestId: id, event: "auth.event", payload: authEvent });
@@ -417,10 +470,10 @@ export async function runPiWorker(options: RunPiWorkerOptions = {}): Promise<voi
     void shutdownAndExit();
   });
   process.on("SIGTERM", () => {
-    void shutdownAndExit();
+    void shutdownAndExit(true);
   });
   process.on("SIGINT", () => {
-    void shutdownAndExit();
+    void shutdownAndExit(true);
   });
 
   // 阻塞直至进程结束

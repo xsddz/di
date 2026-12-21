@@ -39,12 +39,25 @@ export interface AgentMigrationPreflight {
 
 export function validateMigrationBundleShape(bundle: AgentMigrationBundle): string[] {
   const unsupported: string[] = [];
+  if (!bundle || typeof bundle !== "object" || !Array.isArray(bundle.sessions)) {
+    return ["session-shape"];
+  }
   for (const session of bundle.sessions) {
-    if (!session.sourceSessionId || !Number.isFinite(session.created) || !Number.isFinite(session.modified)) {
+    if (
+      !session ||
+      typeof session !== "object" ||
+      typeof session.sourceSessionId !== "string" ||
+      !session.sourceSessionId.trim() ||
+      !Number.isFinite(session.created) ||
+      !Number.isFinite(session.modified) ||
+      !Array.isArray(session.messages)
+    ) {
       unsupported.push("session-shape");
       break;
     }
     if (session.messages.some((message) =>
+      !message ||
+      typeof message !== "object" ||
       (message.role !== "user" && message.role !== "assistant") ||
       typeof message.text !== "string" || !Number.isFinite(message.timestamp)
     )) {

@@ -53,28 +53,45 @@ export class AdminService {
 
   async execute(args: string): Promise<string> {
     const parts = args.trim().split(/\s+/).filter(Boolean);
+    return this.executeTokens(parts);
+  }
+
+  /**
+   * 以已分词参数列表执行管理命令，避免命令行参数中的空格被二次拆分。
+   * 当 `throwOnUsage` 为 true 时，参数不匹配会抛错（便于 CLI 返回非零退出码）。
+   */
+  async executeTokens(rawParts: readonly string[], options?: { throwOnUsage?: boolean }): Promise<string> {
+    const parts = rawParts.map((part) => part.trim()).filter((part) => part.length > 0);
     const [group, action, ...rest] = parts;
-    if (!group) return this.usage();
+    const usageOrThrow = (message: string): string => {
+      if (options?.throwOnUsage) {
+        throw new Error(message);
+      }
+      return message;
+    };
+    if (!group) return usageOrThrow(this.usage());
     if (group === "model") {
-      if (action === "list") return this.modelList();
-      if (action === "default") return this.modelDefault(rest);
-      return "用法: model list | model default [provider/modelId | --clear]";
+      if (action === "list" && rest.length === 0) return this.modelList();
+      if (action === "default") return this.modelDefault(rest, options?.throwOnUsage);
+      return usageOrThrow("用法: model list | model default [provider/modelId | --clear]");
     }
     if (group === "provider") {
-      if (!action || action === "list") return this.providerList(rest.includes("--all"));
+      if (!action || (action === "list" && rest.every((token) => token === "--all"))) {
+        return this.providerList(rest.includes("--all"));
+      }
       if (action === "override" && rest.length === 2) return this.providerOverrideText(rest[0]!, rest[1]!);
       if (action === "remove" && rest.length === 1) return this.providerRemoveText(rest[0]!);
       if (action === "add-model" && rest.length === 2) return this.providerAddModelText(rest[0]!, rest[1]!);
       if (action === "remove-model" && rest.length === 2) return this.providerRemoveModelText(rest[0]!, rest[1]!);
-      return "用法: provider list [--all] | provider override <id> <baseUrl> | provider remove <id> | provider add-model|remove-model <providerId> <modelId>";
+      return usageOrThrow("用法: provider list [--all] | provider override <id> <baseUrl> | provider remove <id> | provider add-model|remove-model <providerId> <modelId>");
     }
     if (group === "auth") {
-      if (!action || action === "list") return this.authList();
+      if ((!action || action === "list") && rest.length === 0) return this.authList();
       if (action === "remove" && rest.length === 1) return this.authRemoveText(rest[0]!);
-      return "用法: auth list | auth remove <providerId>（设置全局 API Key 请在受信任本地终端执行 di admin auth set <providerId>）";
+      return usageOrThrow("用法: auth list | auth remove <providerId>（设置全局 API Key 请在受信任本地终端执行 di admin auth set <providerId>）");
     }
     if (group === "user") {
-      if (action === "list") return this.userList();
+      if (action === "list" && rest.length === 0) return this.userList();
       if (action === "merge" && rest.length === 2) return this.userMerge(rest[0]!, rest[1]!);
       if (action === "rename" && (rest.length === 2 || rest.length === 3)) {
         return this.userRename(rest[0]!, rest[1]!, rest[2]);
@@ -83,23 +100,23 @@ export class AdminService {
         return this.userUnbind(rest[0]!, rest[1]);
       }
       if ((action === "enable" || action === "disable") && rest.length === 1) return this.userStatus(rest[0]!, action === "enable" ? "active" : "disabled");
-      return "用法: user list | user merge <from> <to> | user rename <userId> <newName> [platform:instance] | user unbind <userId> [platform:instance] | user enable|disable <userId>";
+      return usageOrThrow("用法: user list | user merge <from> <to> | user rename <userId> <newName> [platform:instance] | user unbind <userId> [platform:instance] | user enable|disable <userId>");
     }
     if (group === "grant" || group === "revoke") {
       if (action && rest.length === 0) return this.setAdmin(action, group === "grant");
-      return "用法: grant|revoke <userId>";
+      return usageOrThrow("用法: grant|revoke <userId>");
     }
     if (group === "admin") {
       if ((action === "grant" || action === "revoke") && rest.length === 1) return this.setAdmin(rest[0]!, action === "grant");
-      return "用法: grant|revoke <userId>";
+      return usageOrThrow("用法: grant|revoke <userId>");
     }
     if (group === "runtime") {
-      if (action === "list") return this.runtimeList();
+      if (action === "list" && rest.length === 0) return this.runtimeList();
       if (action === "abort" && rest.length === 1) return this.runtimeAbort(rest[0]!);
       if (action === "invalidate" && rest.length === 1) return this.runtimeInvalidate(rest[0]!);
-      return "用法: runtime list | runtime abort|invalidate <userId>";
+      return usageOrThrow("用法: runtime list | runtime abort|invalidate <userId>");
     }
-    return this.usage();
+    return usageOrThrow(this.usage());
   }
 
   private usage(): string {
@@ -260,7 +277,7 @@ export class AdminService {
     return lines.join("\n");
   }
 
-  private async modelDefault(rest: string[]): Promise<string> {
+  private async modelDefault(rest: string[], throwOnUsage = false): Promise<string> {
     if (rest.length === 0) {
       const status = await this.getModelStatus();
       if (!status.defaultModel) return "当前未设置全局默认模型（将自动选用首个可用模型）。";
@@ -275,7 +292,11 @@ export class AdminService {
       await this.setDefaultModel(null);
       return "已清除全局默认模型（将自动选用首个可用模型）。";
     }
-    if (rest.length !== 1) return "用法: model default [provider/modelId | --clear]";
+    if (rest.length !== 1) {
+      const message = "用法: model default [provider/modelId | --clear]";
+      if (throwOnUsage) throw new Error(message);
+      return message;
+    }
     const result = await this.setDefaultModel(rest[0]!);
     return result.authenticated
       ? `全局默认模型已设置为：${result.defaultModel}（凭据已就绪）。`
@@ -376,6 +397,7 @@ export class AdminService {
 
   private async userMerge(from: string, to: string): Promise<string> {
     await this.identity.mergeUsers(from, to);
+    await this.runtimes?.abortUser(from);
     await this.runtimes?.invalidateUser(from);
     return `已将 ${from} 的身份绑定合并到 ${to}（家目录跟随 ${to}）。`;
   }
@@ -409,7 +431,7 @@ export class AdminService {
   }
 
   private requireRuntimes(): RuntimeAdministration {
-    if (!this.runtimes) throw new Error("当前 Agent Backend 不支持 runtime 管理。 ");
+    if (!this.runtimes) throw new Error("当前 Agent Backend 不支持 runtime 管理。");
     return this.runtimes;
   }
 

@@ -156,7 +156,20 @@ choose_install_dir() {
     printf '/usr/local/bin'
     return
   fi
+  [ -n "${HOME:-}" ] || fail "未设置 HOME 环境变量，请使用 --install-dir 指定安装目录。"
   printf '%s/.local/bin' "$HOME"
+}
+
+nearest_existing_dir() {
+  cur="$1"
+  while [ ! -e "$cur" ]; do
+    parent="$(dirname "$cur")"
+    if [ "$parent" = "$cur" ]; then
+      break
+    fi
+    cur="$parent"
+  done
+  printf '%s' "$cur"
 }
 
 install_binary_to_dir() {
@@ -165,15 +178,9 @@ install_binary_to_dir() {
   dest="${dir}/di"
   need_sudo="0"
 
-  if [ -d "$dir" ]; then
-    if [ ! -w "$dir" ]; then
-      need_sudo="1"
-    fi
-  else
-    parent="$(dirname "$dir")"
-    if [ ! -w "$parent" ] 2>/dev/null; then
-      need_sudo="1"
-    fi
+  check_dir="$(nearest_existing_dir "$dir")"
+  if [ ! -d "$check_dir" ] || [ ! -w "$check_dir" ]; then
+    need_sudo="1"
   fi
 
   if [ "$need_sudo" = "1" ] && [ "$(id -u)" -ne 0 ]; then
@@ -183,7 +190,7 @@ install_binary_to_dir() {
         return 0
       fi
     fi
-    if [ -z "$INSTALL_DIR" ]; then
+    if [ -z "$INSTALL_DIR" ] && [ -n "${HOME:-}" ]; then
       fallback="${HOME}/.local/bin"
       warn "无法写入 ${dest}，自动改用当前用户目录 ${fallback}/di"
       mkdir -p "$fallback"
@@ -207,10 +214,15 @@ TMP_DIR="$(mktemp -d)"
 cleanup() {
   rm -rf "$TMP_DIR"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
+
+TARGET_DIR="$(choose_install_dir)"
+FINAL_BIN="${TARGET_DIR}/di"
 
 WAS_INSTALLED="0"
-if command -v di >/dev/null 2>&1; then
+if [ -x "$FINAL_BIN" ] || command -v di >/dev/null 2>&1; then
   WAS_INSTALLED="1"
 fi
 
@@ -249,8 +261,6 @@ else
   fi
 fi
 
-TARGET_DIR="$(choose_install_dir)"
-FINAL_BIN="${TARGET_DIR}/di"
 install_binary_to_dir "$BIN_SOURCE" "$TARGET_DIR"
 
 INSTALLED_VERSION="$("$FINAL_BIN" --version 2>/dev/null || printf 'unknown')"
@@ -265,12 +275,13 @@ case ":${PATH}:" in
 esac
 
 if [ "$WAS_INSTALLED" = "1" ] && [ "$RUN_SETUP" = "auto" ]; then
-  if [ -f "/etc/systemd/system/di.service" ] || [ -f "${HOME}/.config/systemd/user/di.service" ] || [ -f "${HOME}/Library/LaunchAgents/local.di.daemon.plist" ]; then
+  if [ -f "/etc/systemd/system/di.service" ] || { [ -n "${HOME:-}" ] && { [ -f "${HOME}/.config/systemd/user/di.service" ] || [ -f "${HOME}/Library/LaunchAgents/local.di.daemon.plist" ]; }; }; then
     log "检测到已安装的 DI 后台服务，正在自动重启以加载新版本…"
-    if "$FINAL_BIN" service restart >/dev/null 2>&1; then
+    if RESTART_ERR="$("$FINAL_BIN" service restart 2>&1)"; then
       log "后台服务已重启完成。"
     else
-      warn "自动重启后台服务失败，请手动执行：${FINAL_BIN} service restart"
+      warn "自动重启后台服务失败：${RESTART_ERR}"
+      warn "请手动执行：${FINAL_BIN} service restart"
     fi
   fi
   log "升级完成！如需调整模型或飞书配置，可随时运行：${FINAL_BIN} setup"

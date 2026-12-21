@@ -8,7 +8,8 @@ import type {
   TogglesInteraction,
 } from "@di/core";
 
-export const MAX_CARD_MARKDOWN_CHARS = 28_000;
+export const MAX_CARD_MARKDOWN_BYTES = 24_000;
+export const MAX_CARD_MARKDOWN_CHARS = MAX_CARD_MARKDOWN_BYTES;
 const DEFAULT_DISABLED_TIP = "当前操作已结束，如需修改请重新发送命令";
 
 export interface BuildFeishuCardOptions {
@@ -75,9 +76,25 @@ function findOpenFence(text: string): OpenFence | undefined {
   return open;
 }
 
+/** 按 UTF-8 字节预算安全截断字符串，绝不截断 UTF-16 代理对（Emoji）或超过字节上限。 */
+function sliceToUtf8Bytes(text: string, maxBytes: number): string {
+  if (Buffer.byteLength(text, "utf8") <= maxBytes) return text;
+  let bytes = 0;
+  let index = 0;
+  while (index < text.length) {
+    const cp = text.codePointAt(index)!;
+    const charLen = cp > 0xffff ? 2 : 1;
+    const charBytes = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+    if (bytes + charBytes > maxBytes) break;
+    bytes += charBytes;
+    index += charLen;
+  }
+  return text.slice(0, index);
+}
+
 function truncateMarkdown(text: string): string {
-  if (text.length <= MAX_CARD_MARKDOWN_CHARS) return text;
-  const clipped = text.slice(0, MAX_CARD_MARKDOWN_CHARS);
+  if (Buffer.byteLength(text, "utf8") <= MAX_CARD_MARKDOWN_BYTES) return text;
+  const clipped = sliceToUtf8Bytes(text, MAX_CARD_MARKDOWN_BYTES - 128);
   const open = findOpenFence(clipped);
   const closed = open ? `${clipped}\n${open.marker}` : clipped;
   return `${closed}\n\n> 正在生成较长内容，最终结果将分卡发送。`;
@@ -87,25 +104,28 @@ function escapeInline(text: string): string {
   return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
-function splitText(text: string, limit: number): string[] {
-  if (text.length <= limit) return [text];
+function splitText(text: string, byteLimit: number): string[] {
+  if (Buffer.byteLength(text, "utf8") <= byteLimit) return [text];
   const parts: string[] = [];
   let remaining = text;
-  while (remaining.length > limit) {
-    const reserve = 24;
-    const effectiveLimit = Math.max(64, limit - reserve);
-    const candidate = remaining.slice(0, effectiveLimit);
+  while (Buffer.byteLength(remaining, "utf8") > byteLimit) {
+    const reserve = 64;
+    const effectiveLimit = Math.max(128, byteLimit - reserve);
+    const candidate = sliceToUtf8Bytes(remaining, effectiveLimit);
     const paragraph = candidate.lastIndexOf("\n\n");
     const line = candidate.lastIndexOf("\n");
-    const boundary = paragraph >= Math.floor(effectiveLimit * 0.5)
+    const boundary = paragraph >= Math.floor(candidate.length * 0.5)
       ? paragraph
-      : line >= Math.floor(effectiveLimit * 0.7)
+      : line >= Math.floor(candidate.length * 0.7)
         ? line
-        : effectiveLimit;
-    const rawChunk = remaining.slice(0, boundary).trimEnd();
+        : candidate.length;
+    const safeBoundary = Math.max(1, boundary);
+    const rawChunk = remaining.slice(0, safeBoundary).trimEnd();
     const open = findOpenFence(rawChunk);
     parts.push(open ? `${rawChunk}\n${open.marker}` : rawChunk);
-    const tail = remaining.slice(boundary).trimStart();
+    const rawTail = remaining.slice(safeBoundary);
+    // 在代码围栏内延续时保留行首缩进，仅移除分隔换行
+    const tail = open ? rawTail.replace(/^\r?\n+/, "") : rawTail.trimStart();
     remaining = open && tail ? `${open.marker}${open.lang}\n${tail}` : tail;
   }
   if (remaining) parts.push(remaining);
@@ -114,8 +134,10 @@ function splitText(text: string, limit: number): string[] {
 
 /** 最终回复分卡；确认控件和运行状态只保留在最后一张。 */
 export function splitOutgoingMessage(message: OutgoingMessage): OutgoingMessage[] {
-  const titleReserve = message.title && message.title !== "AI 助手" ? Math.min(message.title.length + 8, 256) : 0;
-  const chunks = splitText(message.text, MAX_CARD_MARKDOWN_CHARS - titleReserve);
+  const titleReserve = message.title && message.title !== "AI 助手"
+    ? Math.min(Buffer.byteLength(message.title, "utf8") + 16, 512)
+    : 0;
+  const chunks = splitText(message.text, MAX_CARD_MARKDOWN_BYTES - titleReserve);
   if (chunks.length === 1) return [message];
   return chunks.map((text, index) => ({
     ...message,
@@ -579,8 +601,8 @@ export function buildFeishuCard(
                 }
               : {
                   confirm: {
-                    title: { tag: "plain_text", content: message.interaction.confirmTitle ?? message.interaction.confirmLabel },
-                    text: { tag: "plain_text", content: message.interaction.confirmText ?? "确认执行此操作？" },
+                    title: { tag: "plain_text", content: (message.interaction.confirmTitle ?? message.interaction.confirmLabel).slice(0, 100) },
+                    text: { tag: "plain_text", content: (message.interaction.confirmText ?? "确认执行此操作？").slice(0, 300) },
                   },
                   behaviors: [{
                     type: "callback",
@@ -631,7 +653,7 @@ export function buildFeishuCard(
   const statusLine = buildStatusLine(message, elapsedMs);
   if (statusLine || inlineStopButton) {
     const statusColor = message.status?.state === "error" ? "red" : "grey";
-    elements.push({ tag: "hr" });
+    if (elements.length > 0) elements.push({ tag: "hr" });
     if (inlineStopButton) {
       elements.push({
         tag: "column_set",
@@ -692,6 +714,18 @@ export function buildFeishuCard(
     }
   }
 
+  if (elements.length === 0) {
+    elements.push({
+      tag: "div",
+      text: {
+        tag: "plain_text",
+        content: "（无内容）",
+        text_size: "notation",
+        text_color: "grey",
+      },
+    });
+  }
+
   return {
     schema: "2.0",
     config: {
@@ -715,7 +749,7 @@ export function buildSecretInputCard(request: SecretInputRequest, options?: Buil
   return {
     schema: "2.0",
     config: {
-      update_multi: false,
+      update_multi: true,
       width_mode: "default",
       summary: { content: titleText.slice(0, 100) },
     },
@@ -802,21 +836,27 @@ export function buildSecretInputCard(request: SecretInputRequest, options?: Buil
 export function buildRequestInputCard(request: RequestInputRequest, options?: BuildAuthCardOptions): object {
   const isDisabled = Boolean(options?.disabled);
   const titleText = options?.statusNote ? `${request.title} · ${options.statusNote}` : request.title;
+  const selectOptions = (request.options ?? []).slice(0, 100);
   const inputElement = request.type === "select"
-    ? {
-        tag: "select_static",
-        element_id: "di_auth_select",
-        name: "auth_input",
-        width: "fill",
-        placeholder: { tag: "plain_text", content: (request.placeholder || "请选择").slice(0, 100) },
-        options: (request.options ?? []).slice(0, 100).map((option) => ({
-          text: { tag: "plain_text", content: option.label.slice(0, 100) },
-          value: option.value,
-        })),
-        ...(isDisabled
-          ? { disabled: true }
-          : { behaviors: [{ type: "callback", value: { action: "auth.input.submit" } }] }),
-      }
+    ? (selectOptions.length > 0
+        ? {
+            tag: "select_static",
+            element_id: "di_auth_select",
+            name: "auth_input",
+            width: "fill",
+            placeholder: { tag: "plain_text", content: (request.placeholder || "请选择").slice(0, 100) },
+            options: selectOptions.map((option) => ({
+              text: { tag: "plain_text", content: option.label.slice(0, 100) },
+              value: option.value,
+            })),
+            ...(isDisabled
+              ? { disabled: true }
+              : { behaviors: [{ type: "callback", value: { action: "auth.input.submit" } }] }),
+          }
+        : {
+            tag: "div",
+            text: { tag: "plain_text", content: "当前没有可选项，请点击下方取消。", text_size: "notation", text_color: "grey" },
+          })
     : {
         tag: "form",
         name: "di_auth_input_form",
@@ -829,7 +869,7 @@ export function buildRequestInputCard(request: RequestInputRequest, options?: Bu
             input_type: "text",
             required: true,
             width: "fill",
-            max_length: Math.min(Math.max(request.maxLength ?? 2000, 1), 2000),
+            max_length: Math.min(Math.max(request.maxLength ?? 1000, 1), 1000),
             placeholder: {
               tag: "plain_text",
               content: (request.placeholder || (request.type === "manual_code" ? "请输入授权码" : "请输入内容")).slice(0, 100),
@@ -861,7 +901,7 @@ export function buildRequestInputCard(request: RequestInputRequest, options?: Bu
   return {
     schema: "2.0",
     config: {
-      update_multi: false,
+      update_multi: true,
       width_mode: "default",
       summary: { content: titleText.slice(0, 100) },
     },

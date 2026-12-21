@@ -95,7 +95,24 @@ interface AgentBackend {
 }
 ```
 
-`OpenUserRuntimeInput` 至少包含内部 `userId`、用户工作目录、Agent 配置目录和可选 `conversationScope`。Scope 只有 `direct/group/thread` 与 opaque ID，不包含 SDK 对象；Backend 必须校验长度，并使用哈希等安全目录映射，不把原始渠道 ID 直接作为文件名。
+`OpenUserRuntimeInput` 包含内部 `userId`、用户工作目录 `workspaceDir`、Agent 配置目录 `agentDir`，以及可选字段：
+
+```ts
+interface OpenUserRuntimeInput {
+  userId: string;
+  workspaceDir: string;
+  agentDir: string;
+  conversationScope?: ConversationScope;
+  /** 接入实例级默认模型（"provider/modelId"），仅在用户尚未持久化有效默认模型时生效。 */
+  preferredDefaultModel?: string;
+  /** true 时仅使用内存 Session，不落盘 JSONL。 */
+  ephemeral?: boolean;
+  /** true 时强制开启独立新持久化会话（如 `di ask`）；省略时自动续接当前 Scope 上次会话。 */
+  freshSession?: boolean;
+}
+```
+
+Scope 只有 `direct/group/thread` 与 opaque ID，不包含 SDK 对象；Backend 必须校验长度，并使用哈希等安全目录映射，不把原始渠道 ID 直接作为文件名。
 
 ### 3.2 User Runtime
 
@@ -129,82 +146,47 @@ interface UserAgentRuntime extends
 ## 四、对话协议
 
 ```ts
-interface ConversationSession {
-  prompt(input: PromptInput, observer?: ConversationObserver): Promise<ConversationResult>;
+interface ConversationPort {
+  chat(
+    text: string,
+    onProgress?: (text: string, meta?: ChatProgressMeta) => Promise<void>,
+    images?: BackendImageInput[],
+    expandPromptTemplates?: boolean,
+  ): Promise<ChatReply>;
+  executeShell(
+    command: string,
+    excludeFromContext: boolean,
+    onProgress?: (text: string) => Promise<void>,
+  ): Promise<DirectShellResult>;
   abort(): Promise<AbortResult>;
-  compact(options?: CompactionOptions): Promise<CompactionResult>;
-  snapshot(): SessionSnapshot;
-  statistics(): Promise<SessionStatistics>;
+  compact(instructions?: string): Promise<CompactResultInfo>;
 }
 ```
 
-### 4.1 输入
+### 4.1 输入与直接 Shell
 
-```ts
-interface PromptInput {
-  text: string;
-  images?: Array<{ mimeType: string; data: string }>;
-  expandResourceCommands?: boolean;
-}
-```
-
-- `data` 为受大小约束的 base64；backend 不接收渠道 file_key。
-
-### 4.2 直接 Shell
-
-支持该能力的 Backend 提供：
-
-```ts
-executeShell(command, excludeFromContext, onProgress?): Promise<DirectShellResult>
-```
-
-Core 在普通模型和 slash-command 路由前识别 `!command` 与 `!!command`，不会把原始输入作为模型 prompt。`!` 的结果记录到当前 `user + ConversationScope` Session 并进入后续模型上下文；`!!` 同样记录，但标记 `excludeFromContext`。直接 Shell 与当前 Scope 共用队列和 abort，渠道只负责展示结构化进度与最终结果。
-- Core 在调用前完成用户权限、数量、总大小和 MIME 校验。
-- `expandResourceCommands` 只允许在 Core 已确认命令真实注册后开启。
+- `images` 中 `data` 为受大小约束的 base64；backend 不接收渠道 `file_key`；
+- Core 在调用前完成用户权限、数量、总大小和 MIME 校验；
+- `expandPromptTemplates` 只允许在 Core 已确认命令真实注册后开启；
+- Core 在普通模型和 slash-command 路由前识别 `!command` 与 `!!command`，不会把原始输入作为模型 prompt。`!` 的结果记录到当前 `user + ConversationScope` Session 并进入后续模型上下文；`!!` 同样记录，但标记 `excludeFromContext`。直接 Shell 与当前 Scope 共用队列和 abort，渠道只负责展示结构化进度与最终结果。
 
 ### 4.2 进度
 
-```ts
-interface ConversationObserver {
-  onProgress(event: ConversationProgress): Promise<void>;
-}
-
-interface ConversationProgress {
-  phase: "generating" | "tool" | "compacting" | "auth";
-  text: string; // 截至当前的完整快照
-}
-```
-
-进度失败不得使最终模型结果失败；最终结果必须覆盖中间快照。
+`onProgress(text, meta?)` 中的 `text` 是截至当前的完整正文快照（非单个 token），`meta` 可携带当前工具活动或阶段说明。进度失败不得使最终模型结果失败；最终结果必须覆盖中间快照。
 
 ### 4.3 结果
 
-```ts
-interface ConversationResult {
-  text: string;
-  generatedAssistant: boolean;
-  aborted: boolean;
-  model?: ModelReference;
-  context?: ContextUsage;
-  effects?: AgentEffect[];
-}
-```
-
-本地 Extension command 没有生成 assistant message 时，`generatedAssistant=false`。Core 不得复用旧回复或伪造模型元数据。
+`ChatReply` 包含正文 `text`、是否由模型生成助手消息、是否中止以及可选的模型与上下文用量元数据。本地 Extension command 没有生成 assistant message 时，Core 不得复用旧回复或伪造模型元数据。
 
 ## 五、Session 协议
 
-必须支持稳定的 DI session 标识和快照：
+`SessionPort` 定义在 `packages/core/src/ports/agent/agent-backend.ts`，包含：
 
-```ts
-interface SessionSnapshot {
-  id: string;
-  name?: string;
-  persisted: boolean;
-  model?: ModelReference;
-  context?: ContextUsage;
-}
-```
+- 会话列表与状态：`listSessions()`、`getSessionStats()`、`getSessionName()`、`setSessionName(name)`；
+- 创建与恢复：`resetSession()`、`resumeSession(sessionId)`；
+- 分叉与克隆：`listForkPoints()`、`forkSession(entryId)`、`cloneSession()`；
+- 会话树：`listTreePoints()`、`getBranchSummarySkipPrompt()`、`navigateTree(entryId, options?)`；
+- 导入导出：`exportSession(outputPath, format)`、`importSession(inputPath)`。
 
 ### 5.1 列表与恢复
 
@@ -215,58 +197,44 @@ interface SessionSnapshot {
 
 ### 5.2 分叉与克隆
 
-- `fork(entryId)` 从指定历史用户消息之前创建独立 session；
-- `clone()` 从当前叶节点创建独立 session；
+- `forkSession(entryId)` 从指定历史用户消息之前创建独立 session；
+- `cloneSession()` 从当前叶节点创建独立 session；
 - 结果可以携带待编辑文本，不得自动再次提交。
 
 ### 5.3 会话树
 
-```ts
-interface SessionTreePort {
-  listNodes(): Promise<SessionTreeNode[]>;
-  getBranchSummaryPolicy(): Promise<{ skipPrompt: boolean }>;
-  navigate(entryId: string, options: {
-    summarize: boolean;
-    customInstructions?: string;
-  }): Promise<TreeNavigationResult>;
-}
-```
-
-`skipPrompt=true` 表示默认不生成摘要并直接导航；自定义摘要指令必须原样传给 backend，不由 Core 自行总结。
+`getBranchSummarySkipPrompt()` 为 `true` 时默认不生成摘要并直接导航；自定义摘要指令原样传给 `navigateTree()`，不由 Core 自行总结。
 
 ### 5.4 导入导出
 
-- 输入输出路径必须由 Core/UserStorage 解析并限制在用户 workspace；
+- 输入输出路径必须由 Core/UserSpace 解析并限制在用户 workspace（`os-user` 模式下经 `UserSpaceDriver` 在降权 Worker 内解析）；
 - backend 只接收已授权路径；
 - 导入是替换当前活动 session 的危险操作，必须由 Core 先确认；
 - 格式属于 capability，不支持时返回明确错误。
 
 ## 六、模型与思考协议
 
-### 6.1 模型选择
-
 ```ts
 interface ModelPort {
-  list(): Promise<ModelDescriptor[]>;
-  current(): Promise<ModelDescriptor>;
-  select(ref: ModelReference, options: { persistDefault: boolean }): Promise<ModelDescriptor>;
+  listModels(): Promise<ModelInfo[]>;
+  switchModel(provider: string, modelId: string, persist?: boolean): Promise<ModelInfo>;
+  getThinking(): Promise<ThinkingInfo>;
+  setThinking(level: ThinkingLevel, persist?: boolean): Promise<ThinkingInfo>;
+  getModelScope(): Promise<ModelScopeInfo>;
+  toggleScopedModel(provider: string, modelId: string): Promise<ModelScopeInfo>;
+  setModelScope?(modelRefs: string[], persist: boolean): Promise<ModelScopeInfo>;
+  saveModelScope(): Promise<ModelScopeInfo>;
+  resetModelScope(persist: boolean): Promise<ModelScopeInfo>;
 }
 ```
 
-语义：
+### 6.1 模型选择
 
-- `persistDefault=false`：只影响当前 session；
-- `persistDefault=true`：同时保存后续新 session 使用的默认模型；
+- `persist = false`：只影响当前 session；
+- `persist = true`：同时保存后续新 session 使用的默认模型（需校验 `capabilities.models.persistentDefault`）；
 - 选择前必须验证模型存在、在当前 scope 内且认证可用。
 
 ### 6.2 思考等级
-
-```ts
-interface ThinkingPort {
-  get(): Promise<ThinkingState>;
-  select(level: string, options: { persistDefault: boolean }): Promise<ThinkingState>;
-}
-```
 
 必须返回当前模型实际支持的等级，不得展示固定全集。协议区分当前 session、全局默认值和模型级默认值；实现能力不足时必须明确声明。
 
@@ -281,24 +249,29 @@ interface ThinkingPort {
 
 ```ts
 interface AuthenticationPort {
-  listMethods(): Promise<AuthenticationMethod[]>;
-  listStoredCredentials(): Promise<StoredCredentialSummary[]>;
-  login(providerId: string, type: "oauth" | "api_key", interaction: AuthInteraction): Promise<AuthResult>;
-  logout(providerId: string): Promise<void>;
+  listLoginMethods(): Promise<LoginMethodInfo[]>;
+  login(
+    providerId: string,
+    type: "api_key" | "oauth",
+    prompt: (request: BackendAuthPrompt) => Promise<string>,
+    notify: (event: BackendAuthEvent) => Promise<void>,
+  ): Promise<LoginMethodInfo>;
+  listStoredCredentials(): Promise<StoredCredentialInfo[]>;
+  logout(providerId: string): Promise<StoredCredentialInfo>;
 }
 ```
 
 安全要求：
 
 - secret、API Key、manual code 不得进入普通聊天、Agent prompt、session 或普通日志；
-- OAuth URL、device code 和非敏感进度可以通过临时请求上下文展示；
+- OAuth URL、device code 和非敏感进度可以通过临时请求上下文展示（仅限私聊，禁止在群聊泄露）；
 - 用户层 `/provider logout` 只删除当前用户存储凭据，不得删除全局共享或环境认证；
 - credential、provider definition、当前模型选择是三个独立概念；
 - backend 的凭据操作必须串行化并保持原子写入语义。
 
 ## 八、安全设置协议
 
-Core 只开放当前服务真实消费的白名单。每项设置必须定义：
+`SettingsPort` 暴露 `getSafeSettings()` 与 `setSafeSetting(key, enabled)`。Core 只开放当前服务真实消费的白名单。每项设置必须定义：
 
 - 数据类型与默认值；
 - 是否即时影响当前 runtime；
@@ -312,9 +285,9 @@ Core 只开放当前服务真实消费的白名单。每项设置必须定义：
 
 ```ts
 interface ResourceCommandPort {
-  listCommands(): Promise<ResourceCommandDescriptor[]>;
-  hasCommand(name: string): Promise<boolean>;
-  execute(invocation: string, observer?: ConversationObserver): Promise<ConversationResult>;
+  listResourceCommands(): Promise<ResourceCommandInfo[]>;
+  hasResourceCommand(name: string): Promise<boolean>;
+  reload(): Promise<void>;
 }
 ```
 
@@ -346,6 +319,7 @@ interface ResourceCommandPort {
 ```text
 backend.unavailable
 backend.request_rejected
+backend.unknown
 runtime.invalidated
 session.not_found
 session.incompatible

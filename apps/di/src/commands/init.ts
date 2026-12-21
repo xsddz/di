@@ -90,9 +90,12 @@ export async function initializeDataDir(
       };
 
   const envExamplePath = resolve(configDir, "daemon.env.example");
+  const formattedDataDir = /[\s#"'\\=]/.test(dataDir)
+    ? `"${dataDir.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`
+    : dataDir;
   const envExampleContent = [
     "# DI 守护进程环境变量模板（请复制为 daemon.env 并执行 chmod 600，切勿提交到版本库）",
-    `PI_SERVICE_DATA_DIR=${dataDir}`,
+    `PI_SERVICE_DATA_DIR=${formattedDataDir}`,
     "",
     ...(options.feishu
       ? [
@@ -138,7 +141,7 @@ export function registerInitCommand(program: Command): void {
   program
     .command("init")
     .description("[脚本/非交互] 初始化数据目录与默认配置模板（交互部署请用 di setup）")
-    .option("--data-dir <path>", "数据目录（默认 ./data 或 PI_SERVICE_DATA_DIR）")
+    .option("--data-dir <path>", "数据目录（优先级：--data-dir > PI_SERVICE_DATA_DIR > 已保存默认目录 > ./data）")
     .option("--feishu-instance <name>", "默认飞书应用实例名称", "default")
     .option("--group-mode <mode>", "飞书群聊模式（disabled|mention|open）", "disabled")
     .option("--no-reply-in-thread", "群聊回复不自动进入话题")
@@ -169,7 +172,7 @@ export function registerInitCommand(program: Command): void {
         console.log(`     （如需接入更多机器人：di${dirFlag} channel feishu add <实例名>）`);
         console.log(`  3. 执行部署自检：di${dirFlag} doctor --probe`);
         console.log(`  4. 本地冒烟测试：di${dirFlag} ask --no-session "你好"`);
-        console.log(`  5. 安装并启动后台服务：di${dirFlag} service install --start`);
+        console.log(`  5. 安装并启动后台服务：di${dirFlag} service install`);
       } else {
         console.log(`  2. 执行部署自检：di${dirFlag} doctor`);
         console.log(`  3. 本地冒烟测试：di${dirFlag} ask --no-session "你好"`);

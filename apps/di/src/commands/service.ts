@@ -38,8 +38,13 @@ async function resolveTargetFromCommand(
   try {
     const config = await loadServiceConfig({ dataDir }, process.env);
     osUserIsolation = config.isolation.mode === "os-user";
-  } catch {
-    // service.json 尚未初始化或无权限读取时保持默认
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    const msg = error instanceof Error ? error.message : String(error);
+    if (code === "EACCES" || code === "EPERM" || /\b(?:EACCES|EPERM)\b|permission denied/i.test(msg)) {
+      throw new Error(`无权限读取服务配置 (${dataDir}/config/service.json)。若启用了 os-user 隔离模式，请使用 sudo di service ... 执行。`);
+    }
+    // service.json 尚未初始化时保持默认
   }
   return resolveServiceTarget({
     dataDir,
@@ -89,11 +94,15 @@ export function registerServiceCommand(program: Command): void {
       // 同步记住本机默认 dataDir，后续 di status / channel / admin 免输 --data-dir
       try {
         await saveDefaultDataDir(target.dataDir);
-        if (target.platform === "systemd" && target.scope === "system" && typeof process.getuid === "function" && process.getuid() === 0) {
-          await saveDefaultDataDir(target.dataDir, { system: true });
-        }
       } catch {
-        // 非关键步骤失败不阻断服务安装
+        // 用户级默认文件写入失败时不阻断系统级保存
+      }
+      if (target.platform === "systemd" && target.scope === "system" && typeof process.getuid === "function" && process.getuid() === 0) {
+        try {
+          await saveDefaultDataDir(target.dataDir, { system: true });
+        } catch {
+          // 非关键步骤失败不阻断服务安装
+        }
       }
       console.log(`已安装后台服务：${result.target.label}`);
       console.log(`  服务文件：${result.target.unitPath}`);

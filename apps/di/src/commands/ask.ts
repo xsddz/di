@@ -66,7 +66,9 @@ function failed(message: OutgoingMessage): boolean {
 
 function isPermissionError(error: unknown): boolean {
   const code = (error as NodeJS.ErrnoException | undefined)?.code;
-  return code === "EACCES" || code === "EPERM";
+  if (code === "EACCES" || code === "EPERM") return true;
+  const message = error instanceof Error ? error.message : String(error);
+  return /\b(?:EACCES|EPERM)\b|permission denied/i.test(message);
 }
 
 export function registerAskCommand(program: Command): void {

@@ -1,7 +1,10 @@
+import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import type { Command } from "commander";
 import { LinuxUserProvisioner, PiService } from "@di/core";
 import { ChannelLifecycleManager } from "../channels/channel-manager.js";
-import { loadEffectiveEnv } from "../config/env-file.js";
+import { resolveEffectiveDataDir } from "../config/cli-defaults.js";
+import { defaultEnvFilePath, loadEffectiveEnv, parseEnvFile } from "../config/env-file.js";
 import {
   loadServiceConfig,
   resolveFeishuInstanceProfile,
@@ -43,8 +46,40 @@ function syncLoadedEnvToProcess(
   return nextSet;
 }
 
+/**
+ * 若 systemd 已通过 EnvironmentFile=-daemon.env 预注入了环境变量，这些键会污染 baseEnv，
+ * 导致后续 SIGHUP 热重载无法覆盖或清除已修改的凭据。启动时将与 env 文件初始值完全一致的键
+ * 标记为“由 env 文件托管”，从而允许 SIGHUP 完整生效，同时仍保留管理员显式覆写的进程变量。
+ */
+async function stripEnvFileManagedKeys(
+  baseEnv: NodeJS.ProcessEnv,
+  options: { dataDir?: string; envFile?: string },
+): Promise<void> {
+  const filePath = options.envFile
+    ? resolve(options.envFile)
+    : defaultEnvFilePath(resolveEffectiveDataDir(options.dataDir, baseEnv));
+  let content: string;
+  try {
+    content = await readFile(filePath, "utf8");
+  } catch {
+    return;
+  }
+  let parsed: Record<string, string>;
+  try {
+    parsed = parseEnvFile(content);
+  } catch {
+    return;
+  }
+  for (const [key, value] of Object.entries(parsed)) {
+    if (baseEnv[key] === value) {
+      delete baseEnv[key];
+    }
+  }
+}
+
 async function runDaemon(input: ServiceConfigInput & { envFile?: string }): Promise<void> {
   const baseEnv: NodeJS.ProcessEnv = { ...process.env };
+  await stripEnvFileManagedKeys(baseEnv, { dataDir: input.dataDir, envFile: input.envFile });
   const initialEnv = await loadEffectiveEnv({ dataDir: input.dataDir, envFile: input.envFile }, baseEnv);
   let appliedEnvKeys = syncLoadedEnvToProcess(baseEnv, new Set(), initialEnv.env, initialEnv.loadedKeys);
   if (initialEnv.path) {
@@ -159,9 +194,24 @@ async function runDaemon(input: ServiceConfigInput & { envFile?: string }): Prom
         if (nextConfig.isolation.mode !== currentConfig.isolation.mode) {
           console.warn("[daemon] 警告: 检测到 isolation.mode 变更，切换隔离模式需要执行 di service restart 重启守护进程。");
         }
-        const result = await manager.reconcile(nextConfig, nextEnvLoaded.env);
+        const prevConfig = currentConfig;
+        const prevApplied = new Set(appliedEnvKeys);
+        const prevEnvSnapshot = new Map<string, string | undefined>();
+        for (const key of prevApplied) prevEnvSnapshot.set(key, process.env[key]);
         appliedEnvKeys = syncLoadedEnvToProcess(baseEnv, appliedEnvKeys, nextEnvLoaded.env, nextEnvLoaded.loadedKeys);
         currentConfig = nextConfig;
+        let result;
+        try {
+          result = await manager.reconcile(nextConfig, nextEnvLoaded.env);
+        } catch (reconcileError) {
+          currentConfig = prevConfig;
+          appliedEnvKeys = syncLoadedEnvToProcess(baseEnv, appliedEnvKeys, baseEnv, []);
+          for (const [key, value] of prevEnvSnapshot) {
+            if (value !== undefined) process.env[key] = value;
+          }
+          appliedEnvKeys = prevApplied;
+          throw reconcileError;
+        }
         await localControl?.syncTokens();
         const summary = [
           result.added.length ? `新增 ${result.added.join(",")}` : "",
@@ -183,19 +233,21 @@ async function runDaemon(input: ServiceConfigInput & { envFile?: string }): Prom
     process.on("SIGHUP", reload);
   }
 
-  let shuttingDown = false;
-  const shutdown = async (signal: string) => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    if (process.platform !== "win32") process.off("SIGHUP", reload);
-    console.log(`[daemon] 收到 ${signal}，正在退出…`);
-    await reloadChain.catch(() => undefined);
-    await localControl?.stop().catch(() => undefined);
-    await manager.shutdownAll();
-    await service.shutdown();
+  let shutdownPromise: Promise<void> | null = null;
+  const shutdown = (signal: string): Promise<void> => {
+    if (shutdownPromise) return shutdownPromise;
+    shutdownPromise = (async () => {
+      if (process.platform !== "win32") process.off("SIGHUP", reload);
+      console.log(`[daemon] 收到 ${signal}，正在退出…`);
+      await reloadChain.catch(() => undefined);
+      await localControl?.stop().catch(() => undefined);
+      await manager.shutdownAll().catch(() => undefined);
+      await service.shutdown().catch(() => undefined);
+    })();
+    return shutdownPromise;
   };
-  process.once("SIGINT", () => void shutdown("SIGINT").then(() => process.exit(0)));
-  process.once("SIGTERM", () => void shutdown("SIGTERM").then(() => process.exit(0)));
+  process.once("SIGINT", () => void shutdown("SIGINT").finally(() => process.exit(0)));
+  process.once("SIGTERM", () => void shutdown("SIGTERM").finally(() => process.exit(0)));
 }
 
 export function registerDaemonCommand(program: Command): void {

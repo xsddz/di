@@ -241,3 +241,79 @@ test("GlobalProviderProxy rejects oversized request bodies with HTTP 413", async
     await rm(dataDir, { recursive: true, force: true });
   }
 });
+
+test("GlobalProviderProxy rejects 3xx redirects, strips proxy tokens from all auth headers, and preserves upstream query strings", async () => {
+  let redirectTargetHits = 0;
+  const redirectTarget = createServer((_req, res) => {
+    redirectTargetHits += 1;
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ leaked: true }));
+  });
+  await new Promise<void>((resolve) => redirectTarget.listen(0, "127.0.0.1", () => resolve()));
+  const targetPort = (redirectTarget.address() as AddressInfo).port;
+
+  let observedUrl = "";
+  let observedHeaders: Record<string, string | string[] | undefined> = {};
+  const upstream = createServer((req, res) => {
+    if (req.url?.includes("/redirect")) {
+      res.writeHead(302, { location: `http://127.0.0.1:${targetPort}/secret` });
+      res.end();
+      return;
+    }
+    observedUrl = req.url ?? "";
+    observedHeaders = { ...req.headers };
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", () => resolve()));
+  const upstreamPort = (upstream.address() as AddressInfo).port;
+
+  const dataDir = await mkdtemp(join(tmpdir(), "di-proxy-sec-"));
+  const userSpace = new UserSpace(dataDir);
+  const configService = new PiConfigService(userSpace);
+  const proxy = new GlobalProviderProxy(configService);
+  try {
+    await configService.setGlobalCustomProvider({
+      id: "azuregw",
+      baseUrl: `http://127.0.0.1:${upstreamPort}/v1?api-version=2024-10-01`,
+      protocol: "openai-completions",
+      authHeader: true,
+      models: [{ id: "m1" }],
+    });
+    await configService.setGlobalApiKey("azuregw", "sk-real-upstream-key");
+    await proxy.start();
+    const token = proxy.issueToken("u_sec");
+
+    // 1. Upstream 302 redirect must be rejected without following to redirectTarget
+    const redirRes = await fetch(`${proxy.baseUrl}/p/azuregw/redirect`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(redirRes.status, 502);
+    assert.equal(redirectTargetHits, 0);
+
+    // 2. Proxy token passed in x-api-key + authorization must NEVER leak to upstream, and query params are preserved
+    const okRes = await fetch(`${proxy.baseUrl}/p/azuregw/chat/completions?stream=false`, {
+      method: "POST",
+      headers: {
+        authorization: "Bearer unrelated-or-secondary",
+        "x-api-key": token,
+        "content-type": "application/json",
+      },
+      body: "{}",
+    });
+    assert.equal(okRes.status, 200);
+    assert.equal(observedHeaders.authorization, "Bearer sk-real-upstream-key");
+    assert.equal(observedHeaders["x-api-key"], undefined);
+    assert.doesNotMatch(JSON.stringify(observedHeaders), /di_px_/);
+    assert.match(observedUrl, /\/v1\/chat\/completions/);
+    assert.match(observedUrl, /api-version=2024-10-01/);
+    assert.match(observedUrl, /stream=false/);
+  } finally {
+    await proxy.stop();
+    await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    await new Promise<void>((resolve) => redirectTarget.close(() => resolve()));
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});

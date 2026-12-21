@@ -5,6 +5,7 @@ import type { UserSpace } from "../userspace/user-space.js";
 
 const DELIVERY_TTL_MS = 10 * 60 * 1000;
 const MAX_PENDING_DELIVERIES = 1_000;
+const MAX_PENDING_PER_USER = 5;
 
 export interface FileDeliveryProposal {
   token: string;
@@ -42,11 +43,12 @@ export class FileDeliveryService {
 
   constructor(private readonly userSpace: UserSpace) {}
 
-  private sweep(): void {
+  private sweep(forInsert = false): void {
     const now = Date.now();
     for (const [token, delivery] of this.pending) {
       if (delivery.expiresAt <= now) this.pending.delete(token);
     }
+    if (!forInsert) return;
     while (this.pending.size >= MAX_PENDING_DELIVERIES) {
       const oldest = this.pending.keys().next().value as string | undefined;
       if (!oldest) break;
@@ -55,13 +57,19 @@ export class FileDeliveryService {
   }
 
   async propose(userId: string, relativePath: string): Promise<FileDeliveryProposal> {
-    this.sweep();
-    // 同一用户只保留最新提案，避免模型连续调用后留下多个可消费 token。
-    for (const [token, delivery] of this.pending) {
-      if (delivery.userId === userId) this.pending.delete(token);
-    }
+    // 先校验并读取文件，避免失败破坏用户已有的有效确认提案
     const file = await this.userSpace.readWorkspaceFile(userId, relativePath);
     const media = mediaType(file.data);
+    this.sweep(true);
+    // 每用户保留最近若干条有效提案，避免不同卡片/导出互相覆盖，同时限制上限
+    const userTokens: string[] = [];
+    for (const [token, delivery] of this.pending) {
+      if (delivery.userId === userId) userTokens.push(token);
+    }
+    while (userTokens.length >= MAX_PENDING_PER_USER) {
+      const oldest = userTokens.shift();
+      if (oldest) this.pending.delete(oldest);
+    }
     const proposal: PendingFileDelivery = {
       token: `fd_${randomUUID()}`,
       userId,
@@ -84,7 +92,7 @@ export class FileDeliveryService {
   }
 
   async confirm(userId: string, token: string): Promise<OutgoingAttachment> {
-    this.sweep();
+    this.sweep(false);
     const proposal = this.pending.get(token);
     if (!proposal || proposal.userId !== userId) throw new Error("文件发送请求不存在或已过期。");
 

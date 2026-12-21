@@ -220,12 +220,27 @@ async function runCompiledWorkerSmoke(baseUrl) {
     }
   });
 
-  const call = (method, params = {}, hooks = {}) =>
-    new Promise((resolveCall, rejectCall) => {
+  let workerExitedError = null;
+  const rejectAllPending = (err) => {
+    workerExitedError = err;
+    for (const entry of pending.values()) {
+      entry.reject(err);
+    }
+    pending.clear();
+  };
+  child.once("error", (err) => rejectAllPending(new Error(`compiled worker spawn error: ${err.message}`)));
+  child.once("exit", (code, signal) => {
+    rejectAllPending(new Error(`compiled worker exited unexpectedly (${signal ? `signal ${signal}` : `code ${code}`})`));
+  });
+
+  const call = (method, params = {}, hooks = {}) => {
+    if (workerExitedError) return Promise.reject(workerExitedError);
+    return new Promise((resolveCall, rejectCall) => {
       const id = `smoke_${++reqSeq}`;
       pending.set(id, { resolve: resolveCall, reject: rejectCall, ...hooks });
       child.stdin.write(`${JSON.stringify({ kind: "req", id, method, params })}\n`);
     });
+  };
 
   const scope = { kind: "direct", id: "smoke-chat" };
   try {

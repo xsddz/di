@@ -89,6 +89,7 @@ export type {
 } from "./ports/administration/model-catalog.js";
 export {
   UserSpace,
+  type TemplateFilePayload,
   type UserSpaceDriver,
   type UserSpaceOptions,
   type WorkspaceFileContent,

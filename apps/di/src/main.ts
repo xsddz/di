@@ -17,7 +17,7 @@ program
   .name("di")
   .description("多用户 AI 助手服务")
   .version(CLI_VERSION)
-  .option("--data-dir <path>", "数据目录（默认优先使用已保存配置，其次 PI_SERVICE_DATA_DIR 或 ./data）")
+  .option("--data-dir <path>", "数据目录（优先级：--data-dir > PI_SERVICE_DATA_DIR > 已保存默认目录 > ./data）")
   .showSuggestionAfterError()
   .showHelpAfterError();
 

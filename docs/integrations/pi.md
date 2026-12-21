@@ -16,7 +16,7 @@
 | `infrastructure/pi/agent/pi-agent-backend.ts` | pi runtime 缓存、队列、session、模型、思考、scope、认证、设置、资源命令和统计 |
 | `infrastructure/pi/agent/pi-user-agent-runtime.ts` | 将多用户 pi 实现绑定为不可跨用户调用、可失效的用户 runtime handle |
 | `infrastructure/pi/config/PiConfigService` | `ModelRuntime` 创建、全局/用户模型合并、默认模型；明确属于 pi implementation |
-| `infrastructure/pi/config/PiCredentialStore` | 用户凭据优先、全局兜底、用户级写入和 logout 边界 |
+| `infrastructure/pi/config/PiCredentialStore` | 用户凭据优先、全局兜底、用户级写入和 logout 边界；用户覆写 `baseUrl` 时不回落全局凭据，且全局 OAuth 刷新绝不写入用户 `auth.json` |
 | `application/CommandService` | 只依赖 Agent 与 Provider Port，负责命令参数与渠道交互适配 |
 | `application/CoreService` | 纯 Port 驱动的身份、命令/聊天路由和结构化 action 分发 |
 | `infrastructure/pi/PiService` | 默认 pi composition root，组装 pi Agent、Provider、Config 与 CoreService |
@@ -60,7 +60,7 @@ createAgentSessionRuntime()
 | reload | `AgentSession.reload()` | 重载扩展、Skill、Prompt、主题和上下文 |
 | dispose | `AgentSessionRuntime.dispose()` | idle cache、logout、配置变更时释放 |
 | read/edit/write | `createReadToolDefinition()`、`createEditToolDefinition()`、`createWriteToolDefinition()` | 保留 pi schema/渲染/截断/diff；相对路径从 workspace 解析，operations 允许当前用户完整 Home 并阻止跨 Home 与符号链接逃逸 |
-| Agent Shell | pi 内置 `bash`/`powershell` 工具 | 是否启用由 `defaultTools` 决定，cwd 为用户 workspace；当前仍运行于共享 daemon 的宿主权限 |
+| Agent Shell | pi 内置 `bash`/`powershell` 工具 | 是否启用由 `defaultTools` 决定，cwd 为用户 workspace；`none` 模式下运行在 daemon 宿主权限，`os-user` 模式下运行在经 `setpriv` 降权的每用户 `di _worker` 子进程内 |
 | 用户 `!` / `!!` | `AgentSession.executeBash()` / `abortBash()` | `!` 输出进入后续模型上下文，`!!` 记录但 excludeFromContext；按当前 Scope 排队，支持流式进度和 `/abort` |
 
 ### 3.2 Session

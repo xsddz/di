@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, resolve } from "node:path";
 import type { ChannelInstanceProfile } from "@di/core";
 import { resolveEffectiveDataDir } from "./cli-defaults.js";
@@ -141,8 +141,12 @@ function validateInstance(value: unknown, label: string): FeishuFileConfig {
   rejectUnknown(value, FEISHU_INSTANCE_KEYS, label);
   if (value.enabled !== undefined && typeof value.enabled !== "boolean") throw new Error(`${label}.enabled 必须是 boolean。`);
   if (value.replyInThread !== undefined && typeof value.replyInThread !== "boolean") throw new Error(`${label}.replyInThread 必须是 boolean。`);
-  if (value.groupMode !== undefined && !["disabled", "mention", "open"].includes(String(value.groupMode))) throw new Error(`${label}.groupMode 无效。`);
-  if (value.domain !== undefined && !["feishu", "lark"].includes(String(value.domain))) throw new Error(`${label}.domain 无效（仅支持 feishu 或 lark）。`);
+  if (value.groupMode !== undefined && (typeof value.groupMode !== "string" || !["disabled", "mention", "open"].includes(value.groupMode))) {
+    throw new Error(`${label}.groupMode 无效。`);
+  }
+  if (value.domain !== undefined && (typeof value.domain !== "string" || !["feishu", "lark"].includes(value.domain))) {
+    throw new Error(`${label}.domain 无效（仅支持 feishu 或 lark）。`);
+  }
   for (const key of ["appIdEnv", "appSecretEnv"] as const) {
     if (value[key] !== undefined && (typeof value[key] !== "string" || !ENV_VAR_NAME_PATTERN.test(value[key]))) {
       throw new Error(`${label}.${key} 必须是环境变量名称。`);
@@ -190,12 +194,21 @@ function validateFile(value: unknown): ServiceFileShape {
   if (value.agent !== undefined) {
     assertObject(value.agent, "service.json.agent");
     rejectUnknown(value.agent, AGENT_KEYS, "service.json.agent");
-    if (value.agent.maxPendingOperationsPerUser !== undefined) parsePositiveInteger(String(value.agent.maxPendingOperationsPerUser), "agent.maxPendingOperationsPerUser");
+    if (value.agent.maxPendingOperationsPerUser !== undefined) {
+      if (
+        typeof value.agent.maxPendingOperationsPerUser !== "number" ||
+        !Number.isInteger(value.agent.maxPendingOperationsPerUser) ||
+        value.agent.maxPendingOperationsPerUser < 1 ||
+        value.agent.maxPendingOperationsPerUser > 100
+      ) {
+        throw new Error("agent.maxPendingOperationsPerUser 必须是 1 到 100 的整数。");
+      }
+    }
   }
   if (value.isolation !== undefined) {
     assertObject(value.isolation, "service.json.isolation");
     rejectUnknown(value.isolation, ISOLATION_KEYS, "service.json.isolation");
-    if (value.isolation.mode !== undefined && !["none", "os-user"].includes(String(value.isolation.mode))) {
+    if (value.isolation.mode !== undefined && (typeof value.isolation.mode !== "string" || !["none", "os-user"].includes(value.isolation.mode))) {
       throw new Error("service.json.isolation.mode 无效（仅支持 none 或 os-user）。");
     }
     if (value.isolation.userPrefix !== undefined) {
@@ -219,8 +232,8 @@ function validateFile(value: unknown): ServiceFileShape {
       }
     }
     if (value.isolation.idleWorkerTimeoutMs !== undefined) {
-      const ms = Number(value.isolation.idleWorkerTimeoutMs);
-      if (!Number.isInteger(ms) || ms < 60_000 || ms > 86_400_000) {
+      const ms = value.isolation.idleWorkerTimeoutMs;
+      if (typeof ms !== "number" || !Number.isInteger(ms) || ms < 60_000 || ms > 86_400_000) {
         throw new Error("service.json.isolation.idleWorkerTimeoutMs 必须是 60000 到 86400000 之间的整数毫秒值。");
       }
     }
@@ -233,9 +246,16 @@ function validateFile(value: unknown): ServiceFileShape {
   rejectUnknown(value.channels.feishu, FEISHU_KEYS, "service.json.channels.feishu");
   if (value.channels.feishu.instances === undefined) return value as ServiceFileShape;
   assertObject(value.channels.feishu.instances, "service.json.channels.feishu.instances");
+  const seenDefaultEnvOwners = new Map<string, string>();
   for (const [id, instance] of Object.entries(value.channels.feishu.instances)) {
     validateFeishuInstanceName(id);
-    validateInstance(instance, `service.json.channels.feishu.instances.${id}`);
+    const validated = validateInstance(instance, `service.json.channels.feishu.instances.${id}`);
+    const resolvedEnv = validated.appIdEnv ?? defaultFeishuEnvNames(id).appIdEnv;
+    const prevOwner = seenDefaultEnvOwners.get(resolvedEnv);
+    if (prevOwner && prevOwner !== id && !validated.appIdEnv) {
+      throw new Error(`飞书实例 ${prevOwner} 与 ${id} 的默认环境变量名冲突 (${resolvedEnv})，请为其中一个指定 --app-id-env / --app-secret-env 或改名。`);
+    }
+    seenDefaultEnvOwners.set(resolvedEnv, id);
   }
   return value as ServiceFileShape;
 }
@@ -282,7 +302,8 @@ export function resolveServicePaths(input: ServiceConfigInput = {}, env: NodeJS.
   configPath: string;
 } {
   const dataDir = resolveEffectiveDataDir(input.dataDir, env);
-  const configPath = resolve(input.configPath ?? env.PI_SERVICE_CONFIG ?? resolve(dataDir, "config/service.json"));
+  const envConfig = env.PI_SERVICE_CONFIG?.trim() || undefined;
+  const configPath = resolve(input.configPath?.trim() || envConfig || resolve(dataDir, "config/service.json"));
   return { dataDir, configPath };
 }
 
@@ -302,8 +323,13 @@ export async function writeServiceFileAtomic(configPath: string, data: ServiceFi
   validateFile(data);
   await mkdir(dirname(configPath), { recursive: true });
   const tmp = `${configPath}.${randomUUID()}.tmp`;
-  await writeFile(tmp, `${JSON.stringify(data, null, 2)}\n`, "utf8");
-  await rename(tmp, configPath);
+  try {
+    await writeFile(tmp, `${JSON.stringify(data, null, 2)}\n`, "utf8");
+    await rename(tmp, configPath);
+  } catch (error) {
+    await unlink(tmp).catch(() => undefined);
+    throw error;
+  }
 }
 
 /** 原子新增或更新 service.json 中的单个飞书实例配置。 */

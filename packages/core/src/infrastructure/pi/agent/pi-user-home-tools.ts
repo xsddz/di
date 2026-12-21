@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { access, lstat, mkdir, readFile, realpath, writeFile } from "node:fs/promises";
+import { access, lstat, mkdir, open, readFile, realpath, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import {
   createEditToolDefinition,
@@ -29,14 +29,18 @@ export class UserHomeFileBoundary {
   ) {}
 
   private async root(): Promise<string> {
-    await mkdir(this.homeDir, { recursive: true });
-    return this.rootRealPath ??= await realpath(this.homeDir);
+    if (!this.rootRealPath) {
+      await mkdir(this.homeDir, { recursive: true });
+      this.rootRealPath = await realpath(this.homeDir);
+    }
+    return this.rootRealPath;
   }
 
-  private lexical(path: string): string {
+  private lexical(path: string, rootRealPath?: string): string {
     const target = isAbsolute(path) ? resolve(path) : resolve(this.workspaceDir, path);
     const home = resolve(this.homeDir);
-    if (!isInside(home, target)) throw new Error("工具路径超出当前用户家目录。");
+    const insideHome = isInside(home, target) || (rootRealPath ? isInside(rootRealPath, target) : false);
+    if (!insideHome) throw new Error("工具路径超出当前用户家目录。");
     return target;
   }
 
@@ -56,8 +60,8 @@ export class UserHomeFileBoundary {
   }
 
   async existing(path: string): Promise<string> {
-    const target = this.lexical(path);
     const root = await this.root();
+    const target = this.lexical(path, root);
     let resolved: string;
     try {
       resolved = await realpath(target);
@@ -70,22 +74,55 @@ export class UserHomeFileBoundary {
   }
 
   async writable(path: string): Promise<string> {
-    const target = this.lexical(path);
     const root = await this.root();
+    const target = this.lexical(path, root);
     const existing = await this.nearestExisting(target);
-    const resolved = await realpath(existing);
+    let resolved: string;
+    try {
+      resolved = await realpath(existing);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") {
+        throw new Error("工具路径包含无效或悬空符号链接。");
+      }
+      throw error;
+    }
     if (!isInside(root, resolved)) throw new Error("工具路径通过符号链接超出当前用户家目录。");
     return target;
   }
 }
 
-function detectImageMime(data: Buffer): string | undefined {
-  if (data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
-  if (data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return "image/jpeg";
-  if (data.subarray(0, 6).toString("ascii") === "GIF87a" || data.subarray(0, 6).toString("ascii") === "GIF89a") return "image/gif";
-  if (data.subarray(0, 4).toString("ascii") === "RIFF" && data.subarray(8, 12).toString("ascii") === "WEBP") return "image/webp";
-  if (data.subarray(0, 2).toString("ascii") === "BM") return "image/bmp";
+const VALID_BMP_DIB_SIZES = new Set([12, 40, 52, 56, 108, 124]);
+
+function detectImageMime(data: Buffer, length = data.length): string | undefined {
+  if (length >= 8 && data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
+  if (length >= 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return "image/jpeg";
+  if (length >= 6) {
+    const gif = data.subarray(0, 6).toString("ascii");
+    if (gif === "GIF87a" || gif === "GIF89a") return "image/gif";
+  }
+  if (length >= 12 && data.subarray(0, 4).toString("ascii") === "RIFF" && data.subarray(8, 12).toString("ascii") === "WEBP") {
+    return "image/webp";
+  }
+  if (length >= 26 && data[0] === 0x42 && data[1] === 0x4d) {
+    const dibSize = data.readUInt32LE(14);
+    const width = dibSize === 12 ? data.readUInt16LE(18) : data.readInt32LE(18);
+    const height = dibSize === 12 ? data.readUInt16LE(20) : data.readInt32LE(22);
+    if (VALID_BMP_DIB_SIZES.has(dibSize) && width > 0 && height !== 0) {
+      return "image/bmp";
+    }
+  }
   return undefined;
+}
+
+async function detectImageMimeFromFile(path: string): Promise<string | undefined> {
+  const fh = await open(path, "r");
+  try {
+    const buf = Buffer.alloc(64);
+    const { bytesRead } = await fh.read(buf, 0, 64, 0);
+    return detectImageMime(buf, bytesRead);
+  } finally {
+    await fh.close();
+  }
 }
 
 export function createUserHomeFileTools(homeDir: string, workspaceDir: string): Array<ToolDefinition<any, any, any>> {
@@ -93,7 +130,7 @@ export function createUserHomeFileTools(homeDir: string, workspaceDir: string): 
   const readOperations: ReadOperations = {
     async access(path) { await access(await boundary.existing(path), constants.R_OK); },
     async readFile(path) { return readFile(await boundary.existing(path)); },
-    async detectImageMimeType(path) { return detectImageMime(await readFile(await boundary.existing(path))); },
+    async detectImageMimeType(path) { return detectImageMimeFromFile(await boundary.existing(path)); },
   };
   const editOperations: EditOperations = {
     async access(path) { await access(await boundary.existing(path), constants.R_OK | constants.W_OK); },

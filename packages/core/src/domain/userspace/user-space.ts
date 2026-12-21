@@ -13,8 +13,11 @@ import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 const AGENT_SUBDIRS = ["sessions", "skills", "extensions", "prompts", "themes"];
 const MAX_OUTGOING_FILE_BYTES = 20 * 1024 * 1024;
 const MAX_LISTED_FILES = 100;
+const MAX_SCANNED_FILES = 5_000;
 const MANAGED_SYSTEM_PROMPT_MARKER = "<!-- di:managed-instance-system-prompt -->\n";
 const MAX_TEMPLATE_FILES = 200;
+const MAX_TEMPLATE_FILE_BYTES = 2 * 1024 * 1024;
+const MAX_TEMPLATE_TOTAL_BYTES = 10 * 1024 * 1024;
 
 export interface WorkspaceFileEntry {
   relativePath: string;
@@ -29,16 +32,29 @@ export interface WorkspaceFileContent {
   data: Buffer;
 }
 
+export interface TemplateFilePayload {
+  relativePath: string;
+  dataBase64: string;
+}
+
 /**
  * 可选的用户家目录 I/O 驱动。
  * 在 Linux os-user 隔离模式下由降权 Worker 进程实现，避免控制面以 root 读写用户家目录。
  */
 export interface UserSpaceDriver {
   ensureHome(userId: string): Promise<void>;
-  applyInstanceProfile(userId: string, profile?: ChannelInstanceProfile): Promise<void>;
+  applyInstanceProfile(
+    userId: string,
+    profile?: ChannelInstanceProfile,
+    templateFiles?: TemplateFilePayload[],
+  ): Promise<void>;
   writeInboxFile(userId: string, filename: string, data: Buffer): Promise<string>;
   listWorkspaceFiles(userId: string): Promise<WorkspaceFileEntry[]>;
   readWorkspaceFile(userId: string, relativePath: string): Promise<WorkspaceFileContent>;
+  resolveWorkspaceOutputPath?(
+    userId: string,
+    relativePath: string,
+  ): Promise<{ path: string; relativePath: string }>;
 }
 
 export interface UserSpaceOptions {
@@ -126,6 +142,33 @@ export class UserSpace {
     await mkdir(this.inbox(userId), { recursive: true });
   }
 
+  /** 确保目录及其所有相对路径段均非符号链接且位于 rootReal 内。 */
+  private async ensureSafeSubdir(rootReal: string, relativeParts: string[]): Promise<string> {
+    let cursor = rootReal;
+    for (const part of relativeParts) {
+      cursor = resolve(cursor, part);
+      if (cursor !== rootReal && !cursor.startsWith(rootReal + sep)) {
+        throw new Error("目标路径超出允许目录边界。");
+      }
+      try {
+        const info = await lstat(cursor);
+        if (info.isSymbolicLink()) throw new Error("目标路径包含符号链接，禁止写入。");
+        if (!info.isDirectory()) throw new Error("目标路径中的父级不是目录。");
+      } catch (error) {
+        if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+        try {
+          await mkdir(cursor);
+        } catch (mkdirErr) {
+          if (!(mkdirErr instanceof Error && "code" in mkdirErr && mkdirErr.code === "EEXIST")) throw mkdirErr;
+          const info = await lstat(cursor);
+          if (info.isSymbolicLink()) throw new Error("目标路径包含符号链接，禁止写入。");
+          if (!info.isDirectory()) throw new Error("目标路径中的父级不是目录。");
+        }
+      }
+    }
+    return cursor;
+  }
+
   /** 将入站附件安全写入用户 workspace/inbox，返回写入后的完整路径。 */
   async writeInboxFile(userId: string, filename: string, data: Buffer): Promise<string> {
     if (this.driver) {
@@ -134,65 +177,121 @@ export class UserSpace {
     if (!filename || filename.includes("/") || filename.includes("\\") || filename === "." || filename === "..") {
       throw new Error("附件文件名无效。");
     }
-    const inboxDir = this.inbox(userId);
-    await mkdir(inboxDir, { recursive: true });
-    const target = resolve(inboxDir, filename);
-    if (!this.isInsideHome(userId, target)) {
+    const homeReal = await realpath(this.home(userId));
+    const inboxReal = await this.ensureSafeSubdir(homeReal, ["workspace", "inbox"]);
+    const target = resolve(inboxReal, filename);
+    if (target !== inboxReal && !target.startsWith(inboxReal + sep)) {
       throw new Error("附件路径超出用户家目录。");
     }
     await writeFile(target, data, { flag: "wx" });
     return target;
   }
 
+  /** 控制面采集模板文件（不跟随源目录软链），供 Worker 跨权限边界安全落地。 */
+  private async collectTemplateFiles(templateDir: string): Promise<TemplateFilePayload[]> {
+    const templateRoot = resolve(templateDir);
+    let rootInfo;
+    try {
+      rootInfo = await lstat(templateRoot);
+    } catch {
+      return [];
+    }
+    if (rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) return [];
+    const results: TemplateFilePayload[] = [];
+    let totalBytes = 0;
+    const walk = async (srcDir: string): Promise<void> => {
+      for (const entry of await readdir(srcDir, { withFileTypes: true })) {
+        if (results.length >= MAX_TEMPLATE_FILES) return;
+        if (entry.isSymbolicLink()) continue;
+        const srcPath = resolve(srcDir, entry.name);
+        if (entry.isDirectory()) {
+          await walk(srcPath);
+        } else if (entry.isFile()) {
+          const info = await stat(srcPath).catch(() => undefined);
+          if (!info || info.size > MAX_TEMPLATE_FILE_BYTES) continue;
+          if (totalBytes + info.size > MAX_TEMPLATE_TOTAL_BYTES) continue;
+          const rel = relative(templateRoot, srcPath).split(sep).join("/");
+          if (!rel || rel.startsWith("..") || isAbsolute(rel)) continue;
+          const data = await readFile(srcPath);
+          totalBytes += data.length;
+          results.push({ relativePath: rel, dataBase64: data.toString("base64") });
+        }
+      }
+    };
+    await walk(templateRoot).catch(() => undefined);
+    return results;
+  }
+
   /**
    * 应用接入实例角色模板到用户家目录：
-   * - templateDir：仅复制目标尚不存在的普通文件（跳过符号链接，不覆盖用户自定义）；
+   * - templateDir / templateFiles：仅复制目标尚不存在的普通文件（跳过源/目标符号链接，不覆盖用户自定义）；
    * - systemPrompt：以受管标记同步到 agentDir/APPEND_SYSTEM.md（不覆盖用户手工移除标记后的文件）；
    * - defaultTools：仅在用户 settings.json 尚未设置 defaultTools 时初始化。
    */
-  async applyInstanceProfile(userId: string, profile?: ChannelInstanceProfile): Promise<void> {
+  async applyInstanceProfile(
+    userId: string,
+    profile?: ChannelInstanceProfile,
+    preloadedTemplateFiles?: TemplateFilePayload[],
+  ): Promise<void> {
     if (this.driver) {
-      await this.driver.applyInstanceProfile(userId, profile);
+      const templateFiles = preloadedTemplateFiles ?? (
+        profile?.templateDir ? await this.collectTemplateFiles(profile.templateDir) : undefined
+      );
+      await this.driver.applyInstanceProfile(userId, profile, templateFiles);
       return;
     }
-    const agentDir = this.agentDir(userId);
+    const homeReal = await realpath(this.home(userId));
+    const agentDir = await this.ensureSafeSubdir(homeReal, [".pi", "agent"]);
     const appendPromptPath = resolve(agentDir, "APPEND_SYSTEM.md");
 
-    // 1. 同步受管 systemPrompt
+    // 1. 同步受管 systemPrompt（拒绝覆盖符号链接）
     const promptBody = profile?.systemPrompt?.trim();
     let existingPrompt: string | undefined;
+    let promptIsSymlink = false;
     try {
-      existingPrompt = await readFile(appendPromptPath, "utf-8");
+      const info = await lstat(appendPromptPath);
+      if (info.isSymbolicLink()) {
+        promptIsSymlink = true;
+      } else {
+        existingPrompt = await readFile(appendPromptPath, "utf-8");
+      }
     } catch (error) {
       if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
     }
 
-    if (promptBody) {
-      const desired = `${MANAGED_SYSTEM_PROMPT_MARKER}${promptBody}\n`;
-      if (existingPrompt === undefined || existingPrompt.startsWith(MANAGED_SYSTEM_PROMPT_MARKER)) {
-        if (existingPrompt !== desired) {
-          const tmp = `${appendPromptPath}.${randomUUID()}.tmp`;
-          await writeFile(tmp, desired, { encoding: "utf-8", mode: 0o600 });
-          await chmod(tmp, 0o600).catch(() => undefined);
-          await rename(tmp, appendPromptPath);
+    if (!promptIsSymlink) {
+      if (promptBody) {
+        const desired = `${MANAGED_SYSTEM_PROMPT_MARKER}${promptBody}\n`;
+        if (existingPrompt === undefined || existingPrompt.startsWith(MANAGED_SYSTEM_PROMPT_MARKER)) {
+          if (existingPrompt !== desired) {
+            const tmp = `${appendPromptPath}.${randomUUID()}.tmp`;
+            await writeFile(tmp, desired, { encoding: "utf-8", mode: 0o600 });
+            await chmod(tmp, 0o600).catch(() => undefined);
+            await rename(tmp, appendPromptPath);
+          }
         }
+      } else if (existingPrompt !== undefined && existingPrompt.startsWith(MANAGED_SYSTEM_PROMPT_MARKER)) {
+        await unlink(appendPromptPath).catch(() => undefined);
       }
-    } else if (existingPrompt !== undefined && existingPrompt.startsWith(MANAGED_SYSTEM_PROMPT_MARKER)) {
-      await unlink(appendPromptPath).catch(() => undefined);
     }
 
-    // 2. 初始化默认工具集（不覆盖用户已有的 defaultTools 配置）
+    // 2. 初始化默认工具集（不覆盖用户已有的 defaultTools 配置，拒绝符号链接）
     if (profile?.defaultTools && profile.defaultTools.length > 0) {
       const settingsPath = resolve(agentDir, "settings.json");
       let current: Record<string, unknown> = {};
       let parseFailed = false;
       try {
-        const raw = await readFile(settingsPath, "utf-8");
-        const parsed = JSON.parse(raw) as unknown;
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          current = parsed as Record<string, unknown>;
-        } else {
+        const info = await lstat(settingsPath);
+        if (info.isSymbolicLink()) {
           parseFailed = true;
+        } else {
+          const raw = await readFile(settingsPath, "utf-8");
+          const parsed = JSON.parse(raw) as unknown;
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            current = parsed as Record<string, unknown>;
+          } else {
+            parseFailed = true;
+          }
         }
       } catch (error) {
         if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
@@ -208,39 +307,34 @@ export class UserSpace {
       }
     }
 
-    // 3. 复制资源模板目录（不跟随符号链接、不覆盖用户已存在的文件）
-    if (profile?.templateDir) {
-      const templateRoot = resolve(profile.templateDir);
-      let rootInfo;
+    // 3. 写入资源模板文件（优先使用控制面预采集合，否则本地读取；严格校验目标无符号链接且不覆盖）
+    const templateFiles = preloadedTemplateFiles ?? (
+      profile?.templateDir ? await this.collectTemplateFiles(profile.templateDir) : []
+    );
+    for (const item of templateFiles.slice(0, MAX_TEMPLATE_FILES)) {
+      const parts = item.relativePath.split("/").filter(Boolean);
+      if (parts.length === 0 || parts.some((part) => part === "." || part === ".." || part.includes("\\"))) continue;
+      const parentParts = parts.slice(0, -1);
+      const fileName = parts[parts.length - 1]!;
+      let parentDir: string;
       try {
-        rootInfo = await stat(templateRoot);
+        parentDir = await this.ensureSafeSubdir(agentDir, parentParts);
       } catch {
-        rootInfo = undefined;
+        continue;
       }
-      if (rootInfo?.isDirectory()) {
-        let copied = 0;
-        const copyTree = async (srcDir: string, destDir: string): Promise<void> => {
-          for (const entry of await readdir(srcDir, { withFileTypes: true })) {
-            if (copied >= MAX_TEMPLATE_FILES) return;
-            if (entry.isSymbolicLink()) continue;
-            const srcPath = resolve(srcDir, entry.name);
-            const destPath = resolve(destDir, entry.name);
-            if (!this.isInsideHome(userId, destPath)) continue;
-            if (entry.isDirectory()) {
-              await mkdir(destPath, { recursive: true });
-              await copyTree(srcPath, destPath);
-            } else if (entry.isFile()) {
-              try {
-                await access(destPath);
-              } catch {
-                await mkdir(dirname(destPath), { recursive: true });
-                await copyFile(srcPath, destPath);
-                copied += 1;
-              }
-            }
-          }
-        };
-        await copyTree(templateRoot, agentDir);
+      const destPath = resolve(parentDir, fileName);
+      if (destPath !== agentDir && !destPath.startsWith(agentDir + sep)) continue;
+      try {
+        await lstat(destPath);
+        // 目标已存在（包括悬空符号链接），绝不覆盖
+        continue;
+      } catch (error) {
+        if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) continue;
+      }
+      try {
+        await writeFile(destPath, Buffer.from(item.dataBase64, "base64"), { flag: "wx", mode: 0o600 });
+      } catch {
+        // 并发已创建或权限异常时跳过
       }
     }
   }
@@ -252,25 +346,40 @@ export class UserSpace {
     }
     const workspace = this.workspace(userId);
     const files: Array<{ relativePath: string; size: number; modified: Date }> = [];
+    let scanned = 0;
     const walk = async (directory: string): Promise<void> => {
-      for (const entry of await readdir(directory, { withFileTypes: true })) {
-        if (files.length >= MAX_LISTED_FILES) return;
+      let entries;
+      try {
+        entries = await readdir(directory, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        if (scanned >= MAX_SCANNED_FILES) return;
         const path = resolve(directory, entry.name);
         if (entry.isSymbolicLink()) continue;
         if (entry.isDirectory()) {
+          if (entry.name === ".git" || entry.name === "node_modules") continue;
           await walk(path);
         } else if (entry.isFile()) {
-          const info = await stat(path);
-          files.push({
-            relativePath: relative(workspace, path).split(sep).join("/"),
-            size: info.size,
-            modified: info.mtime,
-          });
+          scanned += 1;
+          try {
+            const info = await stat(path);
+            files.push({
+              relativePath: relative(workspace, path).split(sep).join("/"),
+              size: info.size,
+              modified: info.mtime,
+            });
+          } catch {
+            // 跳过不可读或已消失的临时文件
+          }
         }
       }
     };
     await walk(workspace);
-    return files.sort((a, b) => b.modified.getTime() - a.modified.getTime());
+    return files
+      .sort((a, b) => b.modified.getTime() - a.modified.getTime())
+      .slice(0, MAX_LISTED_FILES);
   }
 
   /** 安全解析工作区内的输出路径；拒绝绝对路径、越界和符号链接 */
@@ -278,6 +387,9 @@ export class UserSpace {
     path: string;
     relativePath: string;
   }> {
+    if (this.driver?.resolveWorkspaceOutputPath) {
+      return this.driver.resolveWorkspaceOutputPath(userId, relativePath);
+    }
     if (!relativePath || isAbsolute(relativePath)) throw new Error("输出路径必须是工作区相对路径。");
     const workspace = await realpath(this.workspace(userId));
     const requested = resolve(workspace, relativePath);
@@ -286,18 +398,7 @@ export class UserSpace {
     }
 
     const parentParts = relative(workspace, dirname(requested)).split(sep).filter(Boolean);
-    let cursor = workspace;
-    for (const part of parentParts) {
-      cursor = resolve(cursor, part);
-      try {
-        const info = await lstat(cursor);
-        if (info.isSymbolicLink()) throw new Error("输出路径包含符号链接。");
-        if (!info.isDirectory()) throw new Error("输出路径中的父级不是目录。");
-      } catch (error) {
-        if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
-        await mkdir(cursor);
-      }
-    }
+    await this.ensureSafeSubdir(workspace, parentParts);
     try {
       const info = await lstat(requested);
       if (info.isSymbolicLink()) throw new Error("输出文件是符号链接，禁止覆盖。");

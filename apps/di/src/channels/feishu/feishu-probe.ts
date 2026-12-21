@@ -79,11 +79,20 @@ export async function probeFeishuCredentials(
       bot?: { app_name?: string; open_id?: string; activate_status?: number };
     } | undefined;
     if (infoResponse.ok && infoPayload?.code === 0 && infoPayload.bot) {
+      const bot = infoPayload.bot;
+      const warnings: string[] = [];
+      if (!bot.open_id) {
+        warnings.push("未返回机器人 open_id，请确认已在飞书开放平台开启「机器人」能力");
+      }
+      if (typeof bot.activate_status === "number" && bot.activate_status !== 2) {
+        warnings.push(`机器人激活状态异常 (activate_status=${bot.activate_status})，请确认应用已发布且启用`);
+      }
       return {
         ok: true,
         domain,
-        botName: infoPayload.bot.app_name || undefined,
-        botOpenId: infoPayload.bot.open_id || undefined,
+        botName: bot.app_name || undefined,
+        botOpenId: bot.open_id || undefined,
+        ...(warnings.length > 0 ? { warning: warnings.join("；") } : {}),
         elapsedMs: Date.now() - startedAt,
       };
     }

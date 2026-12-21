@@ -41,22 +41,70 @@ export function filterSelectOptions(
   });
 }
 
+function sanitizeSingleLine(text: string): string {
+  return text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "").replace(/[\r\n\t]+/g, " ");
+}
+
 function charWidth(ch: string): number {
   const code = ch.codePointAt(0) ?? 0;
-  return code > 0xff ? 2 : 1;
+  if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return 0;
+  // 常见全角 / CJK / 宽 Emoji 区间占 2 列；↑↓←→❯…—·✔× 等 BMP 标点符号占 1 列
+  if (
+    (code >= 0x1100 && code <= 0x115f) ||
+    (code >= 0x2e80 && code <= 0x303e) ||
+    (code >= 0x3040 && code <= 0xa4cf) ||
+    (code >= 0xac00 && code <= 0xd7a3) ||
+    (code >= 0xf900 && code <= 0xfaff) ||
+    (code >= 0xfe10 && code <= 0xfe6f) ||
+    (code >= 0xff01 && code <= 0xff60) ||
+    (code >= 0xffe0 && code <= 0xffe6) ||
+    (code >= 0x1f300 && code <= 0x1faff) ||
+    (code >= 0x20000 && code <= 0x3fffd)
+  ) {
+    return 2;
+  }
+  return 1;
 }
 
 function truncatePlain(text: string, maxCols: number): string {
-  if (maxCols <= 6) return text;
+  const clean = sanitizeSingleLine(text);
+  if (maxCols <= 4) return clean.slice(0, Math.max(1, maxCols));
   let width = 0;
   let result = "";
-  for (const ch of text) {
+  for (const ch of clean) {
     const w = charWidth(ch);
     if (width + w > maxCols - 1) return `${result}…`;
     width += w;
     result += ch;
   }
   return result;
+}
+
+/** 将可能包含多个粘包按键或粘贴文本的 chunk 拆分为按键事件流。 */
+function tokenizeTtyChunk(chunk: string): string[] {
+  const stripped = chunk.replaceAll("\x1b[200~", "").replaceAll("\x1b[201~", "");
+  const tokens: string[] = [];
+  let i = 0;
+  while (i < stripped.length) {
+    if (stripped[i] === "\x1b") {
+      if (i + 1 < stripped.length && (stripped[i + 1] === "[" || stripped[i + 1] === "O")) {
+        let j = i + 2;
+        while (j < stripped.length && !/[@-~]/.test(stripped[j]!)) j += 1;
+        if (j < stripped.length) j += 1;
+        tokens.push(stripped.slice(i, j));
+        i = j;
+        continue;
+      }
+      tokens.push("\x1b");
+      i += 1;
+      continue;
+    }
+    const cp = stripped.codePointAt(i)!;
+    const len = cp > 0xffff ? 2 : 1;
+    tokens.push(stripped.slice(i, i + len));
+    i += len;
+  }
+  return tokens;
 }
 
 /**
@@ -88,14 +136,14 @@ export async function runTtySelect(config: TtySelectOptions): Promise<string> {
   let renderedLines = 0;
 
   const render = (finalized?: { label: string; cancelled?: boolean }) => {
-    const cols = Math.max(40, stdout.columns || 80);
+    const cols = Math.max(16, stdout.columns || 80);
     if (renderedLines > 0) {
       stdout.write(`\x1b[${renderedLines}A\x1b[J`);
     }
     if (finalized !== undefined) {
       const icon = finalized.cancelled ? c("33", "×") : c("32", "✔");
-      const val = finalized.cancelled ? c("2", finalized.label) : c("36", finalized.label);
-      stdout.write(`${icon} ${c("1", config.title)} ${c("2", "·")} ${val}\n`);
+      const val = finalized.cancelled ? c("2", sanitizeSingleLine(finalized.label)) : c("36", sanitizeSingleLine(finalized.label));
+      stdout.write(`${icon} ${c("1", sanitizeSingleLine(config.title))} ${c("2", "·")} ${val}\n`);
       renderedLines = 0;
       return;
     }
@@ -159,14 +207,28 @@ export async function runTtySelect(config: TtySelectOptions): Promise<string> {
     renderedLines = lines.length;
   };
 
-  stdout.write("\x1b[?25l");
-  stdin.setRawMode(true);
-  stdin.resume();
-  stdin.setEncoding("utf8");
-  render();
-
+  let cursorHidden = false;
+  let rawEnabled = false;
   try {
+    stdout.write("\x1b[?25l");
+    cursorHidden = true;
+    stdin.setRawMode(true);
+    rawEnabled = true;
+    stdin.resume();
+    stdin.setEncoding("utf8");
+    render();
+
     return await new Promise<string>((resolve, reject) => {
+      let settled = false;
+      const finish = (err?: Error, value?: string, label?: string) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        render(err ? { label: "已取消", cancelled: true } : { label: label ?? value ?? "" });
+        if (err) reject(err);
+        else resolve(value!);
+      };
+
       const move = (delta: number) => {
         if (filtered.length === 0) return;
         selectedIndex = (selectedIndex + delta + filtered.length) % filtered.length;
@@ -186,97 +248,111 @@ export async function runTtySelect(config: TtySelectOptions): Promise<string> {
         render();
       };
 
-      const onData = (chunk: string) => {
-        if (chunk === "\u0003") {
-          cleanup();
-          render({ label: "已取消", cancelled: true });
-          reject(new Error("已取消选择。"));
-          return;
+      const handleToken = (token: string): boolean => {
+        if (token === "\u0003") {
+          finish(new Error("已取消选择。"));
+          return true;
         }
-        if (chunk === "\r" || chunk === "\n") {
+        if (token === "\r" || token === "\n") {
           if (filtered.length > 0) {
             const picked = filtered[selectedIndex]!;
-            cleanup();
-            render({ label: picked.label });
-            resolve(picked.value);
-            return;
+            finish(undefined, picked.value, picked.label);
+            return true;
           }
           if (config.allowCustomInput && query.trim()) {
             const custom = query.trim();
-            cleanup();
-            render({ label: custom });
-            resolve(custom);
-            return;
+            finish(undefined, custom, custom);
+            return true;
           }
-          return;
+          return false;
         }
-        if (chunk === "\u001b") {
+        if (token === "\u001b") {
           if (searchable && query) {
             updateQuery("");
-            return;
+            return false;
           }
-          cleanup();
-          render({ label: "已取消", cancelled: true });
-          reject(new Error("已取消选择。"));
-          return;
+          finish(new Error("已取消选择。"));
+          return true;
         }
-        if (chunk === "\x1b[A" || chunk === "\x1bOA" || chunk === "\u0010") {
+        if (token === "\x1b[A" || token === "\x1bOA" || token === "\u0010") {
           move(-1);
-          return;
+          return false;
         }
-        if (chunk === "\x1b[B" || chunk === "\x1bOB" || chunk === "\u000e") {
+        if (token === "\x1b[B" || token === "\x1bOB" || token === "\u000e") {
           move(1);
-          return;
+          return false;
         }
-        if (chunk === "\x1b[5~" || chunk === "\x1b[D" || chunk === "\x1bOD") {
+        if (token === "\x1b[5~" || token === "\x1b[D" || token === "\x1bOD") {
           pageMove(-pageSize);
-          return;
+          return false;
         }
-        if (chunk === "\x1b[6~" || chunk === "\x1b[C" || chunk === "\x1bOC") {
+        if (token === "\x1b[6~" || token === "\x1b[C" || token === "\x1bOC") {
           pageMove(pageSize);
-          return;
+          return false;
         }
-        if (chunk.startsWith("\x1b")) return;
+        if (token.startsWith("\x1b")) return false;
 
         if (!searchable) {
-          if (chunk === "k") { move(-1); return; }
-          if (chunk === "j") { move(1); return; }
-          const num = Number(chunk);
+          if (token === "k") { move(-1); return false; }
+          if (token === "j") { move(1); return false; }
+          const num = Number(token);
           if (Number.isInteger(num) && num >= 1 && num <= filtered.length) {
             selectedIndex = num - 1;
             const picked = filtered[selectedIndex]!;
-            cleanup();
-            render({ label: picked.label });
-            resolve(picked.value);
+            finish(undefined, picked.value, picked.label);
+            return true;
           }
-          return;
+          return false;
         }
 
-        if (chunk === "\u0015") {
+        if (token === "\u0015") {
           updateQuery("");
-          return;
+          return false;
         }
-        if (chunk === "\u007f" || chunk === "\b") {
-          if (query.length > 0) updateQuery(query.slice(0, -1));
-          return;
+        if (token === "\u007f" || token === "\b") {
+          if (query.length > 0) {
+            const chars = Array.from(query);
+            chars.pop();
+            updateQuery(chars.join(""));
+          }
+          return false;
         }
-        let added = "";
-        for (const ch of chunk) {
-          if (ch >= " " && ch !== "\u007f") added += ch;
+        if (token >= " " && token !== "\u007f") {
+          updateQuery(query + token);
         }
-        if (added) {
-          updateQuery(query + added);
+        return false;
+      };
+
+      const onData = (chunk: string) => {
+        for (const token of tokenizeTtyChunk(chunk)) {
+          if (handleToken(token)) return;
         }
       };
+
+      const onEnd = () => finish(new Error("已取消选择。"));
+      const onError = (error: Error) => finish(error);
+      const onSignal = () => finish(new Error("已取消选择。"));
 
       const cleanup = () => {
         stdin.off("data", onData);
+        stdin.off("end", onEnd);
+        stdin.off("close", onEnd);
+        stdin.off("error", onError);
+        process.off("SIGTERM", onSignal);
       };
       stdin.on("data", onData);
+      stdin.once("end", onEnd);
+      stdin.once("close", onEnd);
+      stdin.once("error", onError);
+      process.once("SIGTERM", onSignal);
     });
   } finally {
-    stdin.setRawMode(false);
+    if (rawEnabled) {
+      try { stdin.setRawMode(false); } catch { /* ignore */ }
+    }
     stdin.pause();
-    stdout.write("\x1b[?25h");
+    if (cursorHidden) {
+      try { stdout.write("\x1b[?25h"); } catch { /* ignore */ }
+    }
   }
 }

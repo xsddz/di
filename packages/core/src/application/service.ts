@@ -106,7 +106,11 @@ function formatTerminalBlock(command: string, output: string): string {
   return formatFencedCodeBlock(`$ ${command}\n${body || "（无输出）"}`);
 }
 
-function logOperationError(operation: "command" | "shell" | "chat", userId: string, error: unknown): void {
+function logOperationError(
+  operation: "command" | "shell" | "chat" | "attachments" | "admin" | "interaction",
+  userId: string,
+  error: unknown,
+): void {
   if (error instanceof BackendError) {
     console.error(`[${operation}] user=${userId} code=${error.code} message=${error.message}`);
     if (process.env.DI_DEBUG_ERRORS === "1" && error.cause !== undefined) {
@@ -170,7 +174,7 @@ export class CoreService {
     const profile = this.resolveInstanceProfile?.(message.platform, instanceId);
     if (message.platform === "feishu" && !resolved.identity.accountName) {
       const text = message.type === "text" ? message.text.trim() : "";
-      const match = text.match(/^\/init\s+(.+)$/u);
+      const match = text.match(/^\/init\s+(.+)$/iu);
       if (!match) {
         return {
           title: "初始化账号",
@@ -289,11 +293,19 @@ export class CoreService {
     }
 
     const saved: Array<{ attachment: IncomingAttachment; path: string }> = [];
-    for (const { attachment, data } of validated) {
-      const safeName = this.safeAttachmentName(attachment.name, attachment.type);
-      const filename = `${Date.now()}-${randomUUID().slice(0, 8)}-${safeName}`;
-      const path = await this.userSpace.writeInboxFile(user.userId, filename, data);
-      saved.push({ attachment, path });
+    try {
+      for (const { attachment, data } of validated) {
+        const safeName = this.safeAttachmentName(attachment.name, attachment.type);
+        const filename = `${Date.now()}-${randomUUID().slice(0, 8)}-${safeName}`;
+        const path = await this.userSpace.writeInboxFile(user.userId, filename, data);
+        saved.push({ attachment, path });
+      }
+    } catch (error) {
+      logOperationError("attachments", user.userId, error);
+      return {
+        title: "附件处理失败",
+        text: error instanceof Error ? error.message : String(error),
+      };
     }
 
     const paths = saved.map((item) => `- ${item.attachment.name}: ${item.path}`).join("\n");
@@ -555,8 +567,8 @@ export class CoreService {
       return this.handleDirectShell(user, trimmed, context, conversationScope, preferredDefaultModel, ephemeral, freshSession);
     }
 
-    // 管理命令：需要管理员身份
-    if (trimmed.startsWith("/admin")) {
+    // 管理命令：需要管理员身份（严格词边界，避免误截 /admin-* 扩展命令）
+    if (/^\/admin(?:\s|$)/i.test(trimmed)) {
       if (!user.isAdmin) {
         return {
           title: "无权限",
@@ -564,12 +576,20 @@ export class CoreService {
         };
       }
       const args = trimmed.slice("/admin".length);
-      const output = await this.admin.execute(args);
-      return {
-        title: "管理命令",
-        text: formatFencedCodeBlock(output),
-        fallbackText: output,
-      };
+      try {
+        const output = await this.admin.execute(args);
+        return {
+          title: "管理命令",
+          text: formatFencedCodeBlock(output),
+          fallbackText: output,
+        };
+      } catch (error) {
+        logOperationError("admin", user.userId, error);
+        return {
+          title: "管理命令执行失败",
+          text: error instanceof Error ? error.message : String(error),
+        };
+      }
     }
 
     // DI 已接通的内置命令优先；未命中时只允许 pi runtime 已注册的模板/Skill/Extension。
@@ -579,7 +599,8 @@ export class CoreService {
           return await this.command.execute(user, trimmed, context, conversationScope, preferredDefaultModel, ephemeral, freshSession);
         }
         const body = trimmed.slice(1);
-        const commandName = (body.includes(" ") ? body.slice(0, body.indexOf(" ")) : body).toLowerCase();
+        const splitIdx = body.search(/\s/);
+        const commandName = (splitIdx === -1 ? body : body.slice(0, splitIdx)).toLowerCase();
         const runtime = await this.chat.openUserRuntime({
           userId: user.userId,
           workspaceDir: this.userSpace.workspace(user.userId),
@@ -626,18 +647,22 @@ export class CoreService {
     }
 
     await this.userSpace.ensureHome(user.userId);
+    const ownsScope = !input.conversationScope;
     const scope: ConversationScope =
       input.conversationScope ??
       (input.ephemeral
         ? { kind: "direct", id: `cli-ephemeral:${randomUUID()}` }
-        : { kind: "direct", id: "cli" });
-    const freshSession = !input.conversationScope && !input.ephemeral;
+        : { kind: "direct", id: `cli:${randomUUID()}` });
+    const freshSession = ownsScope && !input.ephemeral;
     let openedScope = false;
 
     try {
       if (input.model?.trim()) {
-        openedScope = true;
         const requested = input.model.trim();
+        if (/\s/.test(requested) || requested === "--default") {
+          throw new Error("`--model` 仅接受单个模型标识（例如 provider/model），不允许附带额外参数。");
+        }
+        openedScope = true;
         const configured = await this.command.execute(user, `/model ${requested}`, undefined, scope, undefined, input.ephemeral, freshSession);
         const switched = Boolean(configured.title?.includes("已切换") || configured.title?.includes("已设为默认"));
         if (!switched) {
@@ -653,8 +678,11 @@ export class CoreService {
       }
 
       if (input.thinking?.trim()) {
-        openedScope = true;
         const requested = input.thinking.trim();
+        if (/\s/.test(requested) || requested === "--default") {
+          throw new Error("`--thinking` 仅接受单个思考等级名称，不允许附带额外参数。");
+        }
+        openedScope = true;
         const configured = await this.command.execute(user, `/thinking ${requested}`, undefined, scope, undefined, input.ephemeral, freshSession);
         const switched = Boolean(configured.title?.includes("已切换") || configured.title?.includes("已设为默认"));
         if (!switched) {
@@ -668,12 +696,17 @@ export class CoreService {
       }
 
       const trimmed = input.text.trim();
-      if (trimmed && !trimmed.startsWith("/admin")) {
+      const willOpenRuntime = Boolean(trimmed) && !/^\/admin(?:\s|$)/i.test(trimmed) && (
+        !this.command.isCommand(trimmed) ||
+        !this.command.hasCommand(trimmed) ||
+        this.command.canExecuteCommand(trimmed)
+      );
+      if (willOpenRuntime) {
         openedScope = true;
       }
       return await this.handleUserMessage(user, input.text, input.context, scope, undefined, input.ephemeral, freshSession);
     } finally {
-      if (openedScope) {
+      if (ownsScope && openedScope) {
         try {
           const runtime = await this.chat.openUserRuntime({
             userId: user.userId,

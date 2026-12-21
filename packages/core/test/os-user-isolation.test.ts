@@ -10,6 +10,7 @@ import {
   deriveLinuxUsername,
   parsePasswdLine,
 } from "../src/index.js";
+import { createNdjsonParser } from "../src/infrastructure/pi/worker/worker-protocol.js";
 
 const repoRoot = new URL("../../..", import.meta.url).pathname;
 
@@ -152,4 +153,67 @@ test("di _worker fails closed with exit code 77 when expected UID is 0 or mismat
   );
   assert.equal(resMismatch.status, 77);
   assert.match(resMismatch.stderr, /worker-security/);
+});
+
+test("createNdjsonParser decodes split multi-byte UTF-8 cleanly and recovers after oversized frames", () => {
+  const received: unknown[] = [];
+  const errors: string[] = [];
+  const parser = createNdjsonParser(
+    (msg) => received.push(msg),
+    (err) => errors.push(err.message),
+    64,
+  );
+
+  // Split a multi-byte Chinese/emoji UTF-8 payload across two chunks mid-character
+  const payload = Buffer.from(`${JSON.stringify({ msg: "你好世界🚀" })}\n`, "utf8");
+  const splitAt = payload.indexOf(0xe4) + 1; // right inside first byte of '你'
+  parser(payload.subarray(0, splitAt));
+  parser(payload.subarray(splitAt));
+  assert.deepEqual(received, [{ msg: "你好世界🚀" }]);
+  assert.equal(errors.length, 0);
+
+  // Push an oversized frame (> 64 bytes) followed by a valid frame; parser must report error & recover cleanly
+  parser(Buffer.from(`{"oversize":"${"x".repeat(120)}"}\n{"ok":true}\n`, "utf8"));
+  assert.equal(errors.length, 1);
+  assert.match(errors[0]!, /限制/);
+  assert.deepEqual(received, [{ msg: "你好世界🚀" }, { ok: true }]);
+});
+
+test("LinuxUserProvisioner rejects gid=0, nobody(65534), and symlink homeDir before privileged chown/chmod", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "di-os-sec-"));
+  const identity = new IdentityService(join(dataDir, "users.json"));
+  const passwdDb = new Map<string, string>([
+    ["rootgrp", "rootgrp:x:1005:0:Bad Gid:/home/rootgrp:/bin/bash"],
+    ["nobody", "nobody:x:65534:65534:Nobody:/nonexistent:/usr/sbin/nologin"],
+    ["symuser", "symuser:x:1006:1006:Symlink User:/home/symuser:/bin/bash"],
+  ]);
+  const calls: string[] = [];
+  const provisioner = new LinuxUserProvisioner({
+    settings: { userPrefix: "di_", homeBaseDir: "/home", group: "di-users", shell: "/bin/bash" },
+    platform: "linux",
+    getuid: () => 0,
+    fileExists: () => true,
+    lstat: (p) => ({
+      isSymbolicLink: () => p === "/home/symuser",
+      isDirectory: () => p !== "/home/symuser",
+    }),
+    runCommand: (cmd, args) => {
+      calls.push(`${cmd} ${args.join(" ")}`);
+      if (cmd === "which") return { status: 0, stdout: `/usr/bin/${args[0]}\n`, stderr: "" };
+      if (cmd === "getent" && args[0] === "passwd") {
+        const line = passwdDb.get(args[1]!);
+        return line ? { status: 0, stdout: `${line}\n`, stderr: "" } : { status: 2, stdout: "", stderr: "" };
+      }
+      return { status: 0, stdout: "", stderr: "" };
+    },
+  });
+  try {
+    const u1 = (await identity.resolveIdentityOrCreate("feishu", "default", "ou_s1", "S1")).user;
+    await assert.rejects(() => provisioner.bindExistingUser(u1.userId, "rootgrp", identity), /root/);
+    await assert.rejects(() => provisioner.bindExistingUser(u1.userId, "nobody", identity), /65534/);
+    await assert.rejects(() => provisioner.bindExistingUser(u1.userId, "symuser", identity), /不是有效目录/);
+    assert.equal(calls.some((c) => c.startsWith("chown ") || c.startsWith("chmod ")), false);
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
 });

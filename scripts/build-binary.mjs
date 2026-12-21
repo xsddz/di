@@ -70,24 +70,36 @@ function collectEmbeddedPiAssets(piCodingRoot, piCodingPkgJson) {
     addFile(`export-html/${name}`, join(exportHtmlDir, name));
   }
   const vendorDir = join(exportHtmlDir, "vendor");
-  if (existsSync(vendorDir)) {
-    for (const entry of readdirSync(vendorDir).sort()) {
-      const full = join(vendorDir, entry);
-      if (statSync(full).isFile() && entry.endsWith(".js") && !entry.endsWith(".d.ts")) {
-        addFile(`export-html/vendor/${entry}`, full);
-      }
+  if (!existsSync(vendorDir)) {
+    throw new Error(`缺少 pi export-html/vendor 目录：${vendorDir}`);
+  }
+  let vendorCount = 0;
+  for (const entry of readdirSync(vendorDir).sort()) {
+    const full = join(vendorDir, entry);
+    if (statSync(full).isFile() && entry.endsWith(".js") && !entry.endsWith(".d.ts")) {
+      addFile(`export-html/vendor/${entry}`, full);
+      vendorCount += 1;
     }
+  }
+  if (vendorCount === 0) {
+    throw new Error(`pi export-html/vendor 目录未找到任何 JS 资源：${vendorDir}`);
   }
 
   // 3. 内置主题 JSON（export-html 生成主题 CSS 变量时必需 dark.json / light.json）
   const themeDir = join(piCodingRoot, "dist", "modes", "interactive", "theme");
-  if (existsSync(themeDir)) {
-    for (const entry of readdirSync(themeDir).sort()) {
-      const full = join(themeDir, entry);
-      if (statSync(full).isFile() && entry.endsWith(".json")) {
-        addFile(`theme/${entry}`, full);
-      }
+  if (!existsSync(themeDir)) {
+    throw new Error(`缺少 pi theme 目录：${themeDir}`);
+  }
+  let themeCount = 0;
+  for (const entry of readdirSync(themeDir).sort()) {
+    const full = join(themeDir, entry);
+    if (statSync(full).isFile() && entry.endsWith(".json")) {
+      addFile(`theme/${entry}`, full);
+      themeCount += 1;
     }
+  }
+  if (themeCount === 0) {
+    throw new Error(`pi theme 目录未找到任何主题 JSON：${themeDir}`);
   }
 
   const hash = createHash("sha256");
@@ -165,14 +177,19 @@ function writeAtomic(filePath, content) {
   const dir = dirname(filePath);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const tmpPath = \`\${filePath}.\${process.pid}.\${Math.random().toString(36).slice(2)}.tmp\`;
-  writeFileSync(tmpPath, content, { encoding: "utf8", mode: 0o600 });
-  renameSync(tmpPath, filePath);
+  try {
+    writeFileSync(tmpPath, content, { encoding: "utf8", mode: 0o600 });
+    renameSync(tmpPath, filePath);
+  } catch (error) {
+    try { rmSync(tmpPath, { force: true }); } catch {}
+    throw error;
+  }
 }
 
 function materializeInto(targetDir) {
   const readyFile = join(targetDir, ".ready");
   try {
-    if (existsSync(readyFile) && readFileSync(readyFile, "utf8").trim() === CACHE_KEY) {
+    if (isOwnedPrivateDir(targetDir) && existsSync(readyFile) && readFileSync(readyFile, "utf8").trim() === CACHE_KEY) {
       return true;
     }
   } catch {

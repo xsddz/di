@@ -588,3 +588,59 @@ test("Feishu card revision nonces prevent LarkChannel 128-char dedup from swallo
   };
   assert.notEqual(mkProviderLogin(0), mkProviderLogin(1));
 });
+
+test("Feishu card renderer enforces UTF-8 byte budget, preserves code indentation, and sets update_multi on auth cards", () => {
+  // 1. Chinese UTF-8 text (~36 KB > 24 KB limit) splits cleanly within byte budget with zero loss
+  const chineseText = "汉".repeat(12_000);
+  const parts = splitOutgoingMessage({ title: "AI 助手", text: chineseText });
+  assert.ok(parts.length >= 2, `expected >= 2 parts for 36KB Chinese text, got ${parts.length}`);
+  for (const part of parts) {
+    assert.ok(Buffer.byteLength(part.text, "utf8") <= 24_000);
+  }
+  assert.equal(parts.map((part) => part.text).join(""), chineseText);
+
+  // 2. Code block split preserves leading indentation on lines after the split
+  const indentedLine = "    const value = 'abcdefghijklmnopqrstuvwxyz0123456789';\n";
+  const indentedCode = `\`\`\`ts\n${indentedLine.repeat(500)}\`\`\``;
+  const codeParts = splitOutgoingMessage({ title: "AI 助手", text: indentedCode });
+  assert.ok(codeParts.length >= 2);
+  assert.match(codeParts[1]!.text, /^```ts\n    const value = /);
+
+  // 3. Auth cards set update_multi: true and clamp input max_length to Feishu's 1000-char limit
+  const secretCard = buildSecretInputCard({
+    purpose: "api_key",
+    providerId: "openai",
+    title: "OpenAI API Key",
+    message: "Enter key",
+    maxLength: 5000,
+  }) as {
+    config: { update_multi: boolean };
+    body: { elements: Array<{ tag: string; elements?: Array<{ tag: string; max_length?: number }> }> };
+  };
+  assert.equal(secretCard.config.update_multi, true);
+  const secretInput = secretCard.body.elements.find((e) => e.tag === "form")?.elements?.find((e) => e.tag === "input");
+  assert.equal(secretInput?.max_length, 1000);
+
+  const reqCard = buildRequestInputCard({
+    type: "manual_code",
+    purpose: "authentication",
+    providerId: "openrouter",
+    title: "OpenRouter",
+    message: "Paste code",
+    maxLength: 5000,
+  }) as {
+    config: { update_multi: boolean };
+    body: { elements: Array<{ tag: string; elements?: Array<{ tag: string; max_length?: number }> }> };
+  };
+  assert.equal(reqCard.config.update_multi, true);
+  const reqInput = reqCard.body.elements.find((e) => e.tag === "form")?.elements?.find((e) => e.tag === "input");
+  assert.equal(reqInput?.max_length, 1000);
+
+  // 4. Empty text with status footer does not produce a leading hr divider
+  const emptyBodyCard = buildFeishuCard({
+    text: "",
+    status: { state: "info", label: "已完成" },
+  }) as { body: { elements: Array<{ tag: string }> } };
+  assert.ok(emptyBodyCard.body.elements.length > 0);
+  assert.notEqual(emptyBodyCard.body.elements[0]?.tag, "hr");
+});

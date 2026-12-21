@@ -10,6 +10,7 @@ import {
 } from "../channels/cli/tty-select.js";
 import { probeFeishuCredentials, type FeishuProbeResult } from "../channels/feishu/feishu-probe.js";
 import {
+  readSavedDefaultDataDir,
   recommendedDefaultDataDir,
   saveDefaultDataDir,
 } from "../config/cli-defaults.js";
@@ -114,8 +115,8 @@ const ui = {
 
 export function isLikelyPrivateBaseUrl(baseUrl: string): boolean {
   try {
-    const host = new URL(baseUrl).hostname.toLowerCase();
-    if (host === "localhost" || host === "::1" || host.endsWith(".local") || host.endsWith(".internal")) return true;
+    const host = new URL(baseUrl).hostname.toLowerCase().replace(/^\[|\]$/g, "");
+    if (host === "localhost" || host === "::1" || host === "::" || host.endsWith(".local") || host.endsWith(".internal")) return true;
     const match = host.match(/^(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
     if (!match) return false;
     const a = Number(match[1]);
@@ -268,14 +269,21 @@ async function configureBuiltInProvider(prompter: SetupPrompter, service: PiServ
 }
 
 async function configureCustomProvider(prompter: SetupPrompter, service: PiService): Promise<string | undefined> {
+  const knownProviders = await service.config.listKnownProviders();
   let providerId = "";
   for (;;) {
     const raw = (await prompter.ask("Provider ID（小写字母/数字）", "my-proxy")).trim().toLowerCase();
-    if (PROVIDER_ID_PATTERN.test(raw)) {
-      providerId = raw;
-      break;
+    if (!PROVIDER_ID_PATTERN.test(raw)) {
+      prompter.log(ui.warn("仅支持小写字母、数字、点、下划线和连字符，且须以字母或数字开头"));
+      continue;
     }
-    prompter.log(ui.warn("仅支持小写字母、数字、点、下划线和连字符，且须以字母或数字开头"));
+    const existing = knownProviders.find((item) => item.id === raw);
+    if (existing && !existing.custom) {
+      prompter.log(ui.warn(`“${raw}” 是内置 Provider，不能作为自定义 Provider ID；请换用其他名称（如 ${raw}-proxy）`));
+      continue;
+    }
+    providerId = raw;
+    break;
   }
 
   const protocol = (await prompter.select({
@@ -290,7 +298,7 @@ async function configureCustomProvider(prompter: SetupPrompter, service: PiServi
     try {
       const parsed = new URL(raw);
       if (parsed.protocol === "http:" || parsed.protocol === "https:") {
-        baseUrl = raw.replace(/\/$/, "");
+        baseUrl = raw.replace(/\/+$/, "");
         break;
       }
     } catch {
@@ -304,12 +312,19 @@ async function configureCustomProvider(prompter: SetupPrompter, service: PiServi
     allowEmpty: true,
     hint: allowPrivate ? "输入不回显，本地免鉴权可直接回车" : "输入不回显，粘贴后回车",
   });
-  await service.admin.setApiKey(providerId, apiKey || "local-placeholder");
+  if (apiKey) {
+    await service.admin.setApiKey(providerId, apiKey);
+  }
 
   let discovered: Array<{ id: string; name?: string }> = [];
   try {
     prompter.log(ui.note("正在获取模型列表…"));
-    discovered = await service.admin.discoverProviderModels({ baseUrl, protocol, providerId, allowPrivate });
+    discovered = await service.admin.discoverProviderModels({
+      baseUrl,
+      protocol,
+      ...(apiKey ? { providerId } : {}),
+      allowPrivate,
+    });
     if (discovered.length > 0) {
       prompter.log(ui.ok(`获取到 ${discovered.length} 个模型`));
     }
@@ -357,6 +372,9 @@ async function configureCustomProvider(prompter: SetupPrompter, service: PiServi
     protocol,
     models,
   });
+  if (!apiKey) {
+    await service.admin.setApiKey(providerId, "local-placeholder");
+  }
   const modelRef = `${providerId}/${defaultModelId}`;
   await service.admin.setDefaultModel(modelRef);
   prompter.log(ui.ok(`已保存 ${providerId}（${models.length} 个模型），默认 ${modelRef}`));
@@ -420,6 +438,10 @@ async function configureFeishuStep(
       const raw = (await prompter.ask("实例名称（小写字母/数字）", defaultName)).trim().toLowerCase();
       try {
         validateFeishuInstanceName(raw);
+        if (config.channels.feishu.instances[raw]) {
+          prompter.log(ui.warn(`实例 “${raw}” 已存在，请输入其他名称（或回到上一步选择「修改现有实例」）`));
+          continue;
+        }
         instanceName = raw;
         break;
       } catch (error) {
@@ -452,6 +474,7 @@ async function configureFeishuStep(
   const appIdEnv = existingInstance?.appIdEnv ?? defaults.appIdEnv;
   const appSecretEnv = existingInstance?.appSecretEnv ?? defaults.appSecretEnv;
   const existingAppId = envLoaded.env[appIdEnv]?.trim();
+  const existingAppSecret = envLoaded.env[appSecretEnv]?.trim();
   const envFilePath = defaultEnvFilePath(dataDir);
 
   for (;;) {
@@ -488,7 +511,11 @@ async function configureFeishuStep(
       disableConflicts = conflicts;
     }
 
-    const appSecret = await prompter.secret("App Secret");
+    const canKeepSecret = mode === "edit" && Boolean(existingAppSecret);
+    const enteredSecret = await prompter.secret("App Secret", canKeepSecret
+      ? { allowEmpty: true, hint: "输入不回显，直接回车沿用现有 Secret" }
+      : undefined);
+    const appSecret = enteredSecret || (canKeepSecret ? existingAppSecret! : "");
 
     prompter.log(ui.note("正在校验飞书凭据…"));
     const probe: FeishuProbeResult = await probeFeishu({ appId, appSecret, domain });
@@ -526,15 +553,18 @@ async function configureFeishuStep(
     await mutateFeishuInstanceConfig(
       { dataDir },
       instanceName,
-      (current) => ({
-        ...(current ?? {}),
-        enabled: true,
-        groupMode,
-        replyInThread: current?.replyInThread ?? true,
-        appIdEnv,
-        appSecretEnv,
-        ...(domain !== "feishu" ? { domain } : {}),
-      }),
+      (current) => {
+        const { domain: _prevDomain, ...rest } = current ?? {};
+        return {
+          ...rest,
+          enabled: true,
+          groupMode,
+          replyInThread: current?.replyInThread ?? true,
+          appIdEnv,
+          appSecretEnv,
+          ...(domain !== "feishu" ? { domain } : {}),
+        };
+      },
       env,
     );
     await upsertEnvFile(envFilePath, {
@@ -542,6 +572,9 @@ async function configureFeishuStep(
       [appIdEnv]: appId,
       [appSecretEnv]: appSecret,
     });
+    // 同步刷新当前进程环境变量，确保 Step 4 doctor 实测使用刚录入的最新凭据而非旧环境变量
+    process.env[appIdEnv] = appId;
+    process.env[appSecretEnv] = appSecret;
     prompter.log(ui.ok(`已保存飞书实例：${instanceName}`));
     return true;
   }
@@ -567,16 +600,22 @@ export async function runSetupWizard(
 
   // Step 1: Isolation mode & service data dir
   prompter.log(ui.step(1, 5, "部署方式"));
+  if (options.isolationMode === "os-user" && platform !== "linux") {
+    throw new Error(`Linux 系统用户隔离模式 (os-user) 仅支持 Linux，当前系统为 ${platform}。`);
+  }
   let isolationMode: IsolationMode = options.isolationMode ?? "none";
   if (options.isolationMode === undefined && platform === "linux") {
+    const isRootUser = typeof process.getuid === "function" && process.getuid() === 0;
     isolationMode = (await prompter.select({
       title: "隔离模式 (isolation)",
-      defaultValue: "os-user",
+      defaultValue: isRootUser ? "os-user" : "none",
       options: [
         {
           value: "os-user",
           label: "os-user",
-          description: "推荐 · 每用户独立 Linux 系统账号与 0700 家目录，隔离全局密钥",
+          description: isRootUser
+            ? "推荐 · 每用户独立 Linux 系统账号与 0700 家目录，隔离全局密钥"
+            : "需 root 运行 · 每用户独立 Linux 系统账号与 0700 家目录",
         },
         {
           value: "none",
@@ -587,29 +626,41 @@ export async function runSetupWizard(
     })) as IsolationMode;
   }
 
+  const savedOrEnvDir = env.PI_SERVICE_DATA_DIR?.trim() || readSavedDefaultDataDir(env);
   const suggestedDir = options.dataDir
     ? options.dataDir
-    : (isolationMode === "os-user" && platform === "linux" ? "/var/lib/di" : recommendedDefaultDataDir(env));
+    : (savedOrEnvDir || (isolationMode === "os-user" && platform === "linux" ? "/var/lib/di" : recommendedDefaultDataDir(env)));
   const chosenDir = options.dataDir
     ? suggestedDir
     : (await prompter.ask("服务数据目录", suggestedDir));
 
-  const initResult = await initializeDataDir(
-    {
-      dataDir: chosenDir,
-      feishu: false,
-      feishuInstance: "default",
-      groupMode: "mention",
-      replyInThread: true,
-      domain: "feishu",
-      saveDefault: options.saveDefault ?? true,
-    },
-    env,
-  );
+  let initResult;
+  try {
+    initResult = await initializeDataDir(
+      {
+        dataDir: chosenDir,
+        feishu: false,
+        feishuInstance: "default",
+        groupMode: "mention",
+        replyInThread: true,
+        domain: "feishu",
+        saveDefault: options.saveDefault ?? true,
+      },
+      env,
+    );
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException | undefined)?.code;
+    if (code === "EACCES" || code === "EPERM") {
+      throw new Error(
+        `无权限写入数据目录 ${chosenDir}。若启用 os-user 隔离模式或写入系统目录，请使用 sudo di setup；或改选当前用户可写目录（如 ~/.local/share/di）。`,
+      );
+    }
+    throw error;
+  }
   const dataDir = initResult.dataDir;
   if (isolationMode === "os-user") {
     await mutateIsolationConfig({ dataDir }, { mode: "os-user" }, env);
-  } else if (options.isolationMode === "none") {
+  } else if (isolationMode === "none") {
     await mutateIsolationConfig({ dataDir }, { mode: "none" }, env);
   }
   if (
@@ -722,10 +773,14 @@ export async function runSetupWizard(
         if (platform === "linux" && isolationMode !== "os-user" && options.serviceScope !== "user") {
           const fallbackUser = await prompter.confirm("改用免 sudo 的当前用户级服务？", true);
           if (fallbackUser) {
-            const userTarget = await resolveTargetFn({ dataDir, scope: "user", platform, env });
-            const installed = await installServiceFn(userTarget, { start: true });
-            serviceInstalled = true;
-            installedTarget = installed.target;
+            try {
+              const userTarget = await resolveTargetFn({ dataDir, scope: "user", platform, env });
+              const installed = await installServiceFn(userTarget, { start: true });
+              serviceInstalled = true;
+              installedTarget = installed.target;
+            } catch (fallbackError) {
+              prompter.log(ui.err(`用户级服务安装失败：${fallbackError instanceof Error ? fallbackError.message : String(fallbackError)}`));
+            }
           }
         }
       }
@@ -751,12 +806,20 @@ export async function runSetupWizard(
   prompter.log("");
   prompter.log(ui.title(serviceActive === false ? "配置已保存（后台服务需排查）" : "配置完成！"));
   if (feishuConfigured && serviceActive !== false) {
-    prompter.log(`下一步：打开飞书，私聊机器人发送 ${ui.accent("/init <账号名>")}（例如 ${ui.accent("/init alice")}）即可开始对话。`);
+    if (serviceInstalled) {
+      prompter.log(`下一步：打开飞书，私聊机器人发送 ${ui.accent("/init <账号名>")}（例如 ${ui.accent("/init alice")}）即可开始对话。`);
+    } else {
+      prompter.log(`下一步：运行 ${ui.accent("di daemon")}（或 ${ui.accent("di service install")}）启动服务后，再打开飞书私聊机器人发送 ${ui.accent("/init <账号名>")}。`);
+    }
   }
   prompter.log("");
   prompter.log(ui.dim("常用命令（免输 --data-dir）："));
   if (serviceInstalled) {
-    prompter.log("  di service status       查看运行状态（或 systemctl status di）");
+    prompter.log(
+      platform === "linux"
+        ? "  di service status       查看运行状态（或 systemctl status di）"
+        : "  di service status       查看运行状态",
+    );
     prompter.log("  di service logs -f      查看实时日志");
     prompter.log("  di service reload       增删机器人后热重载");
   } else {
