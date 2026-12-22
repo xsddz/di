@@ -33,15 +33,16 @@ export async function readSecretFromTty(
 
       const onData = (chunk: string) => {
         // 剥离终端 Bracketed Paste 包装符，避免粘贴时触发 ESC 误取消
-        const cleaned = chunk.replaceAll("\x1b[200~", "").replaceAll("\x1b[201~", "");
-        if (cleaned === "\u001b") {
+        const withoutPaste = chunk.replaceAll("\x1b[200~", "").replaceAll("\x1b[201~", "");
+        if (withoutPaste === "\u001b") {
           finish(new Error("已取消输入。"));
           return;
         }
-        // 忽略方向键 / 功能键等 CSI / SS3 逃逸序列，不误判为取消
-        if (cleaned.startsWith("\x1b[") || cleaned.startsWith("\x1bO")) {
-          return;
-        }
+        // 在合并分片中精准剥离 CSI / SS3 / Alt 逃逸序列，既不误判取消也不丢弃同分片内的有效字符或回车
+        const cleaned = withoutPaste
+          .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
+          .replace(/\x1bO[\x20-\x7e]/g, "")
+          .replace(/\x1b[^\r\n\u0003\u001b]/g, "");
         for (const char of cleaned) {
           if (char === "\u0003") {
             finish(new Error("已取消输入。"));
@@ -82,12 +83,14 @@ export async function readSecretFromTty(
         stdin.off("close", onEnd);
         stdin.off("error", onError);
         process.off("SIGTERM", onSignal);
+        process.off("SIGINT", onSignal);
       };
       stdin.on("data", onData);
       stdin.once("end", onEnd);
       stdin.once("close", onEnd);
       stdin.once("error", onError);
       process.once("SIGTERM", onSignal);
+      process.once("SIGINT", onSignal);
     });
   } finally {
     if (rawEnabled) {

@@ -127,7 +127,8 @@ function discoveryUrl(baseUrl: string, api: Api): string | undefined {
 async function assertPublicDiscoveryUrl(value: string): Promise<void> {
   const url = new URL(value);
   if (url.protocol !== "https:") throw new Error("自动发现仅访问公网 HTTPS 地址");
-  const addresses = await lookup(url.hostname, { all: true, verbatim: true });
+  const lookupHost = url.hostname.replace(/^\[|\]$/g, "");
+  const addresses = await lookup(lookupHost, { all: true, verbatim: true });
   if (addresses.length === 0 || addresses.some((entry) => isPrivateAddress(entry.address))) {
     throw new Error("自动发现拒绝访问本机、内网或保留地址");
   }
@@ -338,8 +339,12 @@ export class PiProviderManagement implements ProviderManagement {
       (!current || current.builtInOverride) &&
       normalizedRequested.length === 0;
     const registeredApi = registered?.getModels()[0]?.api;
+    const effectiveRequested =
+      operation === "edit" && isGlobalCustom && !current && normalizedRequested.length === 0
+        ? (registered?.getModels().map((item) => item.id) ?? [])
+        : normalizedRequested;
     const api = current?.protocol ?? registeredApi ?? this.inferApi(baseUrl);
-    if (api) return this.prepare(userId, operation, id, api, baseUrl, normalizedRequested, preserveBuiltInModels);
+    if (api) return this.prepare(userId, operation, id, api, baseUrl, effectiveRequested, preserveBuiltInModels);
 
     const choice: PendingProtocolChoice = {
       kind: "protocol-choice",

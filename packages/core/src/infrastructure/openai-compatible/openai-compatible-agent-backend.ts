@@ -341,16 +341,32 @@ export class OpenAICompatibleAgentBackend implements AgentBackend, AgentDataMigr
   async chat(key: string, text: string, onProgress?: (text: string) => Promise<void>, images?: BackendImageInput[]): Promise<ChatReply> {
     return this.enqueue(key, async () => {
       const state = this.state(key);
-      const session = await this.currentSession(state);
-      const model = this.resolveSessionModel(session.modelId);
-      const apiKey = await this.options.resolveApiKey?.(state.input.userId) ?? this.options.apiKey;
-      if (!apiKey) throw backendError("auth.required", "当前操作缺少有效认证。");
+      const startGeneration = state.generation;
+      state.active = true;
+      let session: StoredSession;
+      let model: OpenAICompatibleModel;
+      let apiKey: string | undefined;
+      try {
+        session = await this.currentSession(state);
+        model = this.resolveSessionModel(session.modelId);
+        apiKey = await this.options.resolveApiKey?.(state.input.userId) ?? this.options.apiKey;
+        if (state.generation !== startGeneration) {
+          throw backendError("operation.aborted", "请求已中止。");
+        }
+        if (!apiKey) throw backendError("auth.required", "当前操作缺少有效认证。");
+      } catch (error) {
+        state.active = false;
+        if (state.dirty) {
+          state.session = undefined;
+          state.dirty = false;
+        }
+        throw error;
+      }
 
       const controller = new AbortController();
       const timeoutSignal = AbortSignal.timeout(5 * 60 * 1000);
       const combinedSignal = AbortSignal.any([controller.signal, timeoutSignal]);
       state.activeController = controller;
-      state.active = true;
       const prior = session.messages.map((message) => ({ role: message.role, content: message.content }));
       const userMessage: StoredMessage = { role: "user", content: text, timestamp: Date.now() };
       let answer = "";
@@ -577,7 +593,7 @@ export class OpenAICompatibleAgentBackend implements AgentBackend, AgentDataMigr
 
   async invalidate(key: string): Promise<void> {
     const state = this.state(key);
-    if (state.active) {
+    if (state.active || state.pending > 0) {
       state.dirty = true;
     } else {
       state.session = undefined;
@@ -677,7 +693,7 @@ export class OpenAICompatibleAgentBackend implements AgentBackend, AgentDataMigr
     }
     const state = this.states.get(scopeKey(input.userId, input.conversationScope));
     if (state) {
-      if (state.active) state.dirty = true;
+      if (state.active || state.pending > 0) state.dirty = true;
       else state.session = undefined;
     }
     return {

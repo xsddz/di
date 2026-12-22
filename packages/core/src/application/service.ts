@@ -662,7 +662,9 @@ export class CoreService {
         if (/\s/.test(requested) || requested === "--default") {
           throw new Error("`--model` 仅接受单个模型标识（例如 provider/model），不允许附带额外参数。");
         }
-        openedScope = true;
+        if (this.command.canExecuteCommand("/model")) {
+          openedScope = true;
+        }
         const configured = await this.command.execute(user, `/model ${requested}`, undefined, scope, undefined, input.ephemeral, freshSession);
         const switched = Boolean(configured.title?.includes("已切换") || configured.title?.includes("已设为默认"));
         if (!switched) {
@@ -682,7 +684,9 @@ export class CoreService {
         if (/\s/.test(requested) || requested === "--default") {
           throw new Error("`--thinking` 仅接受单个思考等级名称，不允许附带额外参数。");
         }
-        openedScope = true;
+        if (this.command.canExecuteCommand("/thinking")) {
+          openedScope = true;
+        }
         const configured = await this.command.execute(user, `/thinking ${requested}`, undefined, scope, undefined, input.ephemeral, freshSession);
         const switched = Boolean(configured.title?.includes("已切换") || configured.title?.includes("已设为默认"));
         if (!switched) {

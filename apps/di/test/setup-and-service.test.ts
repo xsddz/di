@@ -181,6 +181,20 @@ test("service-manager detects Linux system systemd by default and renders valid 
   assert.match(systemUnit, /NoNewPrivileges=true/);
   assert.match(systemUnit, /WantedBy=multi-user\.target/);
 
+  // Paths with spaces, %, or UTF-8 must NOT be double-quoted in WorkingDirectory=/EnvironmentFile= (invalid systemd syntax)
+  const specialPathTarget = await resolveServiceTarget({
+    dataDir: "/var/lib/my di%1/研发",
+    platform: "linux",
+    runAsUser: "ubuntu",
+    execPath: "/usr/local/bin/di",
+    env: { HOME: "/home/ubuntu" },
+  });
+  const specialUnit = renderSystemdUnit(specialPathTarget);
+  assert.match(specialUnit, /^WorkingDirectory=\/var\/lib\/my di%%1\/研发$/m);
+  assert.match(specialUnit, /^EnvironmentFile=-\/var\/lib\/my di%%1\/研发\/config\/daemon\.env$/m);
+  assert.doesNotMatch(specialUnit, /^WorkingDirectory="/m);
+  assert.doesNotMatch(specialUnit, /^EnvironmentFile=-"/m);
+
   // Linux user-level systemd (explicit --user)
   const linuxUser = await resolveServiceTarget({
     dataDir: "/home/ubuntu/.local/share/di",

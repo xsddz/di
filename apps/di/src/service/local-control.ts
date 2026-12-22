@@ -224,15 +224,22 @@ export class LocalControlServer {
     const server = createServer((socket) => {
       this.handleConnection(socket);
     });
-    this.server = server;
 
-    await new Promise<void>((resolveListen, rejectListen) => {
-      server.once("error", rejectListen);
-      server.listen(this.paths.socketPath, () => {
-        server.off("error", rejectListen);
-        resolveListen();
+    try {
+      await new Promise<void>((resolveListen, rejectListen) => {
+        server.once("error", rejectListen);
+        server.listen(this.paths.socketPath, () => {
+          server.off("error", rejectListen);
+          resolveListen();
+        });
       });
-    });
+    } catch (error) {
+      this.tokensByUid.clear();
+      await rm(this.paths.tokensDir, { recursive: true, force: true }).catch(() => undefined);
+      await rm(this.paths.socketPath, { force: true }).catch(() => undefined);
+      throw error;
+    }
+    this.server = server;
 
     await chmod(
       this.paths.socketPath,
@@ -324,24 +331,23 @@ export class LocalControlServer {
   }
 
   private async writeTokenFile(entry: TokenEntry): Promise<void> {
-    // 安全写入：在 root 独占 0700 暂存目录内完成写文件、设权、转属主，再在 root 独占的 tokensDir 内原子发布，
-    // 绝不在目标用户已拥有的目录下执行任何 root 写/chmod/chown 操作，杜绝符号链接 TOCTOU。
+    // 安全写入：run/tokens/<uid> 目录保持 root 独占 (0711)，仅内部 token 文件属主为目标 UID (0400)。
+    // 普通用户只能穿越目录读取自身 token，无法在目录内建子目录或替换符号链接，彻底杜绝 root rm 时的 TOCTOU。
     const dir = join(this.paths.tokensDir, String(entry.uid));
-    const stageDir = join(this.paths.tokensDir, `.stage-${entry.uid}-${randomUUID()}`);
-    const stageFile = join(stageDir, "token");
+    const targetFile = join(dir, "token");
+    const stageFile = join(this.paths.tokensDir, `.stage-${entry.uid}-${randomUUID()}`);
+    const dirMode = this.options.isolationMode === "os-user" ? 0o711 : 0o700;
     try {
-      await mkdir(stageDir, { recursive: true, mode: 0o700 });
-      await chmod(stageDir, 0o700);
-      await writeFile(stageFile, `${entry.token}\n`, { encoding: "utf8", mode: 0o600 });
-      await chmod(stageFile, 0o600);
+      await mkdir(dir, { recursive: true, mode: dirMode });
+      await chmod(dir, dirMode);
+      await writeFile(stageFile, `${entry.token}\n`, { encoding: "utf8", mode: 0o400 });
+      await chmod(stageFile, 0o400);
       if (this.ownerUid === 0 && entry.uid !== 0) {
         await chown(stageFile, entry.uid, entry.gid);
-        await chown(stageDir, entry.uid, entry.gid);
       }
-      await rm(dir, { recursive: true, force: true }).catch(() => undefined);
-      await rename(stageDir, dir);
+      await rename(stageFile, targetFile);
     } catch (error) {
-      await rm(stageDir, { recursive: true, force: true }).catch(() => undefined);
+      await rm(stageFile, { force: true }).catch(() => undefined);
       throw error;
     }
   }
@@ -588,8 +594,9 @@ export async function tryAskViaLocalControl(request: LocalControlAskRequest): Pr
       finish(new Error(`连接本地控制面失败: ${error.message}`));
     });
 
+    let resultReceived = false;
     socket.once("close", () => {
-      if (!settled) finish(new Error("本地控制面在返回结果前已关闭连接。"));
+      if (!settled && !resultReceived) finish(new Error("本地控制面在返回结果前已关闭连接。"));
     });
 
     let progressChain = Promise.resolve();
@@ -634,6 +641,7 @@ export async function tryAskViaLocalControl(request: LocalControlAskRequest): Pr
           return;
         }
         if (frame.kind === "result") {
+          resultReceived = true;
           void progressChain.finally(() => {
             if (frame.ok) {
               finish(undefined, frame.message);

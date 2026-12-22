@@ -110,6 +110,20 @@ test("Feishu group replyInThread keeps Turn 1 root message and Turn 2 thread rep
   assert.deepEqual(turn1, { kind: "thread", id: "abc\0om_root_1" });
   assert.deepEqual(turn2, turn1);
 
+  // Topic groups (话题群) where Turn 1 already carries threadId=omt_1 and messageId=om_topic_root
+  const topicTurn1 = feishuConversationScope(
+    { chatType: "group", chatId: "oc_topic_group", messageId: "om_topic_root", threadId: "omt_1" },
+    "abc",
+    { replyInThread: true },
+  );
+  const topicTurn2 = feishuConversationScope(
+    { chatType: "group", chatId: "oc_topic_group", messageId: "om_topic_reply", rootId: "om_topic_root", threadId: "omt_1" },
+    "abc",
+    { replyInThread: true },
+  );
+  assert.deepEqual(topicTurn1, { kind: "thread", id: "abc\0om_topic_root" });
+  assert.deepEqual(topicTurn2, topicTurn1);
+
   // When replyInThread is false, root group message stays in group scope
   const nonThread = feishuConversationScope(
     { chatType: "group", chatId: "oc_group", messageId: "om_root_1" },

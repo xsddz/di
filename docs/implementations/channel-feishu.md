@@ -35,7 +35,7 @@
 
 | 协议要求 | 飞书实现 | 位置 |
 |----------|----------|------|
-| 多命名实例与热重载 | `ChannelRegistry` 惰性构造实例工厂；`ChannelLifecycleManager` 响应 `SIGHUP` 增量对账，未变更机器人保持 WebSocket 在线不断线；启动与配置前拦截重复 `App ID` 与环境变量名冲突 | `channels/channel-registry.ts`、`channels/channel-manager.ts` |
+| 多命名实例与热重载 | `createChannelSpecs` / `createChannelRegistry` 惰性构造实例工厂；`ChannelLifecycleManager` 响应 `SIGHUP` 增量对账，未变更机器人保持 WebSocket 在线不断线；启动与配置前拦截重复 `App ID` 与环境变量名冲突 | `channels/channel-registry.ts`、`channels/channel-manager.ts` |
 | 长连接与域支持 | 基于 `@larksuiteoapi/node-sdk`（`LarkChannel`），支持飞书中国大陆（`feishu`）与国际版（`lark`），无需公网回调域名 | `feishu/feishu-adapter.ts`、`feishu/feishu-probe.ts` |
 | 群策略过滤 | 支持 `mention`（群内 `@机器人` 回复）、`disabled`（仅私聊）、`open`（群内全部消息）；自动剥离平台 mention 占位符与 post 富文本资源占位符 | `feishu/feishu-policy.ts` |
 | 凭据实测探针 | 调用 `tenant_access_token/internal` 与 `bot/v3/info` 校验凭据并提示机器人激活状态；禁止跟随重定向且不记录任何密钥 | `feishu/feishu-probe.ts` |

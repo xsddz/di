@@ -458,7 +458,10 @@ export async function runUninstall(
       log(`    - Linux 账号: ${u.username} (${u.homeDir}，${u.managed ? "DI 自动创建，不自动删除" : "外部 bind-os 账号"})`);
     }
   }
-  if (preservedPaths.length === 0 && inv.binary.standalone) {
+  if (inv.permissionDenied) {
+    log("    - [提示] 当前权限无法读取 service.json 或 users.json，未能列出可能存在的受管 Linux 账号（建议使用 sudo di uninstall 查看完整清单）");
+  }
+  if (preservedPaths.length === 0 && inv.binary.standalone && !inv.permissionDenied) {
     log("    (无保留的数据目录或 Linux 账号)");
   }
 

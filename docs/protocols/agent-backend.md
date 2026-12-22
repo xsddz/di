@@ -7,14 +7,14 @@
 ## 一、目标与边界
 
 ```text
-CommandService / ServiceFacade / AdminService
+CommandService / CoreService / AdminService
                     │
                     ▼
               AgentBackend
                     │
           ┌─────────┴─────────┐
           ▼                   ▼
-    PiAgentBackend       OpenAICompatibleBackend
+    PiAgentBackend  OpenAICompatibleAgentBackend
 ```
 
 Agent Backend 负责：
@@ -303,7 +303,7 @@ interface ResourceCommandPort {
 
 ## 十、统计协议
 
-`SessionStatistics` 至少包括消息、工具、token 和费用总计。可选包括：
+`SessionStatsInfo` 至少包括消息、工具、token 和费用总计。可选包括：
 
 - provider/model 归因；
 - cache read/write 与命中率；
@@ -373,29 +373,12 @@ capability.unsupported
 
 Provider 配置继续由 Provider Management 管理；API Key/OAuth 必须在目标 Backend 重新配置。Backend 数据迁移不是用户 merge，不允许隐式改变用户或 Conversation Scope。
 
-## 十五、当前成熟度
+## 十五、可替换性约束与演进原则
 
-当前代码已经做到：
-
-- 渠道不直接依赖 pi；
-- `AgentBackend`、`UserAgentRuntime`、对话/session/模型/认证/设置/资源命令组合子 Port、capability 和稳定 `BackendError` 已落地；
-- `CoreService` 与 `CommandService` 只依赖 Port；`PiService` 是位于 infrastructure 的默认 pi 组合根；
-- `openUserRuntime()` 返回用户绑定 handle，重复 `dispose()` 安全，释放后操作返回 `runtime.invalidated`；
-- 默认产品实现集中在 `packages/core/src/infrastructure/pi/agent/`；OpenAI-compatible 参考验证实现位于 `packages/core/src/infrastructure/openai-compatible/`，不依赖 pi 包，也不接入产品配置或部署入口；
-- 命令帮助和执行入口会依据 capability 隐藏或拒绝不支持的会话、模型和对话能力；
-- `BaseAgentBackend` / `BaseUserAgentRuntime` 为测试实现和未来 backend 提供统一 unsupported 行为；
-- pi 与非 pi 参考实现共同通过基础与核心行为符合性测试；架构测试禁止 application/domain/ports 反向依赖具体 infrastructure；
-- `AgentDataMigration`、完整性/preflight/回滚和 pi ↔ OpenAI-compatible 双向线性 Session 迁移已验证；
-- 多数 pi 同名命令通过公开 API 映射。
-
-仍有明确边界：
-
-- `PiAgentBackend` infrastructure 内部直接持有 pi runtime、session、settings 和 model 类型，这是实现适配层职责；
-- pi 高级分支树、工具、图片、思考、compaction 和 Extension 私有状态不能无损迁入基础 Backend；
-- Provider 配置与凭据不属于 Agent Session 迁移，目标 Backend 必须独立配置；
-- 部分未来 Provider 原始异常仍可能安全归入 `backend.unknown`。
-
-因此当前可描述为“Agent Backend 核心可替换性已经由第二实现、共享符合性套件和有界数据迁移闭环验证；增强能力按 capability 降级”。
+- Core 与渠道只依赖本协议与 `capabilities`，禁止按具体 Backend ID 编写分支；
+- 任何新 Backend 实现须通过 `runBasicBackendConformance()`，生产对话实现须通过 `runCoreBackendConformance()`；
+- 增强能力（树导航、压缩、工具集、OAuth、资源命令等）通过 `capabilities` 按需声明与降级；
+- 架构边界由 `packages/core/test/architecture.test.ts` 持续守护；详细产品状态与当前实现见 [功能与安全边界矩阵](../feature-status.md) 与下列实现文档。
 
 ## 十六、模块实现
 

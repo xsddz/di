@@ -389,9 +389,11 @@ async function configureFeishuStep(
 ): Promise<boolean> {
   const envLoaded = await loadEffectiveEnv({ dataDir }, env);
   const config = await loadServiceConfig({ dataDir }, envLoaded.env);
-  const existingReady = Object.entries(config.channels.feishu.instances).filter(
+  const existingAll = Object.entries(config.channels.feishu.instances);
+  const existingReady = existingAll.filter(
     ([, item]) => item.enabled && Boolean(envLoaded.env[item.appIdEnv]?.trim()) && Boolean(envLoaded.env[item.appSecretEnv]?.trim()),
   );
+  const readyNames = new Set(existingReady.map(([name]) => name));
 
   let mode: "add" | "edit" = "add";
   let instanceName = "default";
@@ -410,18 +412,21 @@ async function configureFeishuStep(
     if (action === "keep") return true;
     if (action === "edit") {
       mode = "edit";
-      if (existingReady.length === 1) {
-        instanceName = existingReady[0]![0];
+      if (existingAll.length === 1) {
+        instanceName = existingAll[0]![0];
         prompter.log(ui.note(`正在修改实例：${instanceName}`));
       } else {
         instanceName = await prompter.select({
           title: "选择要修改的实例",
           defaultValue: existingReady[0]![0],
-          options: existingReady.map(([name, item]) => ({
-            value: name,
-            label: name,
-            description: `${item.domain ?? "feishu"} · ${item.groupMode}`,
-          })),
+          options: existingAll.map(([name, item]) => {
+            const state = readyNames.has(name) ? "已就绪" : item.enabled ? "待配凭据" : "已禁用";
+            return {
+              value: name,
+              label: name,
+              description: `${item.domain ?? "feishu"} · ${item.groupMode} · ${state}`,
+            };
+          }),
         });
       }
     }
@@ -433,13 +438,13 @@ async function configureFeishuStep(
   prompter.log(ui.note("飞书开放平台需开启「机器人」、选择「长连接接收事件」、订阅 im.message.receive_v1 与 card.action.trigger 并发布"));
 
   if (mode === "add") {
-    const defaultName = config.channels.feishu.instances.default ? "" : "default";
+    const defaultName = readyNames.has("default") ? "" : "default";
     for (;;) {
       const raw = (await prompter.ask("实例名称（小写字母/数字）", defaultName)).trim().toLowerCase();
       try {
         validateFeishuInstanceName(raw);
-        if (config.channels.feishu.instances[raw]) {
-          prompter.log(ui.warn(`实例 “${raw}” 已存在，请输入其他名称（或回到上一步选择「修改现有实例」）`));
+        if (readyNames.has(raw)) {
+          prompter.log(ui.warn(`实例 “${raw}” 已存在且已启用，请输入其他名称（或回到上一步选择「修改现有实例」）`));
           continue;
         }
         instanceName = raw;

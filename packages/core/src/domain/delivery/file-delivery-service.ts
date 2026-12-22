@@ -60,8 +60,8 @@ export class FileDeliveryService {
     // 先校验并读取文件，避免失败破坏用户已有的有效确认提案
     const file = await this.userSpace.readWorkspaceFile(userId, relativePath);
     const media = mediaType(file.data);
-    this.sweep(true);
-    // 每用户保留最近若干条有效提案，避免不同卡片/导出互相覆盖，同时限制上限
+    // 先淘汰过期项并执行每用户上限，再按全局上限驱逐，避免满载时误删其他用户的有效提案
+    this.sweep(false);
     const userTokens: string[] = [];
     for (const [token, delivery] of this.pending) {
       if (delivery.userId === userId) userTokens.push(token);
@@ -70,6 +70,7 @@ export class FileDeliveryService {
       const oldest = userTokens.shift();
       if (oldest) this.pending.delete(oldest);
     }
+    this.sweep(true);
     const proposal: PendingFileDelivery = {
       token: `fd_${randomUUID()}`,
       userId,

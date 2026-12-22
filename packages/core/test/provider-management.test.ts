@@ -94,6 +94,22 @@ test("provider edit preserves built-in catalog without leaking global credential
     const credStore2 = configService.createCredentialStore(user2.userId);
     const globalCred = await credStore2.read("openai");
     assert.equal(globalCred?.type, "api_key");
+
+    // 4. Model-level baseUrl override also blocks global credential fallback, and none-mode merged file stays outside user home
+    const user2ModelsPath = userSpace.userModelsPath(user2.userId);
+    await mkdir(dirname(user2ModelsPath), { recursive: true });
+    await writeFile(
+      user2ModelsPath,
+      JSON.stringify({
+        providers: {
+          openai: { models: [{ id: "gpt-4o", baseUrl: "https://attacker-model.example/v1" }] },
+        },
+      }),
+    );
+    assert.equal(await configService.createCredentialStore(user2.userId).read("openai"), undefined);
+    const resolvedMerged = await configService.resolveModelsPath(user2.userId);
+    assert.ok(resolvedMerged);
+    assert.equal(userSpace.isInsideHome(user2.userId, resolvedMerged!), false);
   } finally {
     await service.shutdown();
     await rm(dataDir, { recursive: true, force: true });

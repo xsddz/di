@@ -514,9 +514,11 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
   private readonly idleWorkerTimeoutMs: number;
   private readonly workers = new Map<string, WorkerProcessHandle>();
   private readonly startingWorkers = new Map<string, Promise<WorkerProcessHandle>>();
+  private readonly workerGenerations = new Map<string, number>();
   private readonly runtimeHandles = new Map<string, RemoteUserAgentRuntime>();
   private readonly knownHomeDirs = new Map<string, string>();
   private readonly providerDraftTokens = new Map<string, Set<string>>();
+  private closed = false;
   private sweeper: ReturnType<typeof setInterval> | null = null;
 
   constructor(private readonly options: OsUserAgentBackendOptions) {
@@ -593,6 +595,9 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
   }
 
   private async ensureWorker(userId: string): Promise<WorkerProcessHandle> {
+    if (this.closed) {
+      throw backendError("backend.unavailable", "Agent Backend 已关闭。");
+    }
     this.startSweeper();
     const existing = this.workers.get(userId);
     if (existing && !existing.closed) {
@@ -604,18 +609,32 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
     const starting = this.startingWorkers.get(userId);
     if (starting) return starting;
 
-    const promise = this.spawnAndInitWorker(userId).finally(() => {
-      this.startingWorkers.delete(userId);
+    const startGeneration = this.workerGenerations.get(userId) ?? 0;
+    const promise = this.spawnAndInitWorker(userId, startGeneration).finally(() => {
+      if (this.startingWorkers.get(userId) === promise) {
+        this.startingWorkers.delete(userId);
+      }
     });
     this.startingWorkers.set(userId, promise);
     return promise;
   }
 
-  private async spawnAndInitWorker(userId: string): Promise<WorkerProcessHandle> {
+  private async spawnAndInitWorker(userId: string, startGeneration: number): Promise<WorkerProcessHandle> {
+    const isSuperseded = () => this.closed || (this.workerGenerations.get(userId) ?? 0) !== startGeneration;
     const spec = await this.options.resolveWorkerSpawn(userId);
+    if (isSuperseded()) {
+      throw backendError("runtime.invalidated", "用户隔离 Worker 启动已被取消。");
+    }
     this.knownHomeDirs.set(userId, spec.homeDir);
 
     const snapshot = await this.options.proxy.buildWorkerSnapshot(userId);
+    if (isSuperseded()) {
+      if (!this.workers.has(userId)) {
+        this.options.proxy.revokeUser(userId);
+        this.knownHomeDirs.delete(userId);
+      }
+      throw backendError("runtime.invalidated", "用户隔离 Worker 启动已被取消。");
+    }
     const detached = spec.detached ?? false;
     const child = spawn(spec.command, spec.args, {
       cwd: spec.homeDir,
@@ -704,12 +723,13 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
     const onExit = (reason: string) => {
       if (handle.closed) return;
       handle.closed = true;
+      // 仅当退出的仍是该用户当前活跃 Worker 时才清理共享状态，避免旧 Worker 退出误伤新 Worker
       if (this.workers.get(userId) === handle) {
         this.workers.delete(userId);
+        this.options.proxy.revokeUser(userId);
+        this.providerDraftTokens.delete(userId);
+        this.knownHomeDirs.delete(userId);
       }
-      this.options.proxy.revokeUser(userId);
-      this.providerDraftTokens.delete(userId);
-      this.knownHomeDirs.delete(userId);
       killProcessTree(child, detached, "SIGTERM");
       const detail = stderrChunks.length > 0 ? ` (${stderrChunks.slice(-3).join(" | ")})` : "";
       const err = backendError("backend.unavailable", `用户隔离 Worker 已退出：${reason}${detail}`);
@@ -736,10 +756,19 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
       if (handle.closed) {
         throw backendError("backend.unavailable", "用户隔离 Worker 在初始化完成前已退出。");
       }
+      if (isSuperseded()) {
+        await this.terminateHandle(handle, false);
+        throw backendError("runtime.invalidated", "用户隔离 Worker 启动期间已被中止。");
+      }
       this.workers.set(userId, handle);
       return handle;
     } catch (error) {
       await this.terminateHandle(handle, false);
+      if (!this.workers.has(userId)) {
+        this.options.proxy.revokeUser(userId);
+        this.providerDraftTokens.delete(userId);
+        this.knownHomeDirs.delete(userId);
+      }
       throw error;
     }
   }
@@ -839,11 +868,11 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
   }
 
   private async terminateHandle(handle: WorkerProcessHandle, graceful: boolean): Promise<void> {
-    this.options.proxy.revokeUser(handle.userId);
-    this.providerDraftTokens.delete(handle.userId);
-    this.knownHomeDirs.delete(handle.userId);
     if (this.workers.get(handle.userId) === handle) {
       this.workers.delete(handle.userId);
+      this.options.proxy.revokeUser(handle.userId);
+      this.providerDraftTokens.delete(handle.userId);
+      this.knownHomeDirs.delete(handle.userId);
     }
 
     if (graceful && !handle.closed) {
@@ -881,13 +910,24 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
   }
 
   private async terminateWorker(userId: string, graceful: boolean): Promise<boolean> {
-    this.options.proxy.revokeUser(userId);
-    this.providerDraftTokens.delete(userId);
-    this.knownHomeDirs.delete(userId);
+    this.workerGenerations.set(userId, (this.workerGenerations.get(userId) ?? 0) + 1);
+    const starting = this.startingWorkers.get(userId);
     const handle = this.workers.get(userId);
-    if (!handle) return false;
-    await this.terminateHandle(handle, graceful);
-    return true;
+    if (handle) {
+      await this.terminateHandle(handle, graceful);
+    } else {
+      this.options.proxy.revokeUser(userId);
+      this.providerDraftTokens.delete(userId);
+      this.knownHomeDirs.delete(userId);
+    }
+    if (starting) {
+      const startedHandle = await starting.catch(() => undefined);
+      if (startedHandle && !startedHandle.closed) {
+        await this.terminateHandle(startedHandle, false);
+      }
+      return true;
+    }
+    return Boolean(handle);
   }
 
   // ---- AgentBackend ----
@@ -941,6 +981,7 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
   }
 
   async shutdown(): Promise<void> {
+    this.closed = true;
     if (this.sweeper) {
       clearInterval(this.sweeper);
       this.sweeper = null;
@@ -949,7 +990,8 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
       handle.invalidateFromBackend();
     }
     this.runtimeHandles.clear();
-    await Promise.allSettled([...this.workers.keys()].map((userId) => this.terminateWorker(userId, true)));
+    const allUsers = new Set([...this.workers.keys(), ...this.startingWorkers.keys()]);
+    await Promise.allSettled([...allUsers].map((userId) => this.terminateWorker(userId, true)));
     await this.options.proxy.stop();
   }
 
@@ -1099,6 +1141,7 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
   async chooseProtocol(userId: string, token: string, protocol: string): Promise<ProviderDraft> {
     const result = await this.callWorker<ProviderDraft>(userId, "provider.chooseProtocol", { token, protocol });
     const set = this.providerDraftTokens.get(userId) ?? new Set<string>();
+    set.delete(token);
     set.add(result.token);
     this.providerDraftTokens.set(userId, set);
     return result;
@@ -1116,10 +1159,10 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
     const handle = this.workers.get(userId);
     if (handle && !handle.closed) {
       void this.sendRpc(handle, "provider.cancel", { token }).catch(() => undefined);
-    } else if (token.startsWith("pv_") || token.startsWith("pp_")) {
+    } else if (existed) {
       void this.callWorker(userId, "provider.cancel", { token }).catch(() => undefined);
     }
-    return existed || token.startsWith("pv_") || token.startsWith("pp_");
+    return existed;
   }
 
   remove(userId: string, providerId: string): Promise<boolean> {

@@ -18,6 +18,7 @@ interface IncomingInteraction {
   channelInstanceId: string;
   platformUserId: string;
   displayName?: string;
+  conversationScope?: ConversationScope;
   action: string;
   value: string;
 }
@@ -246,7 +247,7 @@ Adapter 可以做事件去重，但 Core 仍是最终重放防线。
 ## 七、新增 action 流程
 
 1. 在 Core 定义 action、value schema、副作用和权限；
-2. 更新 `PiService.handleInteraction()`；
+2. 更新 `CoreService.handleInteraction()`；
 3. 为 token action 实现生命周期和重放测试；
 4. 更新本协议；
 5. 更新渠道允许列表和文本降级；

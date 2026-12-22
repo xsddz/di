@@ -39,10 +39,25 @@ export interface AgentMigrationPreflight {
 
 export function validateMigrationBundleShape(bundle: AgentMigrationBundle): string[] {
   const unsupported: string[] = [];
-  if (!bundle || typeof bundle !== "object" || !Array.isArray(bundle.sessions)) {
+  if (
+    !bundle ||
+    typeof bundle !== "object" ||
+    !Array.isArray(bundle.sessions) ||
+    !Array.isArray(bundle.warnings) ||
+    bundle.warnings.some((item) => typeof item !== "string")
+  ) {
     return ["session-shape"];
   }
   for (const session of bundle.sessions) {
+    const validName = session?.name === undefined || typeof session.name === "string";
+    const validModel =
+      session?.model === undefined ||
+      (Boolean(session.model) &&
+        typeof session.model === "object" &&
+        typeof session.model.provider === "string" &&
+        session.model.provider.trim().length > 0 &&
+        typeof session.model.id === "string" &&
+        session.model.id.trim().length > 0);
     if (
       !session ||
       typeof session !== "object" ||
@@ -50,7 +65,11 @@ export function validateMigrationBundleShape(bundle: AgentMigrationBundle): stri
       !session.sourceSessionId.trim() ||
       !Number.isFinite(session.created) ||
       !Number.isFinite(session.modified) ||
-      !Array.isArray(session.messages)
+      !Array.isArray(session.messages) ||
+      !Array.isArray(session.warnings) ||
+      session.warnings.some((item) => typeof item !== "string") ||
+      !validName ||
+      !validModel
     ) {
       unsupported.push("session-shape");
       break;

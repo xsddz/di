@@ -88,9 +88,10 @@ type WorkerWireMessage =
 | `{DATA_DIR}/run/` | `0711` · 控制面属主 | 允许本地用户穿越访问，不可列举 |
 | `{DATA_DIR}/run/control.sock` | `0666` · Unix Domain Socket | 本地控制面接入端点 |
 | `{DATA_DIR}/run/tokens/` | `0711` · 控制面属主 | 每用户令牌根目录 |
-| `{DATA_DIR}/run/tokens/<uid>/token` | 目录 `0700` / 文件 `0600` · 属主 `uid:gid` | 256-bit 随机令牌（仅该 UID 与 root 可读） |
+| `{DATA_DIR}/run/tokens/<uid>/` | `0711` · 控制面属主 | 允许目标用户穿越进入，禁止普通用户篡改目录或替换软链 |
+| `{DATA_DIR}/run/tokens/<uid>/token` | `0400` · 属主 `uid:gid` | 256-bit 随机令牌（仅该 UID 与 root 只读） |
 
-令牌写入必须先在仅控制面可写（`0700`）的临时暂存目录完成写盘、`chmod 0600` 与 `chown`，再原子 `rename` 到位，杜绝 root symlink TOCTOU 提权。校验使用常量时间比对（`timingSafeEqual`）。
+令牌写入必须先在控制面独占目录下完成暂存写盘、`chmod 0400` 与 `chown`，再原子 `rename` 到控制面属主的 `run/tokens/<uid>/token`，普通用户永不拥有目录写权限，杜绝 root `rm` 时的符号链接 TOCTOU。校验使用常量时间比对（`timingSafeEqual`）。
 
 ### 3.2 线协议帧（NDJSON，单帧上限 64 MiB）
 

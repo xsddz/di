@@ -636,6 +636,16 @@ test("Feishu card renderer enforces UTF-8 byte budget, preserves code indentatio
   const reqInput = reqCard.body.elements.find((e) => e.tag === "form")?.elements?.find((e) => e.tag === "input");
   assert.equal(reqInput?.max_length, 1000);
 
+  // Revisioned auth card rotates submit button name and surfaces validation hint on retry
+  const retrySecret = JSON.stringify(
+    buildSecretInputCard(
+      { purpose: "api_key", providerId: "openai", title: "OpenAI API Key", message: "Enter key" },
+      { revision: 2, validationHint: "输入内容不能为空，请重新输入。" },
+    ),
+  );
+  assert.match(retrySecret, /"name":"di_secret_submit_2"/);
+  assert.match(retrySecret, /输入内容不能为空/);
+
   // 4. Empty text with status footer does not produce a leading hr divider
   const emptyBodyCard = buildFeishuCard({
     text: "",

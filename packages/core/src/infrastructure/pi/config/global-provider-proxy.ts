@@ -108,14 +108,26 @@ class PayloadTooLargeError extends Error {
   }
 }
 
-function readRequestBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
+function readRequestBody(req: IncomingMessage, maxBytes: number, signal?: AbortSignal): Promise<Buffer> {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error("Request aborted."));
+      return;
+    }
     const chunks: Buffer[] = [];
     let total = 0;
     let settled = false;
+    const cleanup = () => {
+      req.off("data", onData);
+      req.off("end", onEnd);
+      req.off("error", onError);
+      req.off("aborted", onAborted);
+      signal?.removeEventListener("abort", onSignalAbort);
+    };
     const finish = (err?: Error, result?: Buffer) => {
       if (settled) return;
       settled = true;
+      cleanup();
       if (err) reject(err);
       else resolve(result!);
     };
@@ -123,17 +135,24 @@ function readRequestBody(req: IncomingMessage, maxBytes: number): Promise<Buffer
       const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
       total += buf.length;
       if (total > maxBytes) {
-        req.off("data", onData);
         req.resume();
         finish(new PayloadTooLargeError(maxBytes));
         return;
       }
       chunks.push(buf);
     };
+    const onEnd = () => finish(undefined, Buffer.concat(chunks, total));
+    const onError = (err: Error) => finish(err);
+    const onAborted = () => finish(new Error("Request aborted by client."));
+    const onSignalAbort = () => {
+      req.destroy();
+      finish(new Error("Request aborted."));
+    };
     req.on("data", onData);
-    req.once("end", () => finish(undefined, Buffer.concat(chunks, total)));
-    req.once("error", (err) => finish(err));
-    req.once("aborted", () => finish(new Error("Request aborted by client.")));
+    req.once("end", onEnd);
+    req.once("error", onError);
+    req.once("aborted", onAborted);
+    signal?.addEventListener("abort", onSignalAbort, { once: true });
   });
 }
 
@@ -178,6 +197,7 @@ function joinUpstreamUrl(baseUrl: string, restPath: string, searchParams: URLSea
 export class GlobalProviderProxy {
   private server: Server | null = null;
   private startingPromise: Promise<void> | null = null;
+  private stopped = false;
   private boundPort = 0;
   private readonly userByToken = new Map<string, string>();
   private readonly tokenByUser = new Map<string, string>();
@@ -201,6 +221,7 @@ export class GlobalProviderProxy {
   }
 
   async start(): Promise<void> {
+    this.stopped = false;
     if (this.server) return;
     if (this.startingPromise) return this.startingPromise;
     this.startingPromise = (async () => {
@@ -214,6 +235,10 @@ export class GlobalProviderProxy {
           resolve();
         });
       });
+      if (this.stopped) {
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        return;
+      }
       const addr = server.address() as AddressInfo | null;
       if (!addr || typeof addr === "string") {
         server.close();
@@ -228,6 +253,7 @@ export class GlobalProviderProxy {
   }
 
   async stop(): Promise<void> {
+    this.stopped = true;
     for (const controllers of this.activeRequests.values()) {
       for (const controller of controllers) controller.abort();
     }
@@ -235,6 +261,9 @@ export class GlobalProviderProxy {
     this.userByToken.clear();
     this.tokenByUser.clear();
     this.cachedState = null;
+    if (this.startingPromise) {
+      await this.startingPromise.catch(() => undefined);
+    }
     const server = this.server;
     this.server = null;
     this.boundPort = 0;
@@ -466,6 +495,17 @@ export class GlobalProviderProxy {
         if (carrier === "x-api-key") {
           if (realApiKey.includes("sk-ant-oat")) {
             upstreamHeaders.set("authorization", `Bearer ${realApiKey}`);
+            // Worker 仅持有占位 di_px_* 令牌，Anthropic OAuth 所需的 beta 标志由代理补齐
+            const existingBeta = upstreamHeaders.get("anthropic-beta") ?? "";
+            const betaFlags = new Set(
+              existingBeta.split(",").map((flag) => flag.trim()).filter(Boolean),
+            );
+            betaFlags.add("claude-code-20250219");
+            betaFlags.add("oauth-2025-04-20");
+            upstreamHeaders.set("anthropic-beta", [...betaFlags].join(","));
+            if (!upstreamHeaders.has("x-app")) {
+              upstreamHeaders.set("x-app", "cli");
+            }
           } else {
             upstreamHeaders.set("x-api-key", realApiKey);
           }
@@ -483,7 +523,7 @@ export class GlobalProviderProxy {
         this.sendJsonError(res, 413, `Proxy request body exceeds limit (${this.maxRequestBodyBytes} bytes).`);
         return;
       }
-      const body = hasBody ? await readRequestBody(req, this.maxRequestBodyBytes) : undefined;
+      const body = hasBody ? await readRequestBody(req, this.maxRequestBodyBytes, controller.signal) : undefined;
       const upstreamUrl = joinUpstreamUrl(upstreamBase, restPath, forwardQuery);
 
       const upstreamRes = await fetch(upstreamUrl, {

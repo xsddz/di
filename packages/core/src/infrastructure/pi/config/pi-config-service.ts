@@ -11,7 +11,7 @@ import { lookup } from "node:dns/promises";
 import { readFileSync } from "node:fs";
 import { chmod, mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
-import { dirname } from "node:path";
+import { dirname, resolve } from "node:path";
 import {
   ModelRuntime,
   readStoredCredential,
@@ -148,12 +148,24 @@ async function fileVersion(path: string): Promise<string> {
   }
 }
 
+function hasAnyBaseUrlOverride(entry: StoredProviderEntry | undefined): boolean {
+  if (!entry) return false;
+  if (typeof entry.baseUrl === "string" && entry.baseUrl.trim().length > 0) return true;
+  if (Array.isArray(entry.models)) {
+    for (const model of entry.models) {
+      const modelBaseUrl = (model as { baseUrl?: unknown } | undefined)?.baseUrl;
+      if (typeof modelBaseUrl === "string" && modelBaseUrl.trim().length > 0) return true;
+    }
+  }
+  return false;
+}
+
 function readUserBaseUrlOverridesSync(path: string): Set<string> {
   const overridden = new Set<string>();
   try {
     const parsed = JSON.parse(readFileSync(path, "utf-8")) as ModelsConfig;
     for (const [id, entry] of Object.entries(parsed?.providers ?? {})) {
-      if (typeof entry?.baseUrl === "string" && entry.baseUrl.trim()) {
+      if (hasAnyBaseUrlOverride(entry)) {
         overridden.add(id);
       }
     }
@@ -226,25 +238,62 @@ function isPrivateIpv4(ipv4: string): boolean {
     (a === 100 && b >= 64 && b <= 127);
 }
 
+function parseIpv6Hextets(addr: string): number[] | undefined {
+  if (isIP(addr) !== 6) return undefined;
+  let normalized = addr;
+  const lastColon = normalized.lastIndexOf(":");
+  if (lastColon !== -1 && normalized.slice(lastColon + 1).includes(".")) {
+    const octets = normalized.slice(lastColon + 1).split(".").map(Number);
+    if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return undefined;
+    const hi = ((octets[0]! << 8) | octets[1]!).toString(16);
+    const lo = ((octets[2]! << 8) | octets[3]!).toString(16);
+    normalized = `${normalized.slice(0, lastColon)}:${hi}:${lo}`;
+  }
+  const halves = normalized.split("::");
+  if (halves.length > 2) return undefined;
+  const left = halves[0] ? halves[0].split(":").filter(Boolean) : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(":").filter(Boolean) : [];
+  const missing = 8 - (left.length + right.length);
+  if (halves.length === 1 && missing !== 0) return undefined;
+  if (halves.length === 2 && missing < 1) return undefined;
+  const full = [...left, ...Array<string>(missing).fill("0"), ...right];
+  if (full.length !== 8) return undefined;
+  const nums = full.map((part) => parseInt(part, 16));
+  return nums.some((n) => !Number.isInteger(n) || n < 0 || n > 0xffff) ? undefined : nums;
+}
+
+function ipv4FromHextets(hi: number, lo: number): string {
+  return `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
+}
+
 export function isPrivateAddress(raw: string): boolean {
   const cleaned = raw.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/%.*$/, "");
   if (!cleaned) return true;
-  if (cleaned === "::1" || cleaned === "::" || cleaned === "0:0:0:0:0:0:0:1" || cleaned === "0:0:0:0:0:0:0:0") {
+  const family = isIP(cleaned);
+  if (family === 4) return isPrivateIpv4(cleaned);
+  if (family !== 6) return true;
+  const h = parseIpv6Hextets(cleaned);
+  if (!h) return true;
+  const [h0, h1, h2, h3, h4, h5, h6, h7] = h as [number, number, number, number, number, number, number, number];
+  // 未指定 ::/128、回环 ::1/128、IPv4 兼容 ::/96、IPv4 映射 ::ffff:0:0/96、IPv4 翻译 ::ffff:0:0:0/96
+  if (h0 === 0 && h1 === 0 && h2 === 0 && h3 === 0) {
+    if (h4 === 0 && h5 === 0) return true;
+    if (h4 === 0 && h5 === 0xffff) return isPrivateIpv4(ipv4FromHextets(h6, h7));
+    if (h4 === 0xffff && h5 === 0) return true;
+  }
+  // NAT64 64:ff9b::/96 与本地 NAT64 64:ff9b:1::/48
+  if (h0 === 0x0064 && h1 === 0xff9b && ((h2 === 0 && h3 === 0 && h4 === 0 && h5 === 0) || h2 === 1)) {
     return true;
   }
-  // IPv6 链路本地 fe80::/10、ULA fc00::/7、多播 ff00::/8、NAT64 64:ff9b::/96、文档地址 2001:db8::/32
-  if (/^(?:fe[89ab][0-9a-f]:|f[cd][0-9a-f]{2}:|ff[0-9a-f]{2}:|64:ff9b(?::1)?:|2001:db8:)/i.test(cleaned)) {
-    return true;
-  }
-  const dottedMapped = cleaned.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/i)?.[1];
-  if (dottedMapped) return isPrivateIpv4(dottedMapped);
-  const hexMapped = cleaned.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i);
-  if (hexMapped) {
-    const hi = parseInt(hexMapped[1]!, 16);
-    const lo = parseInt(hexMapped[2]!, 16);
-    return isPrivateIpv4(`${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`);
-  }
-  if (isIP(cleaned) === 4) return isPrivateIpv4(cleaned);
+  // Discard-only 100::/64
+  if (h0 === 0x0100 && h1 === 0 && h2 === 0 && h3 === 0) return true;
+  // IETF 协议保留 2001::/23（含 Teredo/Benchmarking）、文档地址 2001:db8::/32、已废弃 6to4 2002::/16
+  if (h0 === 0x2001 && ((h1 & 0xfe00) === 0 || h1 === 0x0db8)) return true;
+  if (h0 === 0x2002) return true;
+  // ULA fc00::/7、链路本地 fe80::/10、已废弃站点本地 fec0::/10、多播 ff00::/8
+  if ((h0 & 0xfe00) === 0xfc00) return true;
+  if ((h0 & 0xffc0) === 0xfe80 || (h0 & 0xffc0) === 0xfec0) return true;
+  if ((h0 & 0xff00) === 0xff00) return true;
   return false;
 }
 
@@ -468,7 +517,7 @@ export class PiConfigService implements GlobalModelCatalog {
     const userConfig = userFile.data;
     const overriddenBaseUrlProviders = new Set<string>();
     for (const [id, entry] of Object.entries(userConfig.providers ?? {})) {
-      if (typeof entry?.baseUrl === "string" && entry.baseUrl.trim()) {
+      if (hasAnyBaseUrlOverride(entry)) {
         overriddenBaseUrlProviders.add(id);
       }
     }
@@ -515,7 +564,10 @@ export class PiConfigService implements GlobalModelCatalog {
     const hasUserProviders = Boolean(userConfig.providers && Object.keys(userConfig.providers).length > 0);
     const hasGlobalProviders = Boolean(globalConfig.providers && Object.keys(globalConfig.providers).length > 0);
 
+    const mergedOutsideHome = resolve(this.userSpace.globalDir(), ".merged", `${userId}.models.json`);
     if (!hasUserProviders) {
+      await unlink(mergedOutsideHome).catch(() => undefined);
+      await unlink(this.userSpace.mergedModelsPath(userId)).catch(() => undefined);
       return { modelsPath: hasGlobalProviders ? globalPath : null, overriddenBaseUrlProviders };
     }
 
@@ -527,9 +579,10 @@ export class PiConfigService implements GlobalModelCatalog {
       },
     };
 
-    const mergedPath = this.userSpace.mergedModelsPath(userId);
-    await writeJsonAtomic(mergedPath, merged, 0o600);
-    return { modelsPath: mergedPath, overriddenBaseUrlProviders };
+    // none 模式下把合并结果存放在控制面全局目录（用户家目录之外），避免用户 read 工具读取全局内联 apiKey/headers
+    await writeJsonAtomic(mergedOutsideHome, merged, 0o600);
+    await unlink(this.userSpace.mergedModelsPath(userId)).catch(() => undefined);
+    return { modelsPath: mergedOutsideHome, overriddenBaseUrlProviders };
   }
 
   /**
@@ -931,7 +984,8 @@ export class PiConfigService implements GlobalModelCatalog {
     if (!input.allowPrivate) {
       const parsed = new URL(url);
       if (parsed.protocol !== "https:") throw new Error("自动发现默认仅允许公网 HTTPS 地址；内网或本机服务请显式传入 --allow-private。");
-      const addresses = await lookup(parsed.hostname, { all: true, verbatim: true });
+      const lookupHost = parsed.hostname.replace(/^\[|\]$/g, "");
+      const addresses = await lookup(lookupHost, { all: true, verbatim: true });
       if (addresses.length === 0 || addresses.some((entry) => isPrivateAddress(entry.address))) {
         throw new Error("自动发现默认拒绝访问本机或内网地址；如确需探测内网服务请显式传入 --allow-private。");
       }

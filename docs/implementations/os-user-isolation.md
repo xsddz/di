@@ -10,10 +10,10 @@
 
 | 实现的协议 | 控制面实现 | 降权执行面实现 |
 |-----------|-----------|---------------|
-| [Agent Backend 协议](../protocols/agent-backend.md) | `OsUserAgentBackend`（`infrastructure/pi/worker/os-user-agent-backend.ts`） | `PiWorkerHost`（`pi-worker-host.ts`）内嵌完整 `PiAgentBackend` |
-| [Provider Management 协议](../protocols/provider-management.md) | `OsUserAgentBackend` 转发 `provider.*`（含取消已淘汰 Worker 草案） | `PiWorkerHost` 内嵌 `PiProviderManagement` |
-| [管理与运维协议](../protocols/administration.md)（`RuntimeAdministration`） | `OsUserAgentBackend` 跨活跃 Worker 聚合并支持强制回收 | `PiWorkerHost` 执行单用户 `admin.*` |
-| [用户空间驱动协议](../protocols/isolation-and-ipc.md#一用户空间-io-驱动协议userspacedriver)（`UserSpaceDriver`） | `OsUserAgentBackend` 将 `ensureHome` / `applyInstanceProfile`（含跨权限模板搬运）/ `writeInboxFile` / `listWorkspaceFiles` / `readWorkspaceFile` / `resolveWorkspaceOutputPath` 全部委派给目标 UID Worker | `PiWorkerHost` 以目标 UID 读写自有家目录 |
+| [Agent Backend 协议](../protocols/agent-backend.md) | `OsUserAgentBackend`（`infrastructure/pi/worker/os-user-agent-backend.ts`） | `runPiWorker`（`pi-worker-host.ts`）内嵌完整 `PiAgentBackend` |
+| [Provider Management 协议](../protocols/provider-management.md) | `OsUserAgentBackend` 转发 `provider.*` | `runPiWorker` 内嵌 `PiProviderManagement` |
+| [管理与运维协议](../protocols/administration.md)（`RuntimeAdministration`） | `OsUserAgentBackend` 跨活跃 Worker 聚合并支持强制回收 | `runPiWorker` 执行单用户 `admin.*` |
+| [用户空间驱动协议](../protocols/isolation-and-ipc.md#一用户空间-io-驱动协议userspacedriver)（`UserSpaceDriver`） | `OsUserAgentBackend` 将 `ensureHome` / `applyInstanceProfile`（含跨权限模板搬运）/ `writeInboxFile` / `listWorkspaceFiles` / `readWorkspaceFile` / `resolveWorkspaceOutputPath` 全部委派给目标 UID Worker | `runPiWorker` 以目标 UID 读写自有家目录 |
 | [Worker NDJSON RPC](../protocols/isolation-and-ipc.md#二控制面--隔离-worker-协议ndjson-rpc) | `OsUserAgentBackend`（`StringDecoder` 解析、64 MiB 帧上限、`stdin` `EPIPE` 防护、异常退出清理） | `di _worker` 子命令（`apps/di/src/commands/worker.ts`） |
 | [本地控制面 IPC](../protocols/isolation-and-ipc.md#三本地控制面-ipc-协议unix-domain-socket) | `LocalControlServer`（`apps/di/src/service/local-control.ts`） | 供本机 `di ask`（[CLI 渠道实现](./channel-cli.md)）统一接入 |
 
@@ -67,7 +67,7 @@ isolation.mode = "none"              isolation.mode = "os-user"
    - 传给 Worker 的环境白名单仅含 `HOME`、`USER`、`LOGNAME`、`SHELL`、`PATH`、`LANG`、`TERM`，绝不透传控制面凭据。
 2. **账号与目录防提权**：
    - `LinuxUserProvisioner` 拒绝 `uid <= 0`、`gid <= 0` 与 `nobody (65534)`；创建前校验 `homeBaseDir` 存在；对宿主机已有同名账号先校验 `uid >= 1000`、位于 `homeBaseDir` 内且无绑定冲突，且 `lstat` 确认非符号链接后才执行 `chown`/`chmod 0700`；
-   - `LocalControlServer` 令牌在 root 独享 `0700` 暂存目录写盘+改权+改属主后原子 `rename` 到位，杜绝 symlink TOCTOU；
+   - `LocalControlServer` 保持 `run/tokens/<uid>/` 目录归 root (`0711`)，仅内部 `token` 文件属主为目标用户 (`0400`) 且经暂存文件原子 `rename` 到位，彻底杜绝 root `rm` 时的 symlink TOCTOU；
    - 控制面绝不以 root 读写用户家目录；所有附件、模板、工作区列表与外发文件均经 `UserSpaceDriver` 由目标 UID Worker 执行。
 3. **全局 API Key 零暴露代理（`GlobalProviderProxy`）**：
    - 仅监听 `127.0.0.1` 随机端口，为每个活跃用户签发独立随机 `di_px_*` 令牌；

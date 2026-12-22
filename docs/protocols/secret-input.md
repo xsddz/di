@@ -5,7 +5,7 @@
 ## 一、目标
 
 ```text
-pi AuthInteraction.prompt(secret)
+AuthenticationPort.login() → BackendAuthPrompt(secret)
           │
           ▼
 PlatformRequestContext.requestSecret()
@@ -100,5 +100,5 @@ provider.auth.failed
 - 重复提交只成功一次；
 - 取消、超时、替换和 shutdown 都 reject pending prompt；
 - raw callback 和 provider 原始错误不写日志；
-- pi login 成功后凭据只写当前用户 auth store；
+- 认证成功后凭据只写入当前用户凭据存储，不得污染全局或其他用户存储；
 - 不支持该能力的文本渠道不会自动确认或收集秘密。

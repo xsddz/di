@@ -914,11 +914,17 @@ export class CommandService {
       return this.buildProviderListResult(ctx);
     }
     if (subcommand === "protocol") {
+      if (!this.provider.capabilities.customProviders && !this.provider.capabilities.builtInOverrides) {
+        return { title: "能力不支持", text: `当前 Provider 后端（${this.provider.id}）不支持自定义供应商配置。` };
+      }
       const [token, api] = rest;
       if (!token || !api) throw new Error("缺少协议选择参数。");
       return this.providerDraftResult(await this.provider.chooseProtocol(ctx.user.userId, token, api));
     }
     if (subcommand === "save") {
+      if (!this.provider.capabilities.customProviders && !this.provider.capabilities.builtInOverrides) {
+        return { title: "能力不支持", text: `当前 Provider 后端（${this.provider.id}）不支持保存供应商配置。` };
+      }
       const token = rest[0];
       if (!token) throw new Error("缺少供应商配置确认 token。");
       const saved = await this.provider.commit(ctx.user.userId, token);
@@ -951,6 +957,9 @@ export class CommandService {
     if (subcommand === "auth") return this.handleProviderAuth(ctx, rest.join(" "));
     if (subcommand === "logout") return this.handleProviderLogout(ctx, rest.join(" "));
     if (subcommand === "reset") {
+      if (!this.provider.capabilities.builtInOverrides) {
+        return { title: "能力不支持", text: `当前 Provider 后端（${this.provider.id}）不支持重置内置供应商覆盖。` };
+      }
       const providerId = rest[0]?.trim().toLowerCase();
       const confirmed = rest[1] === "--confirm";
       if (!providerId) return { title: "供应商管理", text: "用法：`/provider reset <供应商 ID>`" };
@@ -986,6 +995,9 @@ export class CommandService {
       return { title: "供应商已重置", text: `${providerId} 已恢复 pi 内置配置；用户认证未删除。` };
     }
     if (subcommand === "remove") {
+      if (!this.provider.capabilities.customProviders) {
+        return { title: "能力不支持", text: `当前 Provider 后端（${this.provider.id}）不支持删除自定义供应商。` };
+      }
       const providerId = rest[0]?.trim().toLowerCase();
       const confirmed = rest[1] === "--confirm";
       if (!providerId) return { title: "供应商管理", text: "用法：`/provider remove <供应商 ID>`" };
@@ -1020,6 +1032,9 @@ export class CommandService {
       return { title: "供应商已删除", text: providerId };
     }
     if (subcommand === "add" || subcommand === "edit") {
+      if (!this.provider.capabilities.customProviders && !this.provider.capabilities.builtInOverrides) {
+        return { title: "能力不支持", text: `当前 Provider 后端（${this.provider.id}）不支持新增或修改供应商配置。` };
+      }
       const [providerId, baseUrl, ...modelTokens] = rest;
       if (!providerId || !baseUrl) {
         return { title: "供应商管理", text: `用法：\`/provider ${subcommand} <名称> <Base URL> [模型ID,模型ID]\`` };
@@ -1124,11 +1139,12 @@ export class CommandService {
     return `${userId}:${scope ? `${scope.kind}:${scope.id}` : "default"}`;
   }
 
-  private pruneScopedViews(): void {
+  private pruneScopedViews(forInsert = false): void {
     const now = Date.now();
     for (const [key, item] of this.scopedVisibleViews) {
       if (item.expiresAt <= now) this.scopedVisibleViews.delete(key);
     }
+    if (!forInsert) return;
     while (this.scopedVisibleViews.size >= MAX_PENDING_ENTRIES) {
       const oldest = this.scopedVisibleViews.keys().next().value as string | undefined;
       if (!oldest) break;
@@ -1163,11 +1179,12 @@ export class CommandService {
     const selectedValues = pageModels.filter((model) => model.enabled).map((model) => modelValue(model));
     const locked = Boolean(options?.locked);
     if (options?.userId) {
-      this.pruneScopedViews();
       const viewKey = this.scopedViewKey(options.userId, options.conversationScope);
       if (locked || pageModels.length >= scope.models.length) {
+        this.pruneScopedViews(false);
         this.scopedVisibleViews.delete(viewKey);
       } else {
+        this.pruneScopedViews(true);
         this.scopedVisibleViews.set(viewKey, {
           visibleIds: new Set(pageModels.map((model) => modelValue(model))),
           expiresAt: Date.now() + SCOPED_FILTER_TTL_MS,
@@ -1887,11 +1904,12 @@ export class CommandService {
     };
   }
 
-  private pruneExpiredImports(): void {
+  private pruneExpiredImports(forInsert = false): void {
     const now = Date.now();
     for (const [token, item] of this.pendingImports) {
       if (item.expiresAt <= now) this.pendingImports.delete(token);
     }
+    if (!forInsert) return;
     while (this.pendingImports.size >= MAX_PENDING_ENTRIES) {
       const oldest = this.pendingImports.keys().next().value as string | undefined;
       if (!oldest) break;
@@ -1900,14 +1918,23 @@ export class CommandService {
   }
 
   private createPendingImport(userId: string, relativePath: string): string {
-    this.pruneExpiredImports();
+    this.pruneExpiredImports(false);
+    const userTokens: string[] = [];
+    for (const [existingToken, item] of this.pendingImports) {
+      if (item.userId === userId) userTokens.push(existingToken);
+    }
+    while (userTokens.length >= 5) {
+      const oldest = userTokens.shift();
+      if (oldest) this.pendingImports.delete(oldest);
+    }
+    this.pruneExpiredImports(true);
     const token = `imp_${randomUUID().slice(0, 12)}`;
     this.pendingImports.set(token, { userId, relativePath, expiresAt: Date.now() + IMPORT_CONFIRM_TTL_MS });
     return token;
   }
 
   cancelPendingImport(userId: string, token: string): string | undefined {
-    this.pruneExpiredImports();
+    this.pruneExpiredImports(false);
     const pending = this.pendingImports.get(token);
     if (!pending || pending.userId !== userId) return undefined;
     this.pendingImports.delete(token);
@@ -1920,7 +1947,7 @@ export class CommandService {
     conversationScope?: ConversationScope,
     preferredDefaultModel?: string,
   ): Promise<CommandResult> {
-    this.pruneExpiredImports();
+    this.pruneExpiredImports(false);
     const pending = this.pendingImports.get(token);
     if (!pending || pending.userId !== user.userId) {
       return { title: "导入会话", text: "导入确认请求不存在或已过期，请重新发送 `/import <路径.jsonl>`。" };

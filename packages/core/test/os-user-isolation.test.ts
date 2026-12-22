@@ -213,6 +213,18 @@ test("LinuxUserProvisioner rejects gid=0, nobody(65534), and symlink homeDir bef
     await assert.rejects(() => provisioner.bindExistingUser(u1.userId, "nobody", identity), /65534/);
     await assert.rejects(() => provisioner.bindExistingUser(u1.userId, "symuser", identity), /不是有效目录/);
     assert.equal(calls.some((c) => c.startsWith("chown ") || c.startsWith("chmod ")), false);
+
+    // IdentityService rejects non-absolute homeDir and catches trailing-slash homeDir collisions
+    await assert.rejects(
+      () => identity.setOsUser(u1.userId, { username: "rel", uid: 1020, gid: 1020, homeDir: "relative/home", managed: false }),
+      /绝对路径/,
+    );
+    await identity.setOsUser(u1.userId, { username: "norm1", uid: 1021, gid: 1021, homeDir: "/home/norm/", managed: false });
+    const u2 = (await identity.resolveIdentityOrCreate("feishu", "default", "ou_s2", "S2")).user;
+    await assert.rejects(
+      () => identity.setOsUser(u2.userId, { username: "norm2", uid: 1022, gid: 1022, homeDir: "/home/norm", managed: false }),
+      /已绑定/,
+    );
   } finally {
     await rm(dataDir, { recursive: true, force: true });
   }

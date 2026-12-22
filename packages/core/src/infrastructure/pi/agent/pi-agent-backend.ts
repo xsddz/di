@@ -383,6 +383,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
       throw backendError("runtime.invalidated", "Conversation scope ID 必须是 1 到 512 个字符。");
     }
     await this.userSpace.ensureHome(userId);
+    if (this.closed) throw backendError("backend.unavailable", "Agent Backend 已关闭。");
     if (workspaceDir !== this.userSpace.workspace(userId) || agentDir !== this.userSpace.agentDir(userId)) {
       throw backendError("runtime.invalidated", "用户 runtime 目录与当前 DI 用户空间不一致。");
     }
@@ -588,7 +589,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
     let promptVersion = "missing";
     try {
       const info = await stat(promptPath);
-      promptVersion = `${info.mtimeMs}:${info.size}`;
+      promptVersion = `${info.ino}:${info.mtimeMs}:${info.size}`;
     } catch {
       // 文件不存在保持 missing
     }
@@ -744,6 +745,11 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
         this.userQueues.delete(userId);
         if (this.retiredBindings.delete(userId) && !this.userRuntimes.has(userId)) {
           this.runtimeBindings.delete(userId);
+          const staleEntry = this.cache.get(userId);
+          if (staleEntry) {
+            this.cache.delete(userId);
+            void staleEntry.runtime.dispose().catch(() => undefined);
+          }
         }
       }
     });
@@ -1702,8 +1708,8 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
           summarize: options?.summarize ?? false,
           customInstructions: options?.customInstructions,
         });
-        if (result.cancelled) throw new Error("会话树切换已取消。");
         if (result.aborted) throw backendError("operation.aborted", "会话树切换已中止。");
+        if (result.cancelled) throw new Error("会话树切换已取消。");
         entry.lastAccess = Date.now();
         const model = session.model;
         if (!model) throw new Error("切换后的会话没有可用模型");
@@ -2011,11 +2017,11 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
     await Promise.all(keys.map((key) => this.invalidate(key)));
   }
 
-  /** 丢弃单个 runtime scope 缓存；若当前正在流式执行则标记为脏以便下轮安全重建。 */
+  /** 丢弃单个 runtime scope 缓存；若当前正在流式执行或仍有排队任务则标记为脏以便下轮安全重建。 */
   async invalidate(userId: string): Promise<void> {
     const entry = this.cache.get(userId);
     if (!entry) return;
-    if (this.activeOperations.has(userId) || this.session(entry).isStreaming) {
+    if (this.activeOperations.has(userId) || this.userQueues.has(userId) || this.session(entry).isStreaming) {
       entry.globalConfigVersion = "__dirty__";
       return;
     }

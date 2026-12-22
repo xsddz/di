@@ -339,12 +339,14 @@ export async function runTtySelect(config: TtySelectOptions): Promise<string> {
         stdin.off("close", onEnd);
         stdin.off("error", onError);
         process.off("SIGTERM", onSignal);
+        process.off("SIGINT", onSignal);
       };
       stdin.on("data", onData);
       stdin.once("end", onEnd);
       stdin.once("close", onEnd);
       stdin.once("error", onError);
       process.once("SIGTERM", onSignal);
+      process.once("SIGINT", onSignal);
     });
   } finally {
     if (rawEnabled) {

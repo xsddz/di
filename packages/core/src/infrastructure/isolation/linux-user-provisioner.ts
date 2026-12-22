@@ -37,7 +37,15 @@ function isInsideDir(baseDir: string, targetPath: string): boolean {
   return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
 }
 
-function defaultCommandExists(command: string): boolean {
+function resolveCommandPath(command: string): string | undefined {
+  if (isAbsolute(command)) {
+    try {
+      accessSync(command, constants.X_OK);
+      return command;
+    } catch {
+      return undefined;
+    }
+  }
   const pathDirs = [
     ...(process.env.PATH ? process.env.PATH.split(delimiter) : []),
     "/usr/local/sbin",
@@ -51,18 +59,24 @@ function defaultCommandExists(command: string): boolean {
   for (const dir of pathDirs) {
     if (!dir || seen.has(dir)) continue;
     seen.add(dir);
+    const full = join(dir, command);
     try {
-      accessSync(join(dir, command), constants.X_OK);
-      return true;
+      accessSync(full, constants.X_OK);
+      return full;
     } catch {
       // continue searching
     }
   }
-  return false;
+  return undefined;
+}
+
+function defaultCommandExists(command: string): boolean {
+  return resolveCommandPath(command) !== undefined;
 }
 
 function defaultRunCommand(command: string, args: string[]): CommandRunnerResult {
-  const result = spawnSync(command, args, { encoding: "utf8" });
+  const resolved = resolveCommandPath(command) ?? command;
+  const result = spawnSync(resolved, args, { encoding: "utf8" });
   if (result.error) {
     return { status: 127, stdout: "", stderr: result.error.message };
   }

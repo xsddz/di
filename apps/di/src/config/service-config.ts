@@ -246,16 +246,28 @@ function validateFile(value: unknown): ServiceFileShape {
   rejectUnknown(value.channels.feishu, FEISHU_KEYS, "service.json.channels.feishu");
   if (value.channels.feishu.instances === undefined) return value as ServiceFileShape;
   assertObject(value.channels.feishu.instances, "service.json.channels.feishu.instances");
-  const seenDefaultEnvOwners = new Map<string, string>();
+  const seenAppIdEnvOwners = new Map<string, string>();
+  const seenAppSecretEnvOwners = new Map<string, string>();
   for (const [id, instance] of Object.entries(value.channels.feishu.instances)) {
     validateFeishuInstanceName(id);
     const validated = validateInstance(instance, `service.json.channels.feishu.instances.${id}`);
-    const resolvedEnv = validated.appIdEnv ?? defaultFeishuEnvNames(id).appIdEnv;
-    const prevOwner = seenDefaultEnvOwners.get(resolvedEnv);
-    if (prevOwner && prevOwner !== id && !validated.appIdEnv) {
-      throw new Error(`飞书实例 ${prevOwner} 与 ${id} 的默认环境变量名冲突 (${resolvedEnv})，请为其中一个指定 --app-id-env / --app-secret-env 或改名。`);
+    const defaults = defaultFeishuEnvNames(id);
+    const resolvedAppIdEnv = validated.appIdEnv ?? defaults.appIdEnv;
+    const resolvedAppSecretEnv = validated.appSecretEnv ?? defaults.appSecretEnv;
+    const prevAppIdOwner = seenAppIdEnvOwners.get(resolvedAppIdEnv);
+    if (prevAppIdOwner && prevAppIdOwner !== id) {
+      throw new Error(
+        `飞书实例 ${prevAppIdOwner} 与 ${id} 的默认环境变量名冲突 (${resolvedAppIdEnv})，请为其中一个指定 --app-id-env / --app-secret-env 或改名。`,
+      );
     }
-    seenDefaultEnvOwners.set(resolvedEnv, id);
+    const prevSecretOwner = seenAppSecretEnvOwners.get(resolvedAppSecretEnv);
+    if (prevSecretOwner && prevSecretOwner !== id) {
+      throw new Error(
+        `飞书实例 ${prevSecretOwner} 与 ${id} 的默认环境变量名冲突 (${resolvedAppSecretEnv})，请为其中一个指定 --app-id-env / --app-secret-env 或改名。`,
+      );
+    }
+    seenAppIdEnvOwners.set(resolvedAppIdEnv, id);
+    seenAppSecretEnvOwners.set(resolvedAppSecretEnv, id);
   }
   return value as ServiceFileShape;
 }

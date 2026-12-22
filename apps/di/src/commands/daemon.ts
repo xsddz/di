@@ -36,8 +36,9 @@ function syncLoadedEnvToProcess(
 ): Set<string> {
   const nextSet = new Set(nextLoadedKeys);
   for (const key of previousApplied) {
-    if (!nextSet.has(key) && !(key in baseEnv)) {
-      delete process.env[key];
+    if (!nextSet.has(key)) {
+      if (key in baseEnv) process.env[key] = baseEnv[key];
+      else delete process.env[key];
     }
   }
   for (const key of nextLoadedKeys) {
@@ -71,7 +72,13 @@ async function stripEnvFileManagedKeys(
     return;
   }
   for (const [key, value] of Object.entries(parsed)) {
-    if (baseEnv[key] === value) {
+    const current = baseEnv[key];
+    if (current === undefined) continue;
+    if (
+      current === value ||
+      // systemd EnvironmentFile= 不会剥离行内 # 注释，兼容识别被其带入的原始行值
+      (current.startsWith(value) && /^\s+#/.test(current.slice(value.length)))
+    ) {
       delete baseEnv[key];
     }
   }

@@ -17,9 +17,9 @@ export function feishuConversationScope(
   const scoped = (id: string) => `${instanceId}\0${id}`;
   if (message.chatType === "p2p") return { kind: "direct", id: scoped(message.chatId) };
   if (options?.replyInThread) {
-    // 开启 replyInThread 时，首条群消息（messageId=om_root）与后续话题内回复（rootId=om_root）共享同一 thread scope，
-    // 避免首轮在 group scope、次轮在 thread scope 导致上下文割裂。
-    const anchor = message.rootId ?? (message.threadId ? message.threadId : message.messageId);
+    // 开启 replyInThread 时，首条群消息/话题根消息（messageId=om_root）与后续话题内回复（rootId=om_root）
+    // 统一锚定到根消息 ID，保证普通群与飞书话题群均无缝延续同一 thread scope。
+    const anchor = message.rootId ?? message.messageId ?? message.threadId;
     if (anchor) return { kind: "thread", id: scoped(anchor) };
   }
   const threadId = message.threadId ?? message.rootId;

@@ -7,8 +7,8 @@
  * - 跨进程感知：基于文件 stat 指纹（mtimeMs/size/ino）检测外部 CLI 变更并自动重新加载
  */
 import { randomBytes, randomUUID } from "node:crypto";
-import { chmod, mkdir, open, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
-import { dirname } from "node:path";
+import { chmod, lstat, mkdir, open, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
+import { dirname, isAbsolute, resolve } from "node:path";
 
 export interface OsUserBinding {
   username: string;
@@ -83,10 +83,14 @@ function normalizeOsBinding(osUser: OsUserBinding): OsUserBinding {
     throw new Error(`不允许绑定 root 组或无效 GID: ${osUser.gid}`);
   }
   const username = osUser.username.trim();
-  const homeDir = osUser.homeDir.trim();
-  if (!username || !homeDir) {
+  const rawHomeDir = osUser.homeDir.trim();
+  if (!username || !rawHomeDir) {
     throw new Error("Linux 用户名与家目录不能为空。");
   }
+  if (!isAbsolute(rawHomeDir)) {
+    throw new Error(`Linux 用户家目录必须是绝对路径: ${rawHomeDir}`);
+  }
+  const homeDir = resolve(rawHomeDir);
   return {
     username,
     uid: osUser.uid,
@@ -164,33 +168,49 @@ export class IdentityService {
     const lockPath = `${this.storePath}.lock`;
     const deadline = Date.now() + LOCK_TIMEOUT_MS;
     let handle: Awaited<ReturnType<typeof open>> | undefined;
+    let lockIno: number | undefined;
     while (!handle) {
       try {
         handle = await open(lockPath, "wx", 0o600);
         await handle.writeFile(`${process.pid}:${Date.now()}\n`, "utf8").catch(() => undefined);
+        lockIno = (await handle.stat().catch(() => undefined))?.ino;
       } catch (error) {
         const code = (error as NodeJS.ErrnoException | undefined)?.code;
         if (code !== "EEXIST") throw error;
-        try {
-          const info = await stat(lockPath);
-          if (Date.now() - info.mtimeMs > LOCK_STALE_MS) {
-            await unlink(lockPath).catch(() => undefined);
-            continue;
-          }
-        } catch {
-          continue;
-        }
         if (Date.now() >= deadline) {
           throw new Error(`等待用户身份文件锁超时 (${lockPath})。`);
         }
-        await new Promise((resolve) => setTimeout(resolve, 25));
+        try {
+          const info = await lstat(lockPath);
+          if (info.isSymbolicLink() || Date.now() - info.mtimeMs > LOCK_STALE_MS) {
+            // 先原子 rename 移走陈旧锁再 unlink，避免多进程并发误删刚创建的新锁
+            const staleTarget = `${lockPath}.stale.${randomUUID()}`;
+            await rename(lockPath, staleTarget)
+              .then(() => unlink(staleTarget).catch(() => undefined))
+              .catch(() => undefined);
+          }
+        } catch {
+          // 锁刚释放或无法访问，按统一退避等待后重试直到 deadline
+        }
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          throw new Error(`等待用户身份文件锁超时 (${lockPath})。`);
+        }
+        await new Promise((r) => setTimeout(r, Math.min(25, remaining)));
       }
     }
     try {
       return await operation();
     } finally {
       await handle.close().catch(() => undefined);
-      await unlink(lockPath).catch(() => undefined);
+      try {
+        const current = await lstat(lockPath);
+        if (lockIno === undefined || current.ino === lockIno) {
+          await unlink(lockPath).catch(() => undefined);
+        }
+      } catch {
+        // 锁已不存在
+      }
     }
   }
 

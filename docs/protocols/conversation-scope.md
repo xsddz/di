@@ -33,11 +33,11 @@ interface ConversationScope {
 - Backend 不得将原始 `scope.id` 直接作为磁盘路径，必须经由稳定哈希映射：
 
 ```text
-runtimeKey = userId:kind:sha256(kind + NUL + scopeId)
-sessionDir = {home}/.pi/agent/sessions/scopes/{kind}-{digest24}/
+digest24   = sha256(kind + NUL + scopeId).slice(0, 24)
+runtimeKey = userId:kind:{digest24}
 ```
 
-未提供 Scope 的兼容入口使用 `{home}/.pi/agent/sessions/`；一次性 CLI 任务必须使用独立临时 Scope（如 `direct:cli:<uuid>`），防止并发调用互相覆盖或串入聊天会话。
+各 Backend 须按 `{kind}-{digest24}` 划分彼此隔离的持久化会话目录（不得把原始渠道 ID 直接写入路径）；未提供 Scope 的兼容入口使用各自默认会话目录；一次性 CLI 任务必须使用独立临时 Scope（如 `direct:cli:<uuid>`），防止并发调用互相覆盖或串入聊天会话。
 
 ---
 

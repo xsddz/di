@@ -85,7 +85,17 @@ async function readBoundedFeishuResource(
   label: string,
   signal?: AbortSignal,
 ): Promise<Buffer> {
-  if (signal?.aborted) throw new Error("操作已取消。");
+  if (signal?.aborted) {
+    if (raw && typeof raw === "object" && typeof (raw as { getReadableStream?: unknown }).getReadableStream === "function") {
+      try {
+        const stream = (raw as { getReadableStream: () => NodeJS.ReadableStream & { destroy?: () => void } }).getReadableStream();
+        stream.destroy?.();
+      } catch {
+        // ignore
+      }
+    }
+    throw new Error("操作已取消。");
+  }
   if (Buffer.isBuffer(raw)) {
     if (raw.length > maxBytes) throw new Error(`附件 ${label} 超过 ${Math.floor(maxBytes / 1024 / 1024)} MiB 限制。`);
     return raw;
@@ -156,6 +166,7 @@ interface PendingAuthInput {
   messageId: string;
   kind: "secret" | "input";
   request: SecretInputRequest | RequestInputRequest;
+  revision: number;
   resolve(value: string): void;
   reject(error: Error): void;
   onSubmitted?: (card: SubmittedAuthCard) => void;
@@ -246,8 +257,11 @@ export class FeishuAdapter implements PlatformAdapter {
     return `[feishu:${this.options.instanceId}]`;
   }
 
+  private closed = false;
+
   async initialize(handler: PlatformMessageHandler): Promise<void> {
     this.channel.on("message", (message) => {
+      if (this.closed) return;
       // 立即归还事件控制权；耗时的模型调用在核心用户队列中运行
       void this.onMessage(message, handler).catch((error) => {
         console.error(`${this.logTag} 处理消息失败:`, error);
@@ -255,6 +269,7 @@ export class FeishuAdapter implements PlatformAdapter {
     });
 
     this.channel.on("cardAction", (event) => {
+      if (this.closed) return;
       // 回调需在 3 秒内确认，因此异步处理并原地更新卡片
       void this.onCardAction(event, handler).catch((error) => {
         console.error(`${this.logTag} 处理卡片操作失败:`, error);
@@ -449,7 +464,7 @@ export class FeishuAdapter implements PlatformAdapter {
 
     const submittedAuthCards: SubmittedAuthCard[] = [];
     const onSubmittedCard = (card: SubmittedAuthCard) => { submittedAuthCards.push(card); };
-    let result: OutgoingMessage;
+    let result!: OutgoingMessage;
     let failed = false;
     try {
       const incoming: IncomingMessage = mediaResources.length > 0
@@ -494,7 +509,11 @@ export class FeishuAdapter implements PlatformAdapter {
     } finally {
       if (cardMessageId) this.inflightCards.delete(cardMessageId);
       if (submittedAuthCards.length > 0) {
-        await this.finalizeSubmittedAuthCards(submittedAuthCards, !failed);
+        const authSucceeded =
+          !failed &&
+          result?.status?.state !== "error" &&
+          result?.title !== "命令执行失败";
+        await this.finalizeSubmittedAuthCards(submittedAuthCards, authSucceeded);
       }
     }
 
@@ -622,9 +641,11 @@ export class FeishuAdapter implements PlatformAdapter {
     }
     if (!action || !VALID_INTERACTION_ACTION.test(action) || interactionValue === undefined) return;
 
-    // 渠道级保护：点击「停止」绝不覆写已完成的回复卡片，且同时取消仍在进行的附件下载
+    // 渠道级保护：点击「停止」绝不覆写已完成回复卡，且仅对当前仍在途卡片放行（避免旧卡片误停新一轮对话）
     if (action === "chat.abort") {
-      this.inflightCards.get(event.messageId)?.abort();
+      const inflight = this.inflightCards.get(event.messageId);
+      if (!inflight) return;
+      inflight.abort();
       await handler({
         type: "interaction",
         platform: this.platform,
@@ -644,16 +665,22 @@ export class FeishuAdapter implements PlatformAdapter {
     let authProgressMessageId: string | undefined;
     let authProgressUpdater: ProgressUpdater | undefined;
     let authProgressCreating: Promise<void> | undefined;
+    let authProgressFlushed = false;
     let parentFrozenForAuth = false;
+    let parentFreezePromise: Promise<void> | undefined;
     const freezeParentForAuth = async () => {
-      if (parentFrozenForAuth) return;
-      parentFrozenForAuth = true;
-      await this.freezeCardSnapshot(event.messageId, "正在完成认证流程…");
+      if (!parentFreezePromise) {
+        parentFrozenForAuth = true;
+        parentFreezePromise = this.freezeCardSnapshot(event.messageId, "正在完成认证流程…");
+      }
+      await parentFreezePromise;
     };
     const progressUpdater = isAuthFlow
       ? {
           push: async (progress: OutgoingProgress) => {
+            if (authProgressFlushed) return;
             await freezeParentForAuth();
+            if (authProgressFlushed) return;
             if (!authProgressMessageId) {
               if (!authProgressCreating) {
                 authProgressCreating = (async () => {
@@ -670,9 +697,12 @@ export class FeishuAdapter implements PlatformAdapter {
               }
               await authProgressCreating;
             }
+            if (authProgressFlushed) return;
             await authProgressUpdater?.push(progress);
           },
           flush: async () => {
+            authProgressFlushed = true;
+            await parentFreezePromise?.catch(() => undefined);
             await authProgressCreating?.catch(() => undefined);
             await authProgressUpdater?.flush();
           },
@@ -734,6 +764,11 @@ export class FeishuAdapter implements PlatformAdapter {
     if (authCancelled) {
       if (action === "provider.save") {
         await this.freezeCardSnapshot(event.messageId, "供应商配置已保存");
+        const owner = ownerOpenId ?? event.operator.openId;
+        const activeKey = activeCardKey(conversationScope, owner);
+        if (this.activeInteractiveCards.get(activeKey)?.messageId === event.messageId) {
+          this.activeInteractiveCards.delete(activeKey);
+        }
       } else {
         await this.restoreCardSnapshot(event.messageId);
       }
@@ -899,6 +934,7 @@ export class FeishuAdapter implements PlatformAdapter {
         messageId: sent.messageId,
         kind,
         request,
+        revision: 0,
         resolve,
         reject,
         onSubmitted,
@@ -934,8 +970,21 @@ export class FeishuAdapter implements PlatformAdapter {
         (typeof raw?.action?.option === "string" ? raw.action.option : undefined) ??
         (typeof form?.auth_input === "string" ? form.auth_input : undefined);
     const value = rawValue?.trim();
-    // 纯空白输入直接拦截，不穿透到 !scopeEntry 分支误报「操作已过期」
-    if (!value) return true;
+    // 纯空白输入原地刷新卡片并递增按钮 revision，避免 LarkChannel 去重缓存吞掉后续合法提交
+    if (!value) {
+      pending.revision += 1;
+      const retryCard = pending.kind === "secret"
+        ? buildSecretInputCard(pending.request as SecretInputRequest, {
+            revision: pending.revision,
+            validationHint: "输入内容不能为空，请重新输入。",
+          })
+        : buildRequestInputCard(pending.request as RequestInputRequest, {
+            revision: pending.revision,
+            validationHint: "输入内容不能为空，请重新输入。",
+          });
+      void this.channel.updateCard(event.messageId, retryCard).catch(() => undefined);
+      return true;
+    }
 
     this.pendingAuthInputs.delete(event.operator.openId);
     clearTimeout(pending.timer);
@@ -1098,6 +1147,7 @@ export class FeishuAdapter implements PlatformAdapter {
   }
 
   async shutdown(): Promise<void> {
+    this.closed = true;
     for (const controller of this.inflightCards.values()) {
       controller.abort();
     }
@@ -1110,6 +1160,27 @@ export class FeishuAdapter implements PlatformAdapter {
     this.authSessionGenerations.clear();
     this.messageScopes.clear();
     this.activeInteractiveCards.clear();
-    await this.channel.disconnect();
+    await this.channel.disconnect().catch(() => undefined);
+    // LarkChannel.disconnect() 在连接未完成时会提前返回；强制关闭底层 WSClient 并释放内部定时器，防止泄漏僵尸重连
+    const internals = this.channel as unknown as {
+      rawWsClient?: { close?: (opts?: Record<string, unknown>) => void };
+      safety?: { dispose?: () => void };
+      removeAllListeners?: () => void;
+    };
+    try {
+      internals.removeAllListeners?.();
+    } catch {
+      // ignore
+    }
+    try {
+      internals.rawWsClient?.close?.({});
+    } catch {
+      // ignore
+    }
+    try {
+      internals.safety?.dispose?.();
+    } catch {
+      // ignore
+    }
   }
 }

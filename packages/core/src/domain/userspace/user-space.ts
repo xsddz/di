@@ -129,17 +129,59 @@ export class UserSpace {
     return resolve(this.globalDir(), "auth.json");
   }
 
-  /** 首次使用时创建家目录骨架 */
+  /** 首次使用时创建家目录骨架（拒绝家目录或子目录符号链接逃逸） */
   async ensureHome(userId: string): Promise<void> {
     if (this.driver) {
       await this.driver.ensureHome(userId);
       return;
     }
-    const agentDir = this.agentDir(userId);
-    await mkdir(agentDir, { recursive: true });
-    await Promise.all(AGENT_SUBDIRS.map((d) => mkdir(resolve(agentDir, d), { recursive: true })));
-    await mkdir(this.workspace(userId), { recursive: true });
-    await mkdir(this.inbox(userId), { recursive: true });
+    const homeDir = this.home(userId);
+    await mkdir(homeDir, { recursive: true });
+    const homeInfo = await lstat(homeDir);
+    if (homeInfo.isSymbolicLink() || !homeInfo.isDirectory()) {
+      throw new Error("用户家目录无效或包含符号链接。");
+    }
+    const homeReal = await realpath(homeDir);
+    const agentDir = await this.ensureSafeSubdir(homeReal, [".pi", "agent"]);
+    await Promise.all(AGENT_SUBDIRS.map((d) => this.ensureSafeSubdir(agentDir, [d])));
+    await this.ensureSafeSubdir(homeReal, ["workspace", "inbox"]);
+  }
+
+  /** 校验已有 workspace 目录本身非符号链接并返回规范路径（缺失时按 allowMissing 处理）。 */
+  private async resolveSafeWorkspaceDir(userId: string, createIfMissing: boolean): Promise<string | undefined> {
+    const homeDir = this.home(userId);
+    let homeInfo;
+    try {
+      homeInfo = await lstat(homeDir);
+    } catch (error) {
+      if (!createIfMissing && error instanceof Error && "code" in error && error.code === "ENOENT") {
+        return undefined;
+      }
+      throw error;
+    }
+    if (homeInfo.isSymbolicLink() || !homeInfo.isDirectory()) {
+      throw new Error("用户家目录包含符号链接，禁止访问。");
+    }
+    const homeReal = await realpath(homeDir);
+    if (createIfMissing) {
+      return this.ensureSafeSubdir(homeReal, ["workspace"]);
+    }
+    const workspacePath = resolve(homeReal, "workspace");
+    try {
+      const wsInfo = await lstat(workspacePath);
+      if (wsInfo.isSymbolicLink()) {
+        throw new Error("工作区目录是符号链接，禁止访问。");
+      }
+      if (!wsInfo.isDirectory()) {
+        throw new Error("工作区路径不是目录。");
+      }
+      return workspacePath;
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+        return undefined;
+      }
+      throw error;
+    }
   }
 
   /** 确保目录及其所有相对路径段均非符号链接且位于 rootReal 内。 */
@@ -344,7 +386,13 @@ export class UserSpace {
     if (this.driver) {
       return this.driver.listWorkspaceFiles(userId);
     }
-    const workspace = this.workspace(userId);
+    let workspace: string | undefined;
+    try {
+      workspace = await this.resolveSafeWorkspaceDir(userId, false);
+    } catch {
+      return [];
+    }
+    if (!workspace) return [];
     const files: Array<{ relativePath: string; size: number; modified: Date }> = [];
     let scanned = 0;
     const walk = async (directory: string): Promise<void> => {
@@ -360,6 +408,7 @@ export class UserSpace {
         if (entry.isSymbolicLink()) continue;
         if (entry.isDirectory()) {
           if (entry.name === ".git" || entry.name === "node_modules") continue;
+          scanned += 1;
           await walk(path);
         } else if (entry.isFile()) {
           scanned += 1;
@@ -391,7 +440,7 @@ export class UserSpace {
       return this.driver.resolveWorkspaceOutputPath(userId, relativePath);
     }
     if (!relativePath || isAbsolute(relativePath)) throw new Error("输出路径必须是工作区相对路径。");
-    const workspace = await realpath(this.workspace(userId));
+    const workspace = (await this.resolveSafeWorkspaceDir(userId, true))!;
     const requested = resolve(workspace, relativePath);
     if (requested !== workspace && !requested.startsWith(workspace + sep)) {
       throw new Error("输出路径超出工作区。");
@@ -418,7 +467,10 @@ export class UserSpace {
       return this.driver.readWorkspaceFile(userId, relativePath);
     }
     if (!relativePath || isAbsolute(relativePath)) throw new Error("文件路径必须是工作区相对路径。");
-    const workspace = await realpath(this.workspace(userId));
+    const workspace = await this.resolveSafeWorkspaceDir(userId, false);
+    if (!workspace) {
+      throw new Error(`工作区中找不到文件：${relativePath}`);
+    }
     const requested = resolve(workspace, relativePath);
     if (requested !== workspace && !requested.startsWith(workspace + sep)) {
       throw new Error("文件路径超出工作区。");

@@ -87,9 +87,11 @@ function quoteSystemdArg(arg: string): string {
 }
 
 function formatSystemdPathValue(pathValue: string, prefix = ""): string {
-  const escaped = escapeSystemdSpecifiers(pathValue);
-  if (/^[A-Za-z0-9_./:@=+-]+$/.test(escaped)) return `${prefix}${escaped}`;
-  return `${prefix}"${escaped.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"`;
+  if (/[\r\n]/.test(pathValue)) {
+    throw new Error(`systemd 路径不能包含换行符: ${pathValue}`);
+  }
+  // systemd 的 WorkingDirectory= 与 EnvironmentFile= 均不剥离外层双引号，直接原样传绝对路径并转义 % -> %%
+  return `${prefix}${escapeSystemdSpecifiers(pathValue)}`;
 }
 
 function defaultRunAsUser(env: NodeJS.ProcessEnv): string | undefined {

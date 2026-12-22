@@ -193,15 +193,23 @@ test("service config validates optional Feishu domain and env-file loader preser
   assert.equal(loaded.env.FEISHU_DEFAULT_APP_SECRET, "sec_file");
   assert.deepEqual(loaded.loadedKeys, ["FEISHU_DEFAULT_APP_SECRET"]);
 
-  // Colliding default Feishu env var prefixes (my-bot vs my_bot) must be rejected
+  // Colliding default Feishu env var prefixes (my-bot vs my_bot) must be rejected even when explicitly materialized
   await assert.rejects(
     loadServiceConfig({
       dataDir: await dataDirWithConfig({
         channels: {
           feishu: {
             instances: {
-              "my-bot": { enabled: true },
-              my_bot: { enabled: true },
+              "my-bot": {
+                enabled: true,
+                appIdEnv: "FEISHU_MY_BOT_APP_ID",
+                appSecretEnv: "FEISHU_MY_BOT_APP_SECRET",
+              },
+              my_bot: {
+                enabled: true,
+                appIdEnv: "FEISHU_MY_BOT_APP_ID",
+                appSecretEnv: "FEISHU_MY_BOT_APP_SECRET",
+              },
             },
           },
         },

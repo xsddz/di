@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { UserHomeFileBoundary, createUserHomeFileTools } from "../src/infrastructure/pi/agent/pi-user-home-tools.js";
+import { UserSpace } from "../src/index.js";
 
 test("user-home-scoped pi file tools retain the read/edit/write definitions", () => {
   const names = createUserHomeFileTools("/tmp/user-home", "/tmp/user-home/workspace").map((tool) => tool.name);
@@ -59,6 +60,26 @@ test("user home boundary blocks parent and symlink escapes", async () => {
     await assert.rejects(boundary.writable("escape/new.txt"), /符号链接/);
   } finally {
     await rm(home, { recursive: true, force: true });
+    await rm(outside, { recursive: true, force: true });
+  }
+});
+
+test("UserSpace blocks symlinked workspace root across read, output, list, and ensureHome", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "di-us-sym-"));
+  const outside = await mkdtemp(join(tmpdir(), "di-us-outside-"));
+  const userSpace = new UserSpace(dataDir);
+  try {
+    const userId = "u_sym";
+    await mkdir(userSpace.home(userId), { recursive: true });
+    await writeFile(join(outside, "secret.txt"), "top-secret", "utf8");
+    await symlink(outside, userSpace.workspace(userId));
+
+    await assert.rejects(() => userSpace.readWorkspaceFile(userId, "secret.txt"), /符号链接/);
+    await assert.rejects(() => userSpace.resolveWorkspaceOutputPath(userId, "out.html"), /符号链接/);
+    await assert.rejects(() => userSpace.ensureHome(userId), /符号链接/);
+    assert.deepEqual(await userSpace.listWorkspaceFiles(userId), []);
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
     await rm(outside, { recursive: true, force: true });
   }
 });

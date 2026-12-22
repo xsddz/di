@@ -36,7 +36,7 @@ di（apps/di · 唯一应用与单文件入口）
     │   ├── sdk/       唯一 @earendil-works/* 防腐蚀适配层
     │   ├── config/    PiConfigService（全局+用户合并）· PiCredentialStore · GlobalProviderProxy
     │   ├── agent/     PiAgentBackend · PiUserAgentRuntime · UserHome 文件工具
-    │   └── worker/    OsUserAgentBackend · PiWorkerHost（NDJSON RPC）
+    │   └── worker/    OsUserAgentBackend · runPiWorker（NDJSON RPC）
     ├── isolation/     LinuxUserProvisioner（useradd / groupadd / setpriv）
     └── openai-compatible/   非产品化参考 Backend（用于验证 Core 解耦与迁移协议）
 ```

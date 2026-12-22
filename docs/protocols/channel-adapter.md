@@ -41,7 +41,7 @@
 |------|-----------|
 | 身份 | `platform + channelInstanceId + platformUserId → internal userId`；首次账号初始化与应用内名称唯一性 |
 | 用户空间 | 初始化后创建不可变 userId 对应的家目录和配置隔离 |
-| 会话 | pi AgentSession 创建、缓存、持久化、消息串行 |
+| 会话 | `AgentBackend` / `UserAgentRuntime` 调度、持久化与消息串行 |
 | 命令 | 命令解析、鉴权、执行、结果结构化 |
 | 模型 | 可用模型、认证校验、动态切换、持久化默认模型 |
 | 交互动作 | `model.select` 等稳定动作的业务执行 |
@@ -95,6 +95,7 @@ interface IncomingAttachmentMessage {
   channelInstanceId: string;
   platformUserId: string;
   displayName?: string;
+  conversationScope?: ConversationScope;
   text?: string;
   attachments: IncomingAttachment[];
 }
@@ -114,7 +115,7 @@ v1 规则：
 - core 不接受渠道提供的任意服务器路径；
 - core 重新校验数量、大小、base64 长度、图片 MIME 和文件签名；
 - core 规范化文件名并写入当前内部用户的 `workspace/inbox/`；
-- 图片同时作为 pi 原生 image 输入；普通文件由模型按工作区安全路径使用工具读取；
+- 图片同时经 `AgentBackend` 的 `BackendImageInput` 传入模型；普通文件由模型按工作区安全路径使用工具读取；
 - 当前限制为最多 5 个、单个 20 MiB、总计 30 MiB；
 - 更大文件或流式文件传输需要未来协议版本，不应扩大 base64 v1 上限。
 
@@ -127,6 +128,7 @@ interface IncomingInteraction {
   channelInstanceId: string;
   platformUserId: string;
   displayName?: string;
+  conversationScope?: ConversationScope;
   action: string;
   value: string;
 }
@@ -182,15 +184,13 @@ interface OutgoingAttachment {
 - `toggles`：独立布尔开关列表（如 `/settings` 勾选器）；
 - `item_list`：异构状态对象列表（每行按状态展示行内操作按钮，底部可附接入选择器，用于 `/provider`）。
 
-渠道映射建议：
+渠道降级与映射原则（各具体渠道的原生控件映射见 `docs/implementations/`）：
 
-| 渠道 | `picker` / `multi_picker` | `confirmation` / `actions` | `toggles` / `item_list` |
+| 渠道能力等级 | `picker` / `multi_picker` | `confirmation` / `actions` | `toggles` / `item_list` |
 |------|--------|--------------|--------------|
-| 飞书 | Card 2.0 `select_static` / `multi_select_static` | Card 2.0 按钮组与原生二次确认框（`card.action.trigger`） | Card 2.0 `checker` / `column_set` 行内按钮 |
-| Slack | Block Kit `static_select` / `multi_static_select` | Block Kit actions 按钮 | Block Kit checkboxes / section + accessory |
-| Discord | String Select Menu | Buttons | Buttons / Select 降级 |
-| CLI | 打印 `fallbackText` 编号列表，命令参数或交互式 stdin 选择 | 交互终端显式 y/n 并结构化回传；非交互模式不得自动确认 | 输出 `fallbackText` 文本清单 |
-| 不支持交互的平台 | 输出 `fallbackText`，由后续文本消息完成选择 | 输出 `fallbackText`，不得自动执行有副作用的操作 | 输出 `fallbackText` |
+| 富交互卡片渠道（如飞书 / Slack / Web） | 原生单选 / 多选下拉控件 | 原生按钮组与二次确认弹窗 | 原生勾选器 / 行内上下文操作按钮 |
+| 交互式命令行（CLI） | 输出 `fallbackText` 编号列表，由命令参数完成 | 显式参数确认；非交互模式不得自动确认 | 输出 `fallbackText` 文本清单 |
+| 纯文本渠道 | 输出 `fallbackText`，由后续文本消息完成选择 | 输出 `fallbackText`，不得自动执行有副作用的操作 | 输出 `fallbackText` |
 
 `confirmation` 规则：
 
@@ -313,7 +313,7 @@ interface PlatformCapabilities {
 平台原始事件
   → Adapter 解析/去重
   → IncomingTextMessage
-  → PiService.handleChannelMessage()
+  → CoreService.handleChannelMessage()
   → 身份映射
   → CommandService 或 AgentBackend
   → OutgoingMessage
@@ -327,7 +327,7 @@ interface PlatformCapabilities {
   → 平台回调
   → Adapter 提取 action/value
   → IncomingInteraction
-  → PiService.handleInteraction()
+  → CoreService.handleInteraction()
   → 核心业务执行
   → OutgoingMessage
   → Adapter 原地更新或发送结果

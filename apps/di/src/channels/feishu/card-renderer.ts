@@ -29,6 +29,10 @@ export interface BuildAuthCardOptions {
   statusNote?: string;
   submitLabel?: string;
   cancelLabel?: string;
+  /** 认证卡原地刷新时的递增修订号，避免空提交等重试命中 SDK 去重缓存。 */
+  revision?: number;
+  /** 可选校验提示（如输入为空时的红字提示）。 */
+  validationHint?: string;
 }
 
 /** 判断消息是否包含仍处于可操作态的交互控件（用于决定是否需要在后续对话时自动置灰）。 */
@@ -746,6 +750,7 @@ export function buildFeishuCard(
 export function buildSecretInputCard(request: SecretInputRequest, options?: BuildAuthCardOptions): object {
   const isDisabled = Boolean(options?.disabled);
   const titleText = options?.statusNote ? `${request.title} · ${options.statusNote}` : request.title;
+  const submitButtonName = options?.revision ? `di_secret_submit_${options.revision}` : "di_secret_submit";
   return {
     schema: "2.0",
     config: {
@@ -772,6 +777,19 @@ export function buildSecretInputCard(request: SecretInputRequest, options?: Buil
           content: `${escapeInline(request.message)}\n\n> 输入内容仅用于本次认证，不会进入聊天消息或 Agent 上下文。`,
           text_size: "normal",
         },
+        ...(options?.validationHint
+          ? [
+              {
+                tag: "div",
+                text: {
+                  tag: "plain_text",
+                  content: options.validationHint,
+                  text_size: "notation",
+                  text_color: "red",
+                },
+              },
+            ]
+          : []),
         {
           tag: "form",
           name: "di_secret_form",
@@ -798,7 +816,7 @@ export function buildSecretInputCard(request: SecretInputRequest, options?: Buil
             },
             {
               tag: "button",
-              name: "di_secret_submit",
+              name: submitButtonName,
               text: { tag: "plain_text", content: options?.submitLabel || "保存并登录" },
               type: "primary_filled",
               width: "fill",
@@ -836,13 +854,14 @@ export function buildSecretInputCard(request: SecretInputRequest, options?: Buil
 export function buildRequestInputCard(request: RequestInputRequest, options?: BuildAuthCardOptions): object {
   const isDisabled = Boolean(options?.disabled);
   const titleText = options?.statusNote ? `${request.title} · ${options.statusNote}` : request.title;
+  const submitButtonName = options?.revision ? `di_auth_input_submit_${options.revision}` : "di_auth_input_submit";
   const selectOptions = (request.options ?? []).slice(0, 100);
   const inputElement = request.type === "select"
     ? (selectOptions.length > 0
         ? {
             tag: "select_static",
             element_id: "di_auth_select",
-            name: "auth_input",
+            name: options?.revision ? `auth_input_${options.revision}` : "auth_input",
             width: "fill",
             placeholder: { tag: "plain_text", content: (request.placeholder || "请选择").slice(0, 100) },
             options: selectOptions.map((option) => ({
@@ -883,7 +902,7 @@ export function buildRequestInputCard(request: RequestInputRequest, options?: Bu
           },
           {
             tag: "button",
-            name: "di_auth_input_submit",
+            name: submitButtonName,
             text: { tag: "plain_text", content: options?.submitLabel || "提交" },
             type: "primary_filled",
             width: "fill",
@@ -919,6 +938,19 @@ export function buildRequestInputCard(request: RequestInputRequest, options?: Bu
             text_color: "grey",
           },
         },
+        ...(options?.validationHint
+          ? [
+              {
+                tag: "div",
+                text: {
+                  tag: "plain_text",
+                  content: options.validationHint,
+                  text_size: "notation",
+                  text_color: "red",
+                },
+              },
+            ]
+          : []),
         {
           tag: "markdown",
           content: `${escapeInline(request.message)}\n\n> 此输入只用于当前认证流程，不会作为聊天消息发送。`,
