@@ -6,7 +6,8 @@
 
 - 出站：`OutgoingMessage.interaction`
 - 入站：`IncomingInteraction`
-- Core 分发：`PiService.handleInteraction()`
+- Core 分发：`CoreService.handleInteraction()`（`PiService` 继承）
+- 渠道侧实现映射：[飞书渠道实现](../implementations/channel-feishu.md)、[CLI 渠道实现](../implementations/channel-cli.md)
 
 ## 一、通用结构
 

@@ -30,7 +30,7 @@ Agent Backend 负责：
 
 Agent Backend 不负责：
 
-- 管理员运维命令；活动 runtime 的跨用户查询、abort 和 invalidate 由独立 `RuntimeAdministration` Port 表达；
+- 管理员运维命令；活动 runtime 的跨用户查询、abort 和 invalidate 由独立 [RuntimeAdministration](./administration.md) Port 表达；
 - 渠道 SDK、卡片、回复关联和附件上传下载；
 - 平台身份映射；
 - 用户 home 的平台级授权策略；
@@ -396,3 +396,9 @@ Provider 配置继续由 Provider Management 管理；API Key/OAuth 必须在目
 - 部分未来 Provider 原始异常仍可能安全归入 `backend.unknown`。
 
 因此当前可描述为“Agent Backend 核心可替换性已经由第二实现、共享符合性套件和有界数据迁移闭环验证；增强能力按 capability 降级”。
+
+## 十六、模块实现
+
+- **默认产品实现（pi 1.10.0）**：[pi Agent Backend 实现](../implementations/pi-backend.md)
+- **Linux 多进程隔离代理**：[Linux `os-user` 隔离实现](../implementations/os-user-isolation.md)
+- **非 pi 参考验证实现**：[OpenAI-compatible 参考实现](../implementations/openai-compatible-backend.md)

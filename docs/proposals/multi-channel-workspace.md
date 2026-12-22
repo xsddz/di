@@ -1,8 +1,8 @@
-# 多渠道统一用户工作台（Gateway API · Web · App）
+# 演进草案：多渠道统一用户工作台（Gateway API · Web · App）
 
 本文定义 DI 在「一个 Linux / DI 用户 ↔ 多个接入渠道」模型下的演进方案：无论用户通过**飞书、终端 `di ask`、Web 浏览器还是移动端 App** 接入，只要登录或绑定为同一个 DI 用户，进入的就是同一个系统用户工作台（同一个 `userId`、同一个 `os-user` 降权 Worker、同一份家目录与配置）。
 
-> **当前状态**：规划与设计方案（未实现代码）。当前已落地的渠道为飞书与终端 `di ask`（见 [功能与安全边界矩阵](../feature-status.md)）。
+> **当前状态**：未实现的设计草案（Proposal）。当前已落地的渠道为飞书与终端 `di ask`（见 [功能与安全边界矩阵](../feature-status.md)）。
 
 ---
 
@@ -24,8 +24,8 @@ App / 桌面客户端 (HTTP + SSE) ──┘                                  �
 核心设计约束：
 
 1. **后端单一化**：Web 端与 App 端共用一套标准 **Gateway API（HTTP + SSE）**，作为 `di daemon` 的可选接入面直接调用 `CoreService`，不维护平行业务逻辑。
-2. **协议复用**：对话流式进度（`OutgoingProgress`）、结构化交互（`picker` / `confirmation` / `actions`）与独立秘密输入控制面（`requestSecret` / `requestInput`）完全复用现有稳定协议（见 [结构化交互协议](../protocols/interaction.md) 与 [认证输入控制面](../protocols/secret-input.md)）。
-3. **隔离不降级**：Web/App 的文件浏览、上传下载、对话与命令执行全部继续经由目标用户 UID 的 `di _worker` 完成；控制面不直接以 `root` 读写用户家目录，全局 `auth.json` 永不暴露。
+2. **协议复用**：对话流式进度（`OutgoingProgress`）、结构化交互（`picker` / `multi_picker` / `confirmation` / `actions` / `toggles` / `item_list`）与独立秘密输入控制面（`requestSecret` / `requestInput`）完全复用既有稳定协议（[渠道适配协议](../protocols/channel-adapter.md)、[结构化交互协议](../protocols/interaction.md)、[认证输入控制面](../protocols/secret-input.md)）。
+3. **隔离不降级**：Web/App 的文件浏览、上传下载、对话与命令执行全部继续经由 `UserSpaceDriver` 在目标用户 UID 的 `di _worker` 完成；控制面不以 `root` 读写用户家目录，全局 `auth.json` 永不暴露。
 
 ---
 
@@ -67,7 +67,7 @@ App / 桌面客户端 (HTTP + SSE) ──┘                                  �
 | `GET /api/v1/threads` | 列出当前用户的会话线程（支持按 `web` / `feishu` / `cli` 筛选） |
 | `POST /api/v1/threads` | 创建新的独立 Web/App 对话线程（映射为 `ConversationScope { kind: "direct", id: "web:<threadId>" }`） |
 | `GET /api/v1/threads/:id/messages` | 分页拉取指定线程历史消息（用于页面刷新与多端同步回放） |
-| `POST /api/v1/threads/:id/messages` | 发送文本/附件并建立 **SSE** 事件流：持续推送 `progress`（正文、工具执行阶段、深度思考状态）、`auth_request`（`requestSecret`/`requestInput` 弹窗事件）与最终 `result`（`OutgoingMessage`） |
+| `POST /api/v1/threads/:id/messages` | 发送文本/附件并建立 **SSE** 事件流：持续推送 `progress`、`auth_request`（`requestSecret`/`requestInput` 弹窗事件）与最终 `result`（`OutgoingMessage`） |
 | `POST /api/v1/threads/:id/abort` | 立即中止当前线程的生成或命令执行 |
 | `POST /api/v1/threads/:id/interactions` | 回传结构化交互 `{ action, value }`，直接转发 `CoreService.handleInteraction()` |
 | `POST /api/v1/auth-inputs/:requestId` | 提交或取消进行中的 `requestSecret` / `requestInput`（经独立控制面消费，不进入消息历史或日志） |
@@ -85,7 +85,7 @@ App / 桌面客户端 (HTTP + SSE) ──┘                                  �
 
 ## 四、跨端会话协同语义
 
-沿用 [Conversation Scope](./conversation-scope.md) 的隔离底线，同时改善多端体验：
+沿用 [会话范围协议](../protocols/conversation-scope.md) 的隔离底线，同时改善多端体验：
 
 - **100% 共享（跨渠道实时一致）**：用户 `workspace/` 文件、个人模型与默认设置（`settings.json`）、个人供应商与凭据（`auth.json`）、Skills / Prompt Templates / Extensions。
 - **按线程独立隔离**：
@@ -97,14 +97,6 @@ App / 桌面客户端 (HTTP + SSE) ──┘                                  �
 
 ## 五、分阶段落地路线
 
-1. **阶段 1 · Gateway API 底座**
-   - 在 `service.json` 增加 `gateway` 配置段（默认关闭，仅监听本机）；
-   - 实现 HTTP + SSE Gateway、飞书 `/web` 一次性免密登录 Ticket 与 Session/Token 鉴权；
-   - 补齐线程列表、历史消息回放、SSE 流式对话、交互回传与工作区文件接口的集成测试。
-2. **阶段 2 · 内置轻量 Web 工作台**
-   - 随 `di` 分发极简静态 Web UI（零额外运行时依赖）；
-   - 提供多会话侧栏、流式问答（带工具调用折叠与停止按钮）、原生渲染 `picker`/`confirmation`/`actions`、工作区文件树预览与上传下载、个人模型与设置面板。
-3. **阶段 3 · App / 桌面客户端延伸**
-   - 直接复用阶段 1 的 Gateway API 与 Refresh Token 鉴权；
-   - 优先支持移动端响应式 / PWA，后续接入原生 iOS/Android 或桌面客户端无需重写服务端；
-   - 补齐可视化会话分支树（`/tree`）与工作区终端输出视图。
+1. **阶段 1 · Gateway API 底座**：`service.json` 增加 `gateway` 配置段（默认关闭、仅监听本机）；实现 HTTP + SSE Gateway、飞书 `/web` 一次性免密登录 Ticket 与 Session/Token 鉴权及集成测试。
+2. **阶段 2 · 内置轻量 Web 工作台**：随 `di` 分发零额外运行时依赖的静态 Web UI，提供多会话侧栏、流式问答、6 类交互控件原生渲染、工作区文件树与个人模型/设置面板。
+3. **阶段 3 · App / 桌面客户端延伸**：复用阶段 1 Gateway API 与 Refresh Token，优先响应式 / PWA，补齐可视化会话分支树与终端视图。

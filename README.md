@@ -78,7 +78,7 @@ di ask '!pwd'
 | `os-user`（Linux 推荐） | 多人共用单台 Linux 服务器 | Linux 内核级 `0700` 家目录与 UID/GID 隔离 + 全局 API Key 零暴露代理；仍共享宿主机内核、网络与 `/tmp` |
 | `none`（默认轻量 / macOS） | 个人或受信小团队 | `read/edit/write` 限制在用户 Home 内；Shell 与 Extension 继承 daemon 宿主权限 |
 
-详见 [功能与安全边界矩阵](./docs/feature-status.md#五安全边界与长期演进) 与 [Linux 系统用户隔离](./docs/concepts/os-user-isolation.md)。
+详见 [功能与安全边界矩阵](./docs/feature-status.md#五安全边界与长期演进) 与 [Linux 系统用户隔离实现](./docs/implementations/os-user-isolation.md)。
 
 ## 源码开发与构建
 
@@ -94,14 +94,12 @@ pnpm test:binary        # 编译并运行单文件烟雾测试
 
 ## 文档
 
-| 文档 | 内容 |
-|---|---|
-| [部署与运维指南](./docs/deployment.md) | 一键安装、分步配置、多机器人、Linux `os-user` 隔离与排障 |
-| [CLI 使用指南](./docs/cli.md) | `di ask` 一次性任务、Session 语义与常用管理命令 |
-| [架构总览](./docs/architecture.md) | 分层设计、身份与家目录模型、配置优先级与模块结构 |
-| [功能与安全边界矩阵](./docs/feature-status.md) | 当前已实现、部分实现与长期演进范围 |
-| [Linux 系统用户隔离](./docs/concepts/os-user-isolation.md) | `os-user` 控制面、降权 Worker 与零密钥流式代理机制 |
-| [Conversation Scope](./docs/concepts/conversation-scope.md) | 私聊、群聊与话题隔离机制 |
-| [协议文档](./docs/protocols/README.md) | PlatformAdapter、AgentBackend、Provider 与运维稳定契约 |
-| [pi 1.10.0 集成映射](./docs/integrations/pi.md) | pi SDK 映射、防腐蚀层与升级清单 |
-| [配置样例](./docs/service-config.example.json) | `service.json` 字段参考 |
+完整协议驱动导航与「协议 ↔ 模块实现」矩阵见 [文档总导航](./docs/README.md)：
+
+| 分层 | 文档 | 内容 |
+|---|---|---|
+| 入口 | [架构总览](./docs/architecture.md) · [功能与安全边界矩阵](./docs/feature-status.md) | 分层原则、身份与空间模型、已实现能力与安全边界 |
+| 协议（What） | [协议总览](./docs/protocols/README.md) | `PlatformAdapter`、交互、认证输入、Conversation Scope、`AgentBackend`、Provider、管理运维与 IPC 稳定契约 |
+| 实现（How） | [Core](./docs/implementations/core.md) · [pi 后端](./docs/implementations/pi-backend.md) · [Linux `os-user`](./docs/implementations/os-user-isolation.md) · [飞书](./docs/implementations/channel-feishu.md) · [CLI](./docs/implementations/channel-cli.md) | 各模块如何实现协议、SDK 防腐蚀层与测试守护 |
+| 运维 | [部署与运维指南](./docs/deployment.md) · [CLI 使用指南](./docs/cli.md) · [配置样例](./docs/service-config.example.json) | 一键安装、多机器人配置、日常运维与 `di` 全量命令参考 |
+| 草案 | [多渠道统一用户工作台](./docs/proposals/multi-channel-workspace.md) | Gateway API、Web 与 App 多端共用同一用户空间的演进设计 |

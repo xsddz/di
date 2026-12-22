@@ -52,7 +52,7 @@ di（apps/di · 唯一应用与单文件入口）
 - `identities` 以 `(platform, channelInstanceId, platformUserId)` 唯一绑定到 `userId`；
 - 飞书成员首次在某个机器人实例中发送 `/init <账号名>` 完成初始化，`accountName` 在该实例内唯一，不直接作为磁盘路径；
 - 管理员可通过 `di admin user rename / unbind / merge / bind-os / add-os / enable / disable` 管理用户生命周期；
-- 同一用户在不同私聊、群聊与话题下的会话、队列与 `/abort` 按 `user + ConversationScope` 严格隔离，详见 [Conversation Scope](./concepts/conversation-scope.md)。
+- 同一用户在不同私聊、群聊与话题下的会话、队列与 `/abort` 按 `user + ConversationScope` 严格隔离，详见 [会话范围协议](./protocols/conversation-scope.md)。
 
 ### 2. 两种运行隔离模式
 
@@ -64,7 +64,7 @@ DI 始终保持「家目录即用户的世界边界」（`.pi/agent/` + `workspa
 - **Linux 系统用户隔离模式（`isolation.mode = "os-user"`，Linux 推荐）**：
   - 每个 DI 用户自动映射为独立、锁定密码的 Linux 系统用户与 `0700` 家目录（默认 `/home/di_<shortId>`）；
   - 控制面 `di daemon` 仅负责渠道通信、身份调度与本地代理；每用户所有 Agent 对话、文件读写、Shell 与 Extension 均运行在经 `setpriv --reuid --regid --clear-groups --no-new-privs` 降权的独立 `di _worker` 子进程中；
-  - 全局 API Key 仅由控制面 `GlobalProviderProxy`（`127.0.0.1`）流式注入，永不进入用户进程。详见 [Linux 系统用户隔离](./concepts/os-user-isolation.md)。
+  - 全局 API Key 仅由控制面 `GlobalProviderProxy`（`127.0.0.1`）流式注入，永不进入用户进程。详见 [Linux 系统用户隔离实现](./implementations/os-user-isolation.md)。
 
 ---
 
@@ -91,9 +91,9 @@ DI 始终保持「家目录即用户的世界边界」（`.pi/agent/` + `workspa
 
 ## 五、文档真源优先级
 
-如各文档描述存在差异，按以下优先级裁决：
+完整协议与模块实现映射矩阵见 [文档总导航](./README.md)。如各文档描述存在差异，按以下优先级裁决：
 
 1. 代码与自动化测试（`packages/core/test/`、`apps/di/test/`）
 2. 稳定契约（[docs/protocols/](./protocols/README.md)）
 3. 权威状态与安全边界（[docs/feature-status.md](./feature-status.md)）
-4. 架构、概念与操作指南（本文、[docs/deployment.md](./deployment.md)、[docs/cli.md](./cli.md)、[docs/integrations/pi.md](./integrations/pi.md)）
+4. 模块实现与操作指南（[docs/implementations/](./README.md#2-实现层docsimplementations--how)、[docs/deployment.md](./deployment.md)、[docs/cli.md](./cli.md)）

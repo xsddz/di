@@ -67,45 +67,17 @@ interface PlatformRequestContext {
 9. Core 必须对认证异常脱敏，避免 provider 错误包含用户输入。
 10. JavaScript 不能保证字符串内存物理擦除；实现必须尽快解除引用，且不得复制到长期对象。
 
-## 四、飞书实现
+## 四、认证语义
 
-飞书使用 Card 2.0：
-
-- 根级 `form`；
-- `input_type: "password"`；
-- `required: true`；
-- submit button 使用 `form_action_type: "submit"`；
-- 取消按钮使用普通 callback；
-- `update_multi: false`；
-- 仅在 p2p 消息/回调上下文发起。
-
-LarkChannel 1.73.0 的标准 `CardActionEvent` 未包含 `form_value`，因此 Adapter 开启 `includeRawEvent`，只在 `onCardAction()` 内提取 `raw.action.form_value.secret`。raw event 不传入 Core、不保存且不记录。
-
-提交路径：
-
-```text
-password form_value.secret
-→ PlatformRequestContext.requestSecret()
-
-select option / text form / manual code form
-→ PlatformRequestContext.requestInput()
-
-→ pi AuthInteraction.prompt()
-→ ModelRuntime.login()
-```
-
-飞书 Adapter 使用统一 pending auth-input 状态机，绑定 open_id 和卡片 message_id，并执行替换、超时、取消、单次消费和 shutdown 清理。
-
-## 五、认证语义
-
-- API Key provider 优先使用 pi `ModelRuntime.login(..., "api_key")`，DI 不自行写 `auth.json`。
-- OAuth 流程中的 `secret` prompt 也可复用同一控制面。
+- 渠道侧实现映射详见 [飞书渠道实现](../implementations/channel-feishu.md) 与 [CLI 渠道实现](../implementations/channel-cli.md)。
+- API Key provider 优先使用底层认证端口 `login(..., "api_key")`，DI 不自行拼装明文凭据。
+- OAuth 流程中的 `secret` prompt 复用同一 `requestSecret()` 控制面。
 - `select` 只有单一选项时可自动选择；多选项通过 `requestInput(type="select")`。
 - `text` 和 `manual_code` 不自动视为 secret，通过普通文本认证表单续接，但仍不进入聊天历史。
 - 不支持 `requestInput` 的渠道必须明确拒绝多步认证；不得等待下一条普通聊天消息补值。
 - 不具备 Secret Input 能力的渠道必须提示使用可信 CLI 或一次性 HTTPS 页面，不能要求用户发送普通消息。
 
-## 六、失败语义
+## 五、失败语义
 
 建议稳定消息：
 
@@ -120,7 +92,7 @@ provider.auth.failed
 
 用户可见错误必须脱敏；日志只允许记录用户内部 ID、provider ID、错误分类和 request/trace ID。
 
-## 七、符合性检查
+## 六、符合性检查
 
 - API Key 不出现在 `IncomingMessage`、命令字符串或 session JSONL；
 - 非发起用户不能提交；

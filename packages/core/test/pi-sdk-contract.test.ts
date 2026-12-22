@@ -1,5 +1,5 @@
 /**
- * pi SDK 升级回归契约测试（覆盖 docs/integrations/pi.md §7 升级影响矩阵）。
+ * pi SDK 升级回归契约测试（覆盖 docs/implementations/pi-backend.md 升级清单）。
  * 未来升级 @earendil-works/pi-* 版本时，运行本测试即可快速验证全部关键耦合点。
  */
 import assert from "node:assert/strict";

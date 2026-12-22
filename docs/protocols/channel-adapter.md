@@ -1,6 +1,8 @@
 # 渠道适配协议（PlatformAdapter v1）
 
-本文档定义核心服务与 CLI、飞书、Slack、Discord、桌面端等渠道之间的稳定边界。CLI 可以是进程内、按调用启动的内置 Adapter；远程渠道通常由 daemon 装载。实现一个渠道时，应以本文和 `packages/core/src/ports/platform/types.ts` 为准。具体 action、value schema、确认和重放规则见[结构化交互协议](./interaction.md)；认证秘密输入见[Secret Input 协议](./secret-input.md)；Conversation Scope 的运行机制和命令语义见[会话范围说明](../concepts/conversation-scope.md)。
+本文档定义核心服务与任意外部渠道（飞书、CLI、Slack、Discord、Web 等）之间的稳定边界。具体渠道如何映射与落地本协议，见 [飞书渠道实现](../implementations/channel-feishu.md) 与 [CLI 渠道实现](../implementations/channel-cli.md)。
+
+关联契约：[结构化交互协议](./interaction.md) · [认证输入控制面](./secret-input.md) · [会话范围协议](./conversation-scope.md)。代码真源：`packages/core/src/ports/platform/types.ts`。
 
 ## 一、目标
 
@@ -31,13 +33,7 @@
 | 媒体 | 平台文件 key、上传下载、大小限制（启用时） |
 | 平台错误 | 权限、限流、格式错误分类和平台级重试 |
 
-飞书相关代码只能位于：
-
-```text
-apps/di/src/channels/feishu/
-```
-
-`packages/core` 禁止依赖 `@larksuiteoapi/node-sdk` 或出现飞书 message_id、card schema 等类型。
+`packages/core` 禁止依赖任何平台 SDK 或出现平台专属 ID/卡片 schema 类型。所有渠道专属实现必须隔离在 `apps/di/src/channels/<platform>/` 目录内。
 
 ### 2.2 核心职责
 
@@ -281,21 +277,7 @@ interface PlatformCapabilities {
 }
 ```
 
-当前飞书声明：
-
-```ts
-{
-  secretInput: true,
-  requestInput: ["select", "text", "manual_code"],
-  reply: true,
-  update: true,
-  richMessage: true,
-  interactions: ["picker", "multi_picker", "confirmation", "actions", "toggles", "item_list"],
-  streaming: true,
-  files: { receive: true, send: true },
-  images: { receive: true, send: true },
-}
-```
+各渠道的具体能力声明见各自实现文档（[飞书渠道实现](../implementations/channel-feishu.md) / [CLI 渠道实现](../implementations/channel-cli.md)）。
 
 `secretInput` 和 `requestInput` 只有在渠道实现了独立临时控制面、用户绑定、超时、取消、重放防护和日志隔离时才能声明；控件本身不足以满足要求。认证 prompt 的返回值不得成为普通 `IncomingInteraction`。`streaming` 只有在渠道实现了增量快照更新和节流时才能声明为 `true`。单纯“占位卡片 + 最终整卡更新”仍应声明为 `false`。
 
@@ -353,59 +335,35 @@ interface PlatformCapabilities {
 
 ---
 
-## 六、飞书符合性说明
+## 六、现有实现与渠道装载
 
-当前飞书自闭环实现：
+### 6.1 已有渠道实现
 
-| 能力 | 位置 |
-|------|------|
-| SDK、WS、重连、去重 | `feishu-adapter.ts` |
-| 私聊与群聊/话题消息解析、群策略过滤（`mention`/`disabled`/`open`）与身份提取 | `feishu-adapter.ts` / `feishu-policy.ts` |
-| `im.v1.messageResource.get` 附件下载、流式字节限额与格式识别 | `feishu-adapter.ts` |
-| OutgoingAttachment 上传并回复图片/文件（超 10 MiB 图片自动降级文件） | `feishu-adapter.ts` |
-| replyTo、占位卡片、最终更新、失败降级与 UTF-8 字节预算分卡 | `feishu-adapter.ts` / `card-renderer.ts` |
-| Card 2.0、分割线、灰色备注与 6 类结构化交互控件渲染 | `card-renderer.ts` |
-| 正文增量卡片更新、1 秒节流、快照合并、串行化与运行中停止按钮 | `feishu-adapter.ts` |
-| `card.action.trigger` 解析、发起人校验、卡面修订号防重与原位置灰 | `feishu-adapter.ts` |
-| 全部协议注册 action 的结构化上报（完整目录见[结构化交互协议](./interaction.md)） | `feishu-adapter.ts` |
+- **飞书多机器人（长连接 + Card 2.0）**：[飞书渠道实现](../implementations/channel-feishu.md)
+- **本地终端一次性调用（`di ask`）**：[CLI 渠道实现](../implementations/channel-cli.md)
 
-core 只看见标准化 `IncomingTextMessage`、`IncomingAttachmentMessage` 与 `IncomingInteraction`（含可选 `conversationScope`），不感知任何飞书 SDK 或卡片 schema。因此飞书渠道完全自闭环。
+### 6.2 渠道装载与启停约束
 
----
+- 一次性本地渠道（如 CLI）按调用启动并结束，不作为常驻监听；daemon 运行时可通过[本地控制面 IPC](./isolation-and-ipc.md)复用到常驻隔离 Worker。
+- 远程渠道由 daemon 的 `ChannelLifecycleManager` 按命名实例装载，支持 `SIGHUP` 增量热重载（未变更实例保持在线不断线）。
+- 每个远程应用实例必须有稳定 `channelInstanceId` 和显式 `enabled` 配置；凭据存在不代表启用；禁用时不初始化 SDK、不建立连接。
+- 所有渠道共享同一个 `CoreService` handler，不得复制命令、认证或降级逻辑。
 
-## 七、渠道装载与启停
+## 七、新渠道接入步骤
 
-- CLI 是内置、本地、按调用启动的渠道，默认可用，但不作为 daemon 的常驻 stdin 监听器。
-- 飞书、Slack、Discord 等远程渠道由 daemon 的渠道注册表装载；同一渠道类型可以有多个命名应用实例。
-- 每个远程应用实例必须有稳定 `channelInstanceId` 和显式 `enabled` 配置；凭据存在只代表可以启动，不等价于启用。
-- 启用但缺少必需配置时 daemon 应明确报错；禁用时不初始化 SDK、不建立连接。
-- 所有入口使用同一个 core handler；CLI 不得复制命令、认证或结果降级逻辑。
+以 Slack 为例，新建目录 `apps/di/src/channels/slack/` 并完成：
 
-## 八、新渠道接入步骤
-
-以 Slack 为例：
-
-```text
-apps/di/src/channels/slack/
-├── slack-adapter.ts
-└── block-renderer.ts
-```
-
-接入步骤：
-
-1. 实现 `PlatformAdapter`；
-2. 定义稳定 `platform = "slack"`；
-3. 真实填写 `capabilities`；
-4. 接收并标准化文本事件；
-5. 把 picker 回调映射为 `IncomingInteraction`；
-6. 渲染 `OutgoingMessage`；
-7. 实现 `fallbackText` 降级；
-8. 注册到 daemon；
-9. 通过符合性检查。
+1. 实现 `PlatformAdapter` 与稳定小写 `platform = "slack"`；
+2. 真实声明 `capabilities`；
+3. 接收并标准化文本、媒体与交互事件为 `IncomingMessage`（含稳定 `ConversationScope`）；
+4. 渲染 `OutgoingMessage` 并确保不支持控件按 `fallbackText` 降级；
+5. 按需实现 `onProgress` 流式更新与 `requestSecret` / `requestInput` 独立控制面；
+6. 注册到渠道注册表并编写 `docs/implementations/channel-slack.md`；
+7. 通过下方符合性检查清单。
 
 ---
 
-## 九、符合性检查清单
+## 八、符合性检查清单
 
 ### 边界
 
@@ -450,7 +408,7 @@ apps/di/src/channels/slack/
 
 ---
 
-## 十、协议演进规则
+## 九、协议演进规则
 
 - 当前协议版本：**v1**；
 - 新增可选字段属于兼容演进；

@@ -83,12 +83,7 @@ interface ProviderManagementCapabilities {
 - `reset` 只删除内置供应商的用户级覆盖并恢复内置定义，自定义供应商使用 `remove`；
 - `headers`、`apiKey`、`samplingParams` 等支持 shell、环境插值或任意请求覆盖的实现字段不得由通用用户命令原样透传；`compat` 和 `modelOverrides` 只能通过稳定逐字段 allowlist schema 开放。
 
-## 六、当前实现
+## 六、模块实现
 
-pi 实现位于：
-
-```text
-packages/core/src/infrastructure/pi/provider/pi-provider-service.ts
-```
-
-它将稳定 `protocol` 映射到 pi 1.10.0 `models.json` 的 `api` 字段，并使用 pi `ModelRuntime` 验证内置供应商、认证状态和最终配置。该映射属于 infrastructure，不属于 Core 协议。
+- **pi 供应商管理实现**：[pi Agent Backend 实现](../implementations/pi-backend.md)（`packages/core/src/infrastructure/pi/provider/pi-provider-service.ts`）
+- **Linux 多进程隔离代理**：[Linux `os-user` 隔离实现](../implementations/os-user-isolation.md)（`OsUserAgentBackend` 将用户侧 `ProviderManagement` 转发至降权 Worker）
