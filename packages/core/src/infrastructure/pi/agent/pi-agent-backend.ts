@@ -41,6 +41,7 @@ import { sealMigrationBundle, verifyMigrationBundle } from "../../../domain/migr
 import type { PiConfigService } from "../config/pi-config-service.js";
 import type { FileDeliveryService, FileDeliveryProposal } from "../../../domain/delivery/file-delivery-service.js";
 import type { UserSpace } from "../../../domain/userspace/user-space.js";
+import { ensureBuiltinDiGuideSkill } from "./di-guide-skill.js";
 
 const IDLE_MS = 30 * 60 * 1000;
 const MAX_RESUME_SESSIONS = 100;
@@ -530,11 +531,13 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
       const settingsManager = SettingsManager.create(cwd, agentDir);
       const modelRuntime = await this.configService.createModelRuntime(userId);
       await this.ensureDefaultModel(settingsManager, modelRuntime, preferredDefaultModel);
+      const builtinSkillsDir = await ensureBuiltinDiGuideSkill(this.userSpace.home(userId)).catch(() => undefined);
       const services = await createAgentSessionServices({
         cwd,
         agentDir,
         settingsManager,
         modelRuntime,
+        ...(builtinSkillsDir ? { resourceLoaderOptions: { additionalSkillPaths: [builtinSkillsDir] } } : {}),
       });
       const model = this.resolveInitialModel(sessionManager, settingsManager, modelRuntime);
       const enabledModels = settingsManager.getEnabledModels();
@@ -585,15 +588,25 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
 
   private async entryConfigVersion(userId: string): Promise<string> {
     const globalVersion = await this.configService.getGlobalConfigVersion();
-    const promptPath = resolve(this.userSpace.agentDir(userId), "APPEND_SYSTEM.md");
-    let promptVersion = "missing";
-    try {
-      const info = await stat(promptPath);
-      promptVersion = `${info.ino}:${info.mtimeMs}:${info.size}`;
-    } catch {
-      // 文件不存在保持 missing
-    }
-    return `${globalVersion}|${promptVersion}`;
+    const agentDir = this.userSpace.agentDir(userId);
+    const workspaceDir = this.userSpace.workspace(userId);
+    const watchedPaths = [
+      resolve(agentDir, "APPEND_SYSTEM.md"),
+      resolve(agentDir, "AGENTS.md"),
+      resolve(agentDir, "SYSTEM.md"),
+      resolve(workspaceDir, "AGENTS.md"),
+    ];
+    const stamps = await Promise.all(
+      watchedPaths.map(async (filePath) => {
+        try {
+          const info = await stat(filePath);
+          return `${info.ino}:${info.mtimeMs}:${info.size}`;
+        } catch {
+          return "missing";
+        }
+      }),
+    );
+    return `${globalVersion}|${stamps.join("|")}`;
   }
 
   private activeSessionPointerPath(runtimeKey: string): string {

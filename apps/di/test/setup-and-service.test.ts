@@ -313,6 +313,7 @@ test("di setup wizard configures custom provider, avoids orphan default bot, ver
       true, // reasoning
       true, // vision
       true, // setup feishu
+      true, // enable built-in personal-assistant template
       true, // run live smoke chat
       true, // install background service
     ],
@@ -366,6 +367,9 @@ test("di setup wizard configures custom provider, avoids orphan default bot, ver
     // Must NOT contain an unconfigured orphan "default" Feishu instance
     const svcConfig = await loadServiceConfig({ dataDir }, isolatedEnv);
     assert.deepEqual(Object.keys(svcConfig.channels.feishu.instances), ["abc"]);
+    assert.equal(svcConfig.channels.feishu.instances.abc?.templateDir, "templates/personal-assistant");
+    assert.match(await readFile(join(dataDir, "config/templates/personal-assistant/SOUL.md"), "utf8"), /Soul/);
+    assert.match(await readFile(join(dataDir, "config/templates/personal-assistant/extensions/soul-memory.js"), "utf8"), /before_agent_start/);
 
     // Verify 0600 permissions on auth.json and daemon.env
     if (process.platform !== "win32") {
@@ -423,6 +427,7 @@ test("di setup wizard configures custom provider, avoids orphan default bot, ver
         "replace", // disable conflicting old instance abc and enable bot2
       ],
       confirms: [
+        false, // decline personal-assistant template for bot2
         false, // skip smoke chat
       ],
       secrets: [
@@ -440,6 +445,7 @@ test("di setup wizard configures custom provider, avoids orphan default bot, ver
     const afterReplace = await loadServiceConfig({ dataDir }, isolatedEnv);
     assert.equal(afterReplace.channels.feishu.instances.abc?.enabled, false);
     assert.equal(afterReplace.channels.feishu.instances.bot2?.enabled, true);
+    assert.equal(afterReplace.channels.feishu.instances.bot2?.templateDir, undefined);
 
     // Verify isolation section persists across Feishu instance mutations and Linux wizard selects os-user
     const isoDir = join(root, "iso-data");

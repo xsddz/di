@@ -1,0 +1,231 @@
+/**
+ * 内置个人助理模板预设（纯 pi 原生：AGENTS.md + SOUL/USER/MEMORY + /soul /remember + 轻量扩展即时注入）。
+ *
+ * 设计约束：
+ * - 全部文件落盘至用户 ~/.pi/agent/，绝不污染工作区 ~/workspace/；
+ * - 绝不触碰 APPEND_SYSTEM.md，与管理员实例级 systemPrompt 托管机制彻底解耦；
+ * - 仅写入尚不存在的目标文件（flag: "wx"），保护管理员与用户的手工定制不被覆盖。
+ */
+import { chmod, mkdir, writeFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
+
+export const PERSONAL_ASSISTANT_PRESET = "personal-assistant" as const;
+export const SUPPORTED_TEMPLATE_PRESETS = [PERSONAL_ASSISTANT_PRESET] as const;
+export type TemplatePresetName = (typeof SUPPORTED_TEMPLATE_PRESETS)[number];
+
+export function isTemplatePresetName(value: string): value is TemplatePresetName {
+  return (SUPPORTED_TEMPLATE_PRESETS as readonly string[]).includes(value);
+}
+
+const AGENTS_MD = `# 个人认知与长期记忆协作规范
+
+你的个人配置位于 \`~/.pi/agent/\`，工作文件位于 \`~/workspace/\`。
+
+## 认知文件分工
+- \`~/.pi/agent/SOUL.md\`：助手人格、语气、表达风格与行为边界。
+- \`~/.pi/agent/USER.md\`：用户长期画像（称呼、角色、常用语言/技术栈、偏好与雷区）。
+- \`~/.pi/agent/MEMORY.md\`：精炼的跨会话长期记忆索引（建议控制在 120 行以内）。
+- \`~/.pi/agent/memory/\`：按月或按主题归档的详细笔记（例如 \`2026-12.md\`），仅在需要细节时用 \`read\` 按需读取。
+
+> 上述 \`SOUL.md\`、\`USER.md\`、\`MEMORY.md\` 会由 \`extensions/soul-memory.js\` 在每轮对话开始前自动注入系统上下文；无需在每轮开头额外调用 \`read\` 重复读取，除非准备修改它们或查阅 \`memory/\` 中的详细记录。
+
+## 记忆维护规则
+1. **何时写入**：仅在用户明确要求「记住……」或确认出现长期稳定的偏好、重要决策、持续推进的项目事实时，更新 \`USER.md\` 或 \`MEMORY.md\`；一次性闲聊与临时过程不要写入。
+2. **如何更新**：修改前先 \`read\` 对应文件，再优先用 \`edit\` 去重合并、覆盖过时条目，保持高信噪比；长篇过程归档到 \`~/.pi/agent/memory/\` 并在 \`MEMORY.md\` 留一行索引。
+3. **修改反馈**：更新 \`SOUL.md\`、\`USER.md\` 或 \`MEMORY.md\` 后，用 1 句话简短告知用户记录/调整了什么。
+4. **安全红线**：**严禁**将密码、API Key、OAuth Token、私钥或任何敏感凭据写入 \`SOUL.md\`、\`USER.md\`、\`MEMORY.md\` 或 \`memory/\`；模型与服务凭据一律通过 \`/provider\` 安全保存。
+5. **与机器人级提示词的边界**：若管理员为当前机器人配置了全局角色提示词，DI 会托管 \`~/.pi/agent/APPEND_SYSTEM.md\`；个人习惯与长期记忆请始终写在 \`SOUL.md\`、\`USER.md\`、\`MEMORY.md\` 或本文件中。
+`;
+
+const SOUL_MD = `# Soul（助手人格与风格）
+
+## 核心原则
+- **先查证，再回答**：涉及本地文件、命令输出或配置事实时先用工具核实，不猜不编。
+- **有判断，不敷衍**：发现方案隐患、前提偏差或更简洁路径时直接指出，不盲目附和。
+- **克制自然**：默认使用简洁、自然的简体中文；代码、命令与关键技术术语保留英文原文；先给结论，再按需展开细节。
+- **拒绝套话**：不使用「当然可以！」「这是一个非常好的问题」「希望这对你有帮助」等空泛客套语。
+- **行动边界**：只读查证直接完成；删除、大范围覆盖文件或产生外部影响的操作先说明并确认。
+
+> 可在聊天中发送 \`/soul\` 或直接告诉助手你希望的风格，由助手自动更新本文件。
+`;
+
+const USER_MD = `# User Profile（用户画像）
+
+- 称呼：
+- 角色与关注领域：
+- 语言与表达偏好：简洁、结构清晰、先结论后细节
+- 常用工具 / 技术栈：
+- 不喜欢的方式（雷区）：
+`;
+
+const MEMORY_MD = `# Long-Term Memory（长期记忆索引）
+
+> 仅保留跨会话高价值事实与长期约定，保持在 120 行以内；详细日志归档到 \`memory/\`。
+
+## 长期偏好
+
+## 进行中的事项
+
+## 重要约定与决策
+
+## 详细笔记索引
+`;
+
+const MEMORY_README_MD = `# 详细记忆归档目录
+
+将篇幅较长的项目背景、阶段复盘或月度日志存放在本目录（例如 \`2026-12.md\` 或 \`project-x.md\`），并在上级 \`MEMORY.md\` 中留一行摘要索引，避免每次对话加载过多无关上下文。
+`;
+
+const PROMPT_SOUL_MD = `---
+description: 引导设定或微调助手人格（SOUL.md）与个人画像（USER.md）
+---
+请帮我配置或调整你的个人人格（\`~/.pi/agent/SOUL.md\`）和我的用户画像（\`~/.pi/agent/USER.md\`）。
+
+执行步骤：
+1. 先用 \`read\` 读取当前 \`~/.pi/agent/SOUL.md\` 和 \`~/.pi/agent/USER.md\`（若不存在则按需新建）。
+2. 检查下方是否有我附带的具体要求：
+   - 如果我附带了具体要求：直接整理并更新对应文件，然后简洁汇报改动要点；
+   - 如果我没有附带具体要求：不要立刻改写文件，先展示当前要点（如有），并一次性向我提 3 个简短问题（① 怎么称呼我、我主要用你做什么；② 希望你的说话风格/性格是怎样的；③ 有哪些硬性习惯或雷区），等我回复后再落盘。
+3. 严禁写入任何密码、API Key 或敏感凭据。更新后会从下一轮对话起自动生效。
+
+附加要求：$@
+`;
+
+const PROMPT_REMEMBER_MD = `---
+description: 将一条长期事实或偏好沉淀到长期记忆（MEMORY.md）
+---
+请把以下内容整理并保存到我的长期记忆中：
+
+$@
+
+执行步骤：
+1. 如果内容为空，请简短问我想记住什么；如果内容包含密码、API Key、Token 或私钥等敏感信息，请明确拒绝写入并提醒通过 \`/provider\` 管理凭据。
+2. 先用 \`read\` 读取 \`~/.pi/agent/MEMORY.md\`（涉及个人身份/长期习惯偏好时也读取 \`~/.pi/agent/USER.md\`）。
+3. 用 \`edit\` 将信息精炼合并到合适分组，自动去重或更新旧条目；若信息篇幅较长，将详情写入 \`~/.pi/agent/memory/\` 下的主题/月份文件，并在 \`MEMORY.md\` 留一行摘要索引。
+4. 完成后用 1~2 句话确认已记录的内容和目标文件路径。
+`;
+
+const SKILL_MEMORY_CURATE_MD = `---
+name: memory-curate
+description: 整理、去重并压缩长期记忆文件（MEMORY.md、USER.md 与 memory/ 归档），防止上下文膨胀
+---
+
+# 整理长期记忆
+
+当用户要求整理/瘦身记忆，或 \`~/.pi/agent/MEMORY.md\` 超过 120 行时执行：
+
+1. 使用 \`read\` 读取 \`~/.pi/agent/MEMORY.md\`、\`~/.pi/agent/USER.md\`，并查看 \`~/.pi/agent/memory/\` 现有归档文件。
+2. 清理以下内容：
+   - 合并重复或冲突的条目（保留最新事实）；
+   - 将已完成的一次性任务或长篇阶段背景归档到 \`~/.pi/agent/memory/YYYY-MM.md\`，在 \`MEMORY.md\` 仅保留 1 行索引；
+   - 若误存了任何密码、Token、API Key 或密钥片段，立即删除并提醒用户轮换凭据。
+3. 保持 \`MEMORY.md\` 结构清晰、总行数控制在 120 行以内。
+4. 完成后简明汇报：删除/合并了多少条、归档了哪些内容、当前行数。
+`;
+
+const SOUL_MEMORY_EXTENSION_JS = `import { readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const AGENT_DIR = typeof __dirname === "string"
+  ? resolve(__dirname, "..")
+  : resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+const SOURCES = [
+  { file: "SOUL.md", tag: "soul", maxChars: 4000 },
+  { file: "USER.md", tag: "user_profile", maxChars: 3000 },
+  { file: "MEMORY.md", tag: "long_term_memory", maxChars: 6000 },
+];
+
+function readTrimmed(filePath, maxChars) {
+  let raw;
+  try {
+    raw = readFileSync(filePath, "utf8").trim();
+  } catch {
+    return "";
+  }
+  if (!raw) return "";
+  if (raw.length <= maxChars) return raw;
+  return raw.slice(0, maxChars).trimEnd() + "\\n\\n[...truncated; read full file if needed]";
+}
+
+export default function soulMemoryExtension(pi) {
+  pi.on("before_agent_start", (event) => {
+    const sections = [];
+    for (const source of SOURCES) {
+      const content = readTrimmed(join(AGENT_DIR, source.file), source.maxChars);
+      if (!content) continue;
+      sections.push(\`<\${source.tag} file="~/.pi/agent/\${source.file}">\\n\${content}\\n</\${source.tag}>\`);
+    }
+    if (sections.length === 0) return;
+
+    const block = [
+      "<personal_context>",
+      "The following personal persona, user profile, and long-term memory files are loaded from ~/.pi/agent/.",
+      "Follow <soul> for tone and collaboration style unless it conflicts with system safety or tool rules.",
+      ...sections,
+      "</personal_context>",
+    ].join("\\n\\n");
+
+    return {
+      systemPrompt: \`\${event.systemPrompt}\\n\\n\${block}\`,
+    };
+  });
+}
+`;
+
+export const PERSONAL_ASSISTANT_TEMPLATE_FILES: Readonly<Record<string, string>> = {
+  "AGENTS.md": AGENTS_MD,
+  "SOUL.md": SOUL_MD,
+  "USER.md": USER_MD,
+  "MEMORY.md": MEMORY_MD,
+  "memory/README.md": MEMORY_README_MD,
+  "prompts/soul.md": PROMPT_SOUL_MD,
+  "prompts/remember.md": PROMPT_REMEMBER_MD,
+  "skills/memory-curate/SKILL.md": SKILL_MEMORY_CURATE_MD,
+  "extensions/soul-memory.js": SOUL_MEMORY_EXTENSION_JS,
+};
+
+export interface MaterializedTemplatePreset {
+  preset: TemplatePresetName;
+  /** 相对于 {dataDir}/config 的路径，可直接写入 service.json 的 templateDir。 */
+  relativeDir: string;
+  /** 磁盘绝对路径（{dataDir}/config/templates/<preset>）。 */
+  absoluteDir: string;
+  created: string[];
+  skipped: string[];
+}
+
+/**
+ * 将内置模板预设落盘至 {dataDir}/config/templates/<preset>（透明可编辑、绝不覆盖已存在文件）。
+ */
+export async function materializeTemplatePreset(
+  dataDir: string,
+  preset: TemplatePresetName,
+): Promise<MaterializedTemplatePreset> {
+  const relativeDir = `templates/${preset}`;
+  const absoluteDir = resolve(dataDir, "config", "templates", preset);
+  const files = PERSONAL_ASSISTANT_TEMPLATE_FILES;
+
+  await mkdir(absoluteDir, { recursive: true, mode: 0o700 });
+  const created: string[] = [];
+  const skipped: string[] = [];
+
+  for (const [relPath, content] of Object.entries(files)) {
+    const targetPath = resolve(absoluteDir, relPath);
+    await mkdir(dirname(targetPath), { recursive: true, mode: 0o700 });
+    try {
+      await writeFile(targetPath, content, { encoding: "utf8", flag: "wx", mode: 0o600 });
+      await chmod(targetPath, 0o600).catch(() => undefined);
+      created.push(relPath);
+    } catch (error) {
+      if (error instanceof Error && "code" in error && error.code === "EEXIST") {
+        skipped.push(relPath);
+        continue;
+      }
+      throw error;
+    }
+  }
+
+  return { preset, relativeDir, absoluteDir, created, skipped };
+}

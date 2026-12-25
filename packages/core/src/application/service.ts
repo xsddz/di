@@ -191,6 +191,7 @@ export class CoreService {
         await this.userSpace.ensureHome(initialized.user.userId);
         if (profile) await this.userSpace.applyInstanceProfile(initialized.user.userId, profile);
         let defaultModelText: string | undefined;
+        let hasSoulCommand = false;
         if (this.chat.capabilities.models.selection) {
           try {
             const runtime = await this.chat.openUserRuntime({
@@ -203,10 +204,16 @@ export class CoreService {
             const models = await runtime.listModels();
             const active = models.find((m) => m.current) ?? models[0];
             if (active) defaultModelText = `${active.provider}/${active.id}`;
+            if (this.chat.capabilities.resources.promptTemplates) {
+              hasSoulCommand = await runtime.hasResourceCommand("soul").catch(() => false);
+            }
           } catch {
             // 尚未配置全局模型时忽略，不阻断初始化
           }
         }
+        const guideHint = hasSoulCommand
+          ? "发送 `/help` 查看命令，发送 `/soul` 定制助手人格与记忆；不清楚怎么用时直接问我即可。"
+          : "发送 `/help` 查看命令；不清楚怎么用时直接问我即可。";
         return {
           title: "初始化完成",
           text: [
@@ -214,8 +221,9 @@ export class CoreService {
             defaultModelText
               ? `默认模型 \`${defaultModelText}\``
               : "尚未配置默认模型，可联系管理员配置或发送 `/provider` 自行接入。",
+            guideHint,
           ].join("\n"),
-          fallbackText: `账号 ${initialized.identity.accountName} 已创建，可以开始使用。`,
+          fallbackText: `账号 ${initialized.identity.accountName} 已创建，可以开始使用。发送 /help 查看命令，或直接向我提问。`,
         };
       } catch (error) {
         return {

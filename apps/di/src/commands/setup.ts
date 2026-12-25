@@ -36,6 +36,10 @@ import {
   type ServiceScope,
   type ServiceTarget,
 } from "../service/service-manager.js";
+import {
+  materializeTemplatePreset,
+  PERSONAL_ASSISTANT_PRESET,
+} from "../templates/personal-assistant.js";
 import { runDoctor, type DoctorReport } from "./doctor.js";
 import { initializeDataDir } from "./init.js";
 
@@ -475,6 +479,19 @@ async function configureFeishuStep(
     ],
   })) as "disabled" | "mention" | "open";
 
+  let templateDir = existingInstance?.templateDir;
+  if (!templateDir) {
+    const usePersonalAssistant = await prompter.confirm(
+      "启用内置个人助理模板（人格 Soul、长期记忆与 /soul、/remember 命令）？",
+      true,
+    );
+    if (usePersonalAssistant) {
+      const materialized = await materializeTemplatePreset(dataDir, PERSONAL_ASSISTANT_PRESET);
+      templateDir = materialized.relativeDir;
+      prompter.log(ui.ok(`已准备个人助理模板：${materialized.absoluteDir}（可随时自定义，不会覆盖用户修改）`));
+    }
+  }
+
   const defaults = defaultFeishuEnvNames(instanceName);
   const appIdEnv = existingInstance?.appIdEnv ?? defaults.appIdEnv;
   const appSecretEnv = existingInstance?.appSecretEnv ?? defaults.appSecretEnv;
@@ -568,6 +585,7 @@ async function configureFeishuStep(
           appIdEnv,
           appSecretEnv,
           ...(domain !== "feishu" ? { domain } : {}),
+          ...(templateDir ? { templateDir } : {}),
         };
       },
       env,
@@ -812,7 +830,7 @@ export async function runSetupWizard(
   prompter.log(ui.title(serviceActive === false ? "配置已保存（后台服务需排查）" : "配置完成！"));
   if (feishuConfigured && serviceActive !== false) {
     if (serviceInstalled) {
-      prompter.log(`下一步：打开飞书，私聊机器人发送 ${ui.accent("/init <账号名>")}（例如 ${ui.accent("/init alice")}）即可开始对话。`);
+      prompter.log(`下一步：打开飞书，私聊机器人发送 ${ui.accent("/init <账号名>")}（例如 ${ui.accent("/init alice")}）即可开始对话；发送 ${ui.accent("/soul")} 可定制人格与记忆。`);
     } else {
       prompter.log(`下一步：运行 ${ui.accent("di daemon")}（或 ${ui.accent("di service install")}）启动服务后，再打开飞书私聊机器人发送 ${ui.accent("/init <账号名>")}。`);
     }

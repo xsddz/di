@@ -47,8 +47,9 @@ DI 是一个**以协议为核心边界**设计的多用户 AI 助手服务平台
 - [`channel-feishu.md`](./implementations/channel-feishu.md) — 飞书多机器人长连接与 Card 2.0 适配实现
 - [`channel-cli.md`](./implementations/channel-cli.md) — 本地终端 `CliAdapter` 与 `di ask` 实现
 
-### 3. 运维与参考
+### 3. 使用、运维与参考
 
+- [用户使用指南](./user-guide.md) — 面向日常聊天用户：飞书上手、常用命令、人格（Soul）与长期记忆定制、原生 `pi` 扩展
 - [部署与运维指南](./deployment.md) — 一键安装、飞书配置、分步部署与日常排障
 - [CLI 使用指南](./cli.md) — `di` 全部子命令与 `di ask` 参数说明
 - [配置样例](./service-config.example.json) — `service.json` 字段参考

@@ -40,7 +40,7 @@ di ask /help
 |---|---|
 | `di setup` | 一站式交互部署与重配向导（推荐首次使用） |
 | `di service <action>` | 系统后台服务托管（`install / start / status / logs / reload / restart / stop / uninstall`） |
-| `di channel feishu <action>` | 多飞书机器人管理（`list / add / update / auth / enable / disable / remove / test`） |
+| `di channel feishu <action>` | 多飞书机器人管理（`list / add / update / auth / enable / disable / remove / test`；`add/update` 支持 `--preset personal-assistant` 一键启用内置人格与长期记忆模板） |
 | `di admin <group>` | 全局模型、供应商、凭据、用户（`list/rename/unbind/merge/bind-os/add-os/enable/disable`）与 `grant/revoke` |
 | `di ask [prompt]` | 一次性对话、斜杠命令或直接 Shell 执行（daemon 运行时自动经本地控制面走隔离 Worker，未运行时按隔离模式本地执行） |
 | `di doctor [--probe]` | 部署配置自检与飞书凭据连通实测 |

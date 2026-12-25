@@ -199,6 +199,8 @@ export class CommandService {
             ...dynamic.map((command) => `  /${command.name}  ${command.description ?? command.kind}`),
           );
         }
+        richSections.push("", "不清楚怎么操作？直接问我即可（如「怎么切模型」「怎么设定你的人格」「怎么发文件」）。");
+        plainSections.push("", "提示：不清楚怎么操作时，直接用自然语言问我即可。");
         return {
           title: "全部命令",
           text: richSections.join("\n").trimEnd(),

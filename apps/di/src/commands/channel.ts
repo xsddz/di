@@ -25,6 +25,12 @@ import {
   type FeishuFileConfig,
   type FeishuInstanceConfig,
 } from "../config/service-config.js";
+import {
+  isTemplatePresetName,
+  materializeTemplatePreset,
+  PERSONAL_ASSISTANT_PRESET,
+  SUPPORTED_TEMPLATE_PRESETS,
+} from "../templates/personal-assistant.js";
 
 function globalPaths(command: Command, options: { dataDir?: string; config?: string }) {
   const globals = command.optsWithGlobals() as { dataDir?: string; config?: string };
@@ -293,6 +299,7 @@ export function registerChannelCommand(program: Command): void {
     .option("--system-prompt-file <path>", "从文件读取该机器人的附加角色/系统提示词")
     .option("--default-tools <tools>", `逗号分隔的初始默认工具（${ALLOWED_DEFAULT_TOOLS.join(",")}）`)
     .option("--template-dir <path>", "该机器人新用户初始化资源模板目录（相对 {dataDir}/config 或绝对路径）")
+    .option("--preset <name>", `启用内置模板预设并自动绑定 templateDir（支持：${SUPPORTED_TEMPLATE_PRESETS.join(", ")}）`)
     .option("--app-id-env <envName>", "自定义 App ID 环境变量名")
     .option("--app-secret-env <envName>", "自定义 App Secret 环境变量名")
     .option("--app-id <id>", "飞书 App ID（写入 0600 权限 daemon.env，不写入 service.json）")
@@ -314,6 +321,7 @@ export function registerChannelCommand(program: Command): void {
       systemPromptFile?: string;
       defaultTools?: string;
       templateDir?: string;
+      preset?: string;
       appIdEnv?: string;
       appSecretEnv?: string;
       appId?: string;
@@ -336,7 +344,14 @@ export function registerChannelCommand(program: Command): void {
       let defaultModel = options.defaultModel?.trim();
       let systemPrompt = await resolvePromptText(options.systemPrompt, options.systemPromptFile);
       const defaultTools = options.defaultTools ? parseToolsOption(options.defaultTools) : undefined;
-      const templateDir = options.templateDir?.trim() || undefined;
+      let templateDir = options.templateDir?.trim() || undefined;
+      let presetName = options.preset?.trim() || undefined;
+      if (templateDir && presetName) {
+        throw new Error("不能同时指定 --template-dir 与 --preset。");
+      }
+      if (presetName && !isTemplatePresetName(presetName)) {
+        throw new Error(`未知模板预设: ${presetName}（当前支持：${SUPPORTED_TEMPLATE_PRESETS.join(", ")}）`);
+      }
 
       // 交互式向导：仅当未提供实例名称时触发
       if (!instanceName) {
@@ -373,9 +388,19 @@ export function registerChannelCommand(program: Command): void {
           }
           defaultModel ??= (await askLine(rl, "专属默认模型 <provider>/<modelId>（可选，留空沿用全局默认）")) || undefined;
           systemPrompt ??= (await askLine(rl, "附加角色提示词（可选，留空不设）")) || undefined;
+          if (!templateDir && !presetName) {
+            const p = (await askLine(rl, "启用内置个人助理模板（人格 Soul + 长期记忆）？(y/n)", "y")).toLowerCase();
+            if (p !== "n" && p !== "no") presetName = PERSONAL_ASSISTANT_PRESET;
+          }
         } finally {
           rl.close();
         }
+      }
+
+      if (presetName && isTemplatePresetName(presetName)) {
+        const materialized = await materializeTemplatePreset(dataDir, presetName);
+        templateDir = materialized.relativeDir;
+        console.log(`已准备模板预设 ${presetName}：${materialized.absoluteDir}`);
       }
 
       validateFeishuInstanceName(instanceName);
@@ -506,6 +531,7 @@ export function registerChannelCommand(program: Command): void {
     .option("--default-tools <tools>", `设置默认工具集（${ALLOWED_DEFAULT_TOOLS.join(",")}）`)
     .option("--clear-default-tools", "清除机器人默认工具集覆盖")
     .option("--template-dir <path>", "设置资源模板目录")
+    .option("--preset <name>", `启用内置模板预设并自动绑定 templateDir（支持：${SUPPORTED_TEMPLATE_PRESETS.join(", ")}）`)
     .option("--clear-template-dir", "清除资源模板目录")
     .option("--app-id-env <envName>", "修改 App ID 环境变量名")
     .option("--app-secret-env <envName>", "修改 App Secret 环境变量名")
@@ -524,6 +550,7 @@ export function registerChannelCommand(program: Command): void {
       defaultTools?: string;
       clearDefaultTools?: boolean;
       templateDir?: string;
+      preset?: string;
       clearTemplateDir?: boolean;
       appIdEnv?: string;
       appSecretEnv?: string;
@@ -534,6 +561,13 @@ export function registerChannelCommand(program: Command): void {
       const nextPrompt = await resolvePromptText(options.systemPrompt, options.systemPromptFile);
       const nextTools = options.defaultTools ? parseToolsOption(options.defaultTools) : undefined;
       const replyInThreadSet = this.getOptionValueSource("replyInThread") === "cli";
+      const presetRaw = options.preset?.trim();
+      if (presetRaw && (options.templateDir !== undefined || options.clearTemplateDir)) {
+        throw new Error("--preset 不能与 --template-dir 或 --clear-template-dir 同时使用。");
+      }
+      if (presetRaw && !isTemplatePresetName(presetRaw)) {
+        throw new Error(`未知模板预设: ${presetRaw}（当前支持：${SUPPORTED_TEMPLATE_PRESETS.join(", ")}）`);
+      }
 
       const envLoaded = await loadEffectiveEnv({ dataDir, envFile: options.envFile });
       const existingConfig = await loadServiceConfig(paths, envLoaded.env);
@@ -555,6 +589,13 @@ export function registerChannelCommand(program: Command): void {
         }
       }
 
+      let resolvedTemplateDir: string | undefined;
+      if (presetRaw && isTemplatePresetName(presetRaw)) {
+        const materialized = await materializeTemplatePreset(dataDir, presetRaw);
+        resolvedTemplateDir = materialized.relativeDir;
+        console.log(`已准备模板预设 ${presetRaw}：${materialized.absoluteDir}`);
+      }
+
       const { configPath, current } = await mutateFeishuInstanceConfig(paths, name, (existing) => {
         if (!existing) throw new Error(`飞书实例不存在: ${name}`);
         const next: FeishuFileConfig = { ...existing };
@@ -573,6 +614,7 @@ export function registerChannelCommand(program: Command): void {
         if (options.clearDefaultTools) delete next.defaultTools;
         else if (nextTools !== undefined) next.defaultTools = nextTools;
         if (options.clearTemplateDir) delete next.templateDir;
+        else if (resolvedTemplateDir !== undefined) next.templateDir = resolvedTemplateDir;
         else if (options.templateDir !== undefined) next.templateDir = options.templateDir.trim();
         if (options.appIdEnv !== undefined) next.appIdEnv = options.appIdEnv;
         if (options.appSecretEnv !== undefined) next.appSecretEnv = options.appSecretEnv;
