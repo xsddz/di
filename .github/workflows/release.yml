@@ -13,11 +13,11 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version-file: .node-version
           cache: pnpm
@@ -41,7 +41,7 @@ jobs:
       - name: Typecheck and test
         run: pnpm typecheck && pnpm test
 
-  build:
+  build-linux:
     needs: verify
     strategy:
       fail-fast: false
@@ -51,15 +51,13 @@ jobs:
             target: linux-x64
           - os: ubuntu-24.04-arm
             target: linux-arm64
-          - os: macos-latest
-            target: darwin-arm64
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version-file: .node-version
           cache: pnpm
@@ -77,42 +75,107 @@ jobs:
           cp dist/di "release-artifacts/di-${{ matrix.target }}"
           chmod +x "release-artifacts/di-${{ matrix.target }}"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: di-${{ matrix.target }}
           path: release-artifacts/di-${{ matrix.target }}
 
-  publish:
+  build-macos:
+    needs: verify
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: pnpm/action-setup@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build and smoke-test standalone binary
+        run: pnpm test:binary
+
+      - name: Package release binary
+        shell: bash
+        run: |
+          mkdir -p release-artifacts
+          cp dist/di "release-artifacts/di-darwin-arm64"
+          chmod +x "release-artifacts/di-darwin-arm64"
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: di-darwin-arm64
+          path: release-artifacts/di-darwin-arm64
+
+  publish-linux:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: build-linux
     permissions:
       contents: write
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
+          pattern: di-linux-*
           path: release-artifacts
           merge-multiple: true
 
-      - name: Generate checksums
-        working-directory: release-artifacts
-        run: sha256sum di-* > SHA256SUMS.txt
-
-      - name: Create or update GitHub Release
+      - name: Generate Linux checksums and publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
+          mkdir -p existing-sums
           if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            if gh release download "${GITHUB_REF_NAME}" -p SHA256SUMS.txt -D existing-sums --clobber 2>/dev/null; then
+              (
+                grep -v ' di-linux-' existing-sums/SHA256SUMS.txt || true
+                (cd release-artifacts && sha256sum di-linux-*)
+              ) | sort -k2 > release-artifacts/SHA256SUMS.txt
+            else
+              (cd release-artifacts && sha256sum di-linux-*) | sort -k2 > release-artifacts/SHA256SUMS.txt
+            fi
             gh release upload "${GITHUB_REF_NAME}" \
-              release-artifacts/di-* \
+              release-artifacts/di-linux-* \
               release-artifacts/SHA256SUMS.txt \
               --clobber
           else
+            (cd release-artifacts && sha256sum di-linux-*) | sort -k2 > release-artifacts/SHA256SUMS.txt
             gh release create "${GITHUB_REF_NAME}" \
-              release-artifacts/di-* \
+              release-artifacts/di-linux-* \
               release-artifacts/SHA256SUMS.txt \
               --title "${GITHUB_REF_NAME}" \
               --generate-notes
           fi
+
+  publish-macos:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [publish-linux, build-macos]
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: di-darwin-arm64
+          path: release-artifacts
+
+      - name: Merge macOS binary and checksum into GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          mkdir -p existing-sums
+          gh release download "${GITHUB_REF_NAME}" -p SHA256SUMS.txt -D existing-sums --clobber
+          (
+            grep -v ' di-darwin-arm64$' existing-sums/SHA256SUMS.txt || true
+            (cd release-artifacts && sha256sum di-darwin-arm64)
+          ) | sort -k2 > release-artifacts/SHA256SUMS.txt
+          gh release upload "${GITHUB_REF_NAME}" \
+            release-artifacts/di-darwin-arm64 \
+            release-artifacts/SHA256SUMS.txt \
+            --clobber
