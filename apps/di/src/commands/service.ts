@@ -142,7 +142,7 @@ export function registerServiceCommand(program: Command): void {
     ["start", "启动后台守护进程"],
     ["stop", "停止后台守护进程"],
     ["restart", "重启后台守护进程"],
-    ["reload", "发送 SIGHUP 增量热重载多机器人配置（在线会话不断线）"],
+    ["reload", "热重载多机器人配置（在线会话不断线）"],
   ] as const) {
     service.command(cmd)
       .description(desc)

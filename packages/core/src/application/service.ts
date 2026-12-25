@@ -221,6 +221,9 @@ export class CoreService {
             defaultModelText
               ? `默认模型 \`${defaultModelText}\``
               : "尚未配置默认模型，可联系管理员配置或发送 `/provider` 自行接入。",
+            "",
+            "---",
+            "",
             guideHint,
           ].join("\n"),
           fallbackText: `账号 ${initialized.identity.accountName} 已创建，可以开始使用。发送 /help 查看命令，或直接向我提问。`,

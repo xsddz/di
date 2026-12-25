@@ -138,6 +138,18 @@ const IMPORT_CONFIRM_TTL_MS = 10 * 60 * 1000;
 const SCOPED_FILTER_TTL_MS = 30 * 60 * 1000;
 const MAX_PENDING_ENTRIES = 1_000;
 
+/** 为面向用户的 /help 卡片提炼单行资源简介，避免把长段 AI 触发指令整段塞进命令列表。 */
+function summarizeResourceDescription(
+  description: string | undefined,
+  kind: "skill" | "prompt" | "extension",
+): string {
+  const fallback = kind === "skill" ? "pi 技能" : kind === "prompt" ? "提示模板" : "扩展命令";
+  const cleaned = (description ?? "").replace(/\s+/g, " ").trim();
+  if (!cleaned) return fallback;
+  const firstSentence = cleaned.split(/[。\n]|(?:\.\s+)/)[0]?.trim() || cleaned;
+  return firstSentence.length > 42 ? `${firstSentence.slice(0, 41)}…` : firstSentence;
+}
+
 export class CommandService {
   private commands = new Map<string, CommandDef>();
   private readonly pendingImports = new Map<string, { userId: string; relativePath: string; expiresAt: number }>();
@@ -190,16 +202,19 @@ export class CommandService {
           // 静态帮助不依赖模型或凭据；runtime 不可创建时只省略动态 pi 资源命令。
         }
         const dynamicLines = dynamic.map((command) =>
-          `- \`/${command.name}\` ${command.description || (command.kind === "skill" ? "pi Skill" : command.kind === "prompt" ? "pi Prompt Template" : "pi Extension command")}`,
+          `- \`/${command.name}\` ${summarizeResourceDescription(command.description, command.kind)}`,
         );
         if (dynamicLines.length > 0) {
           richSections.push("**已加载资源**", ...dynamicLines);
           plainSections.push(
             "[已加载资源]",
-            ...dynamic.map((command) => `  /${command.name}  ${command.description ?? command.kind}`),
+            ...dynamic.map((command) => `  /${command.name}  ${summarizeResourceDescription(command.description, command.kind)}`),
           );
         }
-        richSections.push("", "不清楚怎么操作？直接问我即可（如「怎么切模型」「怎么设定你的人格」「怎么发文件」）。");
+        while (richSections.length > 0 && richSections[richSections.length - 1] === "") {
+          richSections.pop();
+        }
+        richSections.push("", "---", "", "不清楚怎么操作？直接问我即可（如「怎么切模型」「怎么设定你的人格」「怎么发文件」）。");
         plainSections.push("", "提示：不清楚怎么操作时，直接用自然语言问我即可。");
         return {
           title: "全部命令",

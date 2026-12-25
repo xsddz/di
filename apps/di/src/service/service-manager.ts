@@ -483,10 +483,10 @@ export async function controlService(
     const printed = runCommandSync("launchctl", ["print", serviceId], { allowNonZero: true });
     const pid = printed.status === 0 ? parseLaunchdPid(printed.stdout) : undefined;
     if (!pid) {
-      throw new Error(`服务 ${target.label} 当前未在运行，无法发送 SIGHUP 热重载。`);
+      throw new Error(`服务 ${target.label} 当前未在运行，无法热重载。`);
     }
     process.kill(pid, "SIGHUP");
-    return `已向 ${target.label} (PID ${pid}) 发送 SIGHUP 增量热重载信号。`;
+    return `已热重载 macOS 服务：${target.label}（PID ${pid}，在线会话不断线）`;
   }
 
   assertSystemdAvailable();
@@ -498,9 +498,12 @@ export async function controlService(
     start: "已启动",
     stop: "已停止",
     restart: "已重启",
-    reload: "已触发增量热重载 (SIGHUP)",
+    reload: "已热重载",
   };
-  return `${labels[action]} systemd 服务：${target.serviceName}（${target.scope === "system" ? "系统级" : "用户级"}）`;
+  const scopeLabel = target.scope === "system" ? "系统级" : "用户级";
+  return action === "reload"
+    ? `${labels[action]} systemd 服务：${target.serviceName}（${scopeLabel}，在线会话不断线）`
+    : `${labels[action]} systemd 服务：${target.serviceName}（${scopeLabel}）`;
 }
 
 export async function uninstallService(target: ServiceTarget): Promise<string> {

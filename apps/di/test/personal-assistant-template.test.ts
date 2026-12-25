@@ -118,6 +118,8 @@ test("personal-assistant preset materializes safely without overwrite, injects S
     assert.equal(first.relativeDir, "templates/personal-assistant");
     assert.equal(first.created.length, Object.keys(PERSONAL_ASSISTANT_TEMPLATE_FILES).length);
     assert.equal(first.skipped.length, 0);
+    assert.match(await readFile(join(first.absoluteDir, "SOUL.md"), "utf8"), /身份与定位/);
+    assert.match(await readFile(join(first.absoluteDir, "prompts/soul.md"), "utf8"), /起什么名字/);
 
     const customSoulPath = join(first.absoluteDir, "SOUL.md");
     await writeFile(customSoulPath, "# Custom Admin Soul\n- 称呼规则：简明直接\n", "utf8");
@@ -218,6 +220,7 @@ test("personal-assistant preset materializes safely without overwrite, injects S
       text: "/init withtpl",
     });
     assert.equal(initWithTemplate.title, "初始化完成");
+    assert.match(initWithTemplate.text, /---/);
     assert.match(initWithTemplate.text, /\/soul/);
     assert.match(initWithTemplate.text, /直接问我即可/);
 
@@ -230,6 +233,7 @@ test("personal-assistant preset materializes safely without overwrite, injects S
       text: "/init plainuser",
     });
     assert.equal(initPlain.title, "初始化完成");
+    assert.match(initPlain.text, /---/);
     assert.doesNotMatch(initPlain.text, /\/soul/);
     assert.match(initPlain.text, /直接问我即可/);
 
@@ -242,8 +246,9 @@ test("personal-assistant preset materializes safely without overwrite, injects S
       text: "/help",
     });
     assert.equal(helpPlain.title, "全部命令");
-    assert.match(helpPlain.text, /\/skill:di-guide/);
-    assert.match(helpPlain.text, /直接问我即可/);
+    assert.match(helpPlain.text, /\/skill:di-guide` DI 助手使用与定制指南（命令、人格与记忆）/);
+    assert.doesNotMatch(helpPlain.text, /先读取本指南/);
+    assert.match(helpPlain.text, /\n---\n\n不清楚怎么操作/);
   } finally {
     await service.shutdown();
     await mock.close();
@@ -284,6 +289,8 @@ test("di channel feishu add/update supports --preset personal-assistant and reje
       cliEnv,
     );
     assert.equal(updRes.exitCode, 0, updRes.stderr);
+    assert.match(updRes.stdout, /di service reload/);
+    assert.doesNotMatch(updRes.stdout, /SIGHUP/);
     assert.equal((await loadServiceConfig({ dataDir })).channels.feishu.instances.legacy?.templateDir, "templates/personal-assistant");
 
     // 3. Reject conflicting --preset + --template-dir and unknown preset name

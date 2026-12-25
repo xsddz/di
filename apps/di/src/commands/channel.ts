@@ -511,7 +511,7 @@ export function registerChannelCommand(program: Command): void {
         if (!probe.ok) process.exitCode = 1;
       }
 
-      console.log("提示：若 di daemon 已在运行，发送 SIGHUP（如 kill -HUP <pid> 或 systemctl reload di）即可增量生效。");
+      console.log("提示：若服务已在运行，执行 di service reload 即可热生效（在线会话不断线）。");
     });
 
   feishu.command("update")
@@ -623,7 +623,7 @@ export function registerChannelCommand(program: Command): void {
 
       console.log(`已更新飞书实例：${name}（${configPath}）`);
       await warnIfModelUnknown(dataDir, current?.defaultModel);
-      console.log("提示：若 di daemon 已在运行，发送 SIGHUP 即可增量生效。");
+      console.log("提示：若服务已在运行，执行 di service reload 即可热生效（在线会话不断线）。");
     });
 
   feishu.command("auth")
@@ -699,7 +699,7 @@ export function registerChannelCommand(program: Command): void {
         printProbeResult(name, probe);
         if (!probe.ok) process.exitCode = 1;
       }
-      console.log("提示：若 di daemon 已在运行，发送 SIGHUP 即可使新凭据生效。");
+      console.log("提示：若服务已在运行，执行 di service reload 即可使新凭据热生效。");
     });
 
   feishu.command("enable")
@@ -729,7 +729,7 @@ export function registerChannelCommand(program: Command): void {
         if (!existing) throw new Error(`飞书实例不存在: ${name}`);
         return { ...existing, enabled: true };
       });
-      console.log(`已启用飞书实例：${name}（${configPath}）。若 daemon 运行中，发送 SIGHUP 即可建立连接。`);
+      console.log(`已启用飞书实例：${name}（${configPath}）。若服务已在运行，执行 di service reload 即可建立连接。`);
     });
 
   feishu.command("disable")
@@ -741,7 +741,7 @@ export function registerChannelCommand(program: Command): void {
         if (!existing) throw new Error(`飞书实例不存在: ${name}`);
         return { ...existing, enabled: false };
       });
-      console.log(`已停用飞书实例：${name}（${configPath}）。若 daemon 运行中，发送 SIGHUP 即可优雅断开该实例连接。`);
+      console.log(`已停用飞书实例：${name}（${configPath}）。若服务已在运行，执行 di service reload 即可优雅断开连接。`);
     });
 
   feishu.command("remove")
@@ -770,7 +770,7 @@ export function registerChannelCommand(program: Command): void {
           console.log(`已从 ${targetEnvFile} 清理环境变量：${removedKeys.join(", ")}`);
         }
       }
-      console.log("提示：若 di daemon 已在运行，发送 SIGHUP 即可停止该实例连接。");
+      console.log("提示：若服务已在运行，执行 di service reload 即可停止该实例连接。");
     });
 
   feishu.command("test")
