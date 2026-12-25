@@ -806,7 +806,7 @@ test("Feishu reply export button uses pure cloud-download_outlined icon, derives
       label: "已完成",
       fields: [
         { label: "模型", value: "my-proxy/gemini-4-neon" },
-        { label: "上下文", value: "6%" },
+        { label: "上下文", value: "7.6k/128k（5.9%）" },
       ],
     },
   };
@@ -851,7 +851,26 @@ test("Feishu reply export button uses pure cloud-download_outlined icon, derives
     };
   };
   const footerRow = card.body.elements.find((el) => el.tag === "column_set");
-  assert.equal(footerRow?.columns?.[0]?.elements[0]?.text?.content, "模型 my-proxy/gemini-4-neon · 上下文 6% · 12.3s");
+  assert.equal(footerRow?.columns?.[0]?.elements[0]?.text?.content, "gemini-4-neon · 7.6k/128k · 12.3s");
+
+  // Unknown context usage is omitted cleanly; nested provider/vendor/model keeps vendor/model
+  const noContextCard = buildFeishuCard(
+    {
+      title: "AI 助手",
+      text: "ok",
+      status: {
+        state: "success",
+        label: "已完成",
+        fields: [
+          { label: "模型", value: "openrouter/anthropic/claude-sonnet-4-5" },
+          { label: "上下文", value: "暂不可用" },
+        ],
+      },
+    },
+    3_200,
+  ) as { body: { elements: Array<{ tag: string; text?: { content: string } }> } };
+  const noContextFooter = noContextCard.body.elements.find((el) => el.tag === "div");
+  assert.equal(noContextFooter?.text?.content, "anthropic/claude-sonnet-4-5 · 3.2s");
   const exportControl = footerRow?.columns?.[1]?.elements[0];
   assert.equal(exportControl?.tag, "interactive_container");
   assert.equal(exportControl?.element_id, "di_export_md");

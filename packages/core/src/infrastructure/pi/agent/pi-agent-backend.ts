@@ -801,8 +801,6 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
         const settings = entry.runtime.services.settingsManager;
         const promptImages = settings.getBlockImages() ? undefined : images;
         const assistantBefore = lastAssistant(session.messages);
-        let toolSteps = 0;
-        let completedTools = 0;
         const pushProgress = (snapshot: string, meta?: ChatProgressMeta) => {
           if (!onProgress || !snapshot) return;
           progressTail = progressTail
@@ -811,18 +809,15 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
         };
         unsubscribe = session.subscribe((event) => {
           if (event.type === "tool_execution_start") {
-            toolSteps += 1;
             const hint = summarizeToolCallArgs(event.toolName, event.args);
-            const body = latestText || `正在执行工具 \`${event.toolName}\`${hint ? `（${hint}）` : ""}…`;
+            const body = latestText || `正在执行 \`${event.toolName}\`${hint ? `（${hint}）` : ""}…`;
             pushProgress(body, {
               stage: "tool",
-              label: `执行工具 ${event.toolName}`,
-              detail: toolSteps > 1 ? `第 ${toolSteps} 步` : hint,
+              label: `执行 ${event.toolName}`,
             });
             return;
           }
           if (event.type === "tool_execution_end") {
-            completedTools += 1;
             if (event.toolName === "deliver_file" && !event.isError) {
               const details = event.result?.details as
                 | { type?: string; proposal?: FileDeliveryProposal }
@@ -831,20 +826,17 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
                 fileDelivery = details.proposal;
               }
             }
-            const body = latestText || `已完成 ${completedTools} 次工具调用，正在整理结果…`;
-            pushProgress(body, {
+            pushProgress(latestText || "正在整理回复…", {
               stage: "thinking",
-              label: "处理工具结果",
-              detail: `已完成 ${completedTools} 步`,
+              label: "整理中",
             });
             return;
           }
           if (!onProgress || event.type !== "message_update") return;
           if (event.assistantMessageEvent.type === "thinking_start") {
-            pushProgress(latestText || "正在深度思考…", {
+            pushProgress(latestText || "正在思考…", {
               stage: "thinking",
-              label: "深度思考中",
-              detail: completedTools > 0 ? `已完成 ${completedTools} 次工具调用` : undefined,
+              label: "思考中",
             });
             return;
           }
@@ -859,7 +851,6 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
             pushProgress(snapshot, {
               stage: "responding",
               label: "生成中",
-              detail: completedTools > 0 ? `已完成 ${completedTools} 次工具调用` : undefined,
             });
           }
         });

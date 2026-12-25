@@ -408,6 +408,23 @@ function buildTitleElement(message: OutgoingMessage): object | undefined {
   };
 }
 
+/** 将协议层的结构化状态字段精简为飞书底部单行紧凑展示（保留用量、省去冗余标签与 provider/ 前缀）。 */
+function formatCompactStatusField(field: { label: string; value: string }): string | undefined {
+  const value = field.value.trim();
+  if (!value) return undefined;
+  if (field.label === "模型") {
+    const slash = value.indexOf("/");
+    const modelId = slash >= 0 ? value.slice(slash + 1).trim() : value;
+    return modelId && modelId !== "unknown" ? modelId : undefined;
+  }
+  if (field.label === "上下文") {
+    if (value === "暂不可用" || value === "未知" || value === "—") return undefined;
+    const compact = value.replace(/\s*[（(][^）)]*%[）)]$/u, "").trim();
+    return compact || undefined;
+  }
+  return `${field.label} ${value}`;
+}
+
 /** 状态压缩为一行小号灰色备注，不与正文争夺视觉焦点 */
 function buildStatusLine(message: OutgoingMessage, elapsedMs?: number): string {
   const status = message.status;
@@ -427,7 +444,8 @@ function buildStatusLine(message: OutgoingMessage, elapsedMs?: number): string {
     );
   }
   for (const field of status.fields ?? []) {
-    parts.push(`${field.label} ${field.value}`);
+    const formatted = formatCompactStatusField(field);
+    if (formatted) parts.push(formatted);
   }
   if (status.detail) parts.push(status.detail);
   if (elapsedMs !== undefined) parts.push(`${(elapsedMs / 1000).toFixed(1)}s`);
