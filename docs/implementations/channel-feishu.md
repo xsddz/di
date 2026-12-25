@@ -63,8 +63,8 @@
 | `actions` | 2 列按钮 `column_set`（`primary_filled` / `default` / `danger_filled`） | 支持按钮级原生二次确认框与禁用态 |
 | `toggles` | 原生 `checker` 勾选器列表 | `show_strikethrough: false`；禁用态同步下发 `disabled_tips` |
 | `item_list` | 每行 `column_set`（左文右上下文按钮）+ 底部可选 `addPicker` | 支持只读 `badge` 标签与行内 `confirm` |
-| 长文本与代码分卡 | UTF-8 字节预算切分（单卡正文 `≤ 24_000` UTF-8 字节） | 代理对安全、围栏代码块自动闭合重开并保留代码缩进；空正文不生成孤立顶部 `hr` |
-| 流式进度与「停止」 | 占位卡 + 1 秒节流合并 + 串行 `updateCard` + 运行中「停止」按钮（`chat.abort`） | `flush()` 先置 `disabled` 防迟到更新覆写终稿；`chat.abort` 同步中止在途下载并永不擦除已完成回复卡 |
+| 长文本与代码分卡 | 最终 Card 2.0 JSON 字节预算（`≤ 28_000` B，低于飞书 30 KB 硬上限）+ 单卡 Markdown 表格数上限（`≤ 4` 个） | 代理对安全、围栏代码块自动闭合重开并保留缩进、表格前紧邻标题整体随表迁移；流式截断同样遵守双上限 |
+| 流式进度与「停止」 | 占位卡 + 自适应节流（1s→1.5s→2.5s）+ `patchFeishuCard`（校验 `res.code !== 0` 与瞬断重试）+ 图标「停止」按钮（`ban_outlined` + `停止`） | `flush()` 先置 `disabled` 防迟到更新覆写终稿；终稿 PATCH 失败自动降级发新卡（支持纯文本兜底）并清理原流式卡，杜绝残留僵尸「生成中 / 停止」 |
 | 重复点击防吞 | 每次卡面变更递增 `revision` 写入元素 `name` / 回调 `_v` | 绕过 SDK 128 字符去重窗口对同控件重复切换（如开关开→关→开）的误吞 |
 
 ### 2.4 媒体收发与 Secret Input 控制面

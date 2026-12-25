@@ -6,9 +6,15 @@ import {
   buildRequestInputCard,
   buildSecretInputCard,
   hasActiveInteractiveControls,
+  MAX_CARD_JSON_BYTES,
   MAX_CARD_MARKDOWN_CHARS,
+  MAX_CARD_MARKDOWN_TABLES,
   splitOutgoingMessage,
 } from "../src/channels/feishu/card-renderer.js";
+import {
+  FeishuPatchError,
+  patchFeishuCard,
+} from "../src/channels/feishu/feishu-adapter.js";
 
 test("Feishu final replies split without losing text and keep controls on the last card", () => {
   const text = `${"a".repeat(MAX_CARD_MARKDOWN_CHARS - 100)}\n\n${"b".repeat(500)}`;
@@ -230,6 +236,7 @@ test("Feishu fence-aware splitting preserves code blocks across cards and pendin
             type?: string;
             size?: string;
             text?: { content: string };
+            icon?: { tag: string; token: string; color?: string };
             behaviors?: Array<{ value: { action: string; value: string } }>;
           }>;
         }>;
@@ -243,6 +250,11 @@ test("Feishu fence-aware splitting preserves code blocks across cards and pendin
   assert.equal(footerRow?.columns?.[1]?.elements[0]?.type, "default");
   assert.equal(footerRow?.columns?.[1]?.elements[0]?.size, "small");
   assert.equal(footerRow?.columns?.[1]?.elements[0]?.text?.content, "停止");
+  assert.deepEqual(footerRow?.columns?.[1]?.elements[0]?.icon, {
+    tag: "standard_icon",
+    token: "ban_outlined",
+    color: "grey",
+  });
   assert.deepEqual(footerRow?.columns?.[1]?.elements[0]?.behaviors?.[0]?.value, {
     action: "chat.abort",
     value: "abort",
@@ -653,4 +665,131 @@ test("Feishu card renderer enforces UTF-8 byte budget, preserves code indentatio
   }) as { body: { elements: Array<{ tag: string }> } };
   assert.ok(emptyBodyCard.body.elements.length > 0);
   assert.notEqual(emptyBodyCard.body.elements[0]?.tag, "hr");
+});
+
+test("Feishu card renderer enforces final Card 2.0 JSON byte limit and 4-table limit without losing content", () => {
+  // 1. Dense JSON-escapable quotes (20,000 raw bytes -> >40,000 serialized JSON bytes) split under MAX_CARD_JSON_BYTES
+  const quoteHeavy = '"'.repeat(20_000);
+  const quoteParts = splitOutgoingMessage(
+    {
+      title: "AI 助手",
+      text: quoteHeavy,
+      status: {
+        state: "success",
+        label: "已完成",
+        fields: [
+          { label: "模型", value: "my-proxy/gemini-4-neon" },
+          { label: "上下文", value: "12.5k / 200k (6%)" },
+        ],
+      },
+    },
+    43_000,
+  );
+  assert.ok(quoteParts.length >= 2, `expected >= 2 cards for 20k quotes, got ${quoteParts.length}`);
+  assert.equal(quoteParts.map((part) => part.text).join(""), quoteHeavy);
+  for (const part of quoteParts) {
+    const card = buildFeishuCard(part, part.status ? 43_000 : undefined);
+    const bytes = Buffer.byteLength(JSON.stringify(card), "utf8");
+    assert.ok(bytes <= MAX_CARD_JSON_BYTES, `card JSON ${bytes} exceeded ${MAX_CARD_JSON_BYTES}`);
+  }
+
+  // 2. Streaming buildFeishuCard also caps quote-heavy snapshots strictly under MAX_CARD_JSON_BYTES
+  const streamingCard = buildFeishuCard(
+    {
+      text: quoteHeavy,
+      status: { state: "processing", label: "生成中" },
+      interaction: {
+        type: "actions",
+        buttons: [{ label: "停止", action: "chat.abort", value: "abort", style: "default" }],
+      },
+    },
+    43_000,
+  );
+  const streamingBytes = Buffer.byteLength(JSON.stringify(streamingCard), "utf8");
+  assert.ok(streamingBytes <= MAX_CARD_JSON_BYTES, `streaming card JSON ${streamingBytes} exceeded ${MAX_CARD_JSON_BYTES}`);
+
+  // 3. Guides with >4 Markdown tables split cleanly before the 5th table; tables inside code fences do not count
+  const makeTable = (idx: number) => `### 表 ${idx}\n\n| 列A | 列B |\n| --- | --- |\n| v${idx}a | v${idx}b |`;
+  const fencedTable = "```md\n| not | counted |\n| --- | --- |\n| a | b |\n```";
+  const sixTablesDoc = [
+    fencedTable,
+    makeTable(1),
+    makeTable(2),
+    makeTable(3),
+    makeTable(4),
+    makeTable(5),
+    makeTable(6),
+  ].join("\n\n");
+  const tableParts = splitOutgoingMessage({ title: "AI 助手", text: sixTablesDoc });
+  assert.equal(tableParts.length, 2);
+  assert.match(tableParts[0]!.text, /表 4/);
+  assert.doesNotMatch(tableParts[0]!.text, /表 5/);
+  assert.match(tableParts[1]!.text, /\| 列A \| 列B \|/);
+  assert.match(tableParts[1]!.text, /v5a/);
+  assert.match(tableParts[1]!.text, /v6b/);
+
+  // Streaming truncation clips before the 5th table so intermediate PATCHes never hit Feishu 230099
+  const streamingTables = buildFeishuCard(
+    { text: sixTablesDoc, status: { state: "processing", label: "生成中" } },
+    10_000,
+  ) as { body: { elements: Array<{ tag: string; content?: string }> } };
+  const md = streamingTables.body.elements.find((el) => el.tag === "markdown")?.content ?? "";
+  assert.match(md, /v4b/);
+  assert.doesNotMatch(md, /v5a/);
+  assert.match(md, /最终结果将分卡发送/);
+  assert.ok(MAX_CARD_MARKDOWN_TABLES === 4);
+});
+
+test("patchFeishuCard detects HTTP-200 non-zero Feishu business codes and retries only transient errors", async () => {
+  // 1. Non-zero business code 230025 throws immediately without retrying
+  let attempts = 0;
+  await assert.rejects(
+    patchFeishuCard(
+      {
+        patchRaw: async () => {
+          attempts += 1;
+          return { code: 230025, msg: "The length of the message content reaches its limit" };
+        },
+      },
+      "om_1",
+      { schema: "2.0" },
+      { retries: 2, retryBaseDelayMs: 1 },
+    ),
+    (err: unknown) => err instanceof FeishuPatchError && err.feishuCode === 230025 && !err.retryable,
+  );
+  assert.equal(attempts, 1);
+
+  // 2. Rate-limit business code 230020 retries and succeeds when subsequent call returns code=0
+  attempts = 0;
+  await patchFeishuCard(
+    {
+      patchRaw: async () => {
+        attempts += 1;
+        if (attempts < 3) return { code: 230020, msg: "This operation triggers the frequency limit" };
+        return { code: 0, msg: "success" };
+      },
+    },
+    "om_2",
+    { schema: "2.0" },
+    { retries: 2, retryBaseDelayMs: 1 },
+  );
+  assert.equal(attempts, 3);
+
+  // 3. Permanent card schema rejection 230099 via Axios error does not retry
+  attempts = 0;
+  await assert.rejects(
+    patchFeishuCard(
+      {
+        patchRaw: async () => {
+          attempts += 1;
+          throw { response: { status: 400, data: { code: 230099, msg: "Failed to create card content" } }, message: "Bad Request" };
+        },
+      },
+      "om_3",
+      { schema: "2.0" },
+      { retries: 2, retryBaseDelayMs: 1 },
+    ),
+    (err: unknown) => err instanceof FeishuPatchError && err.feishuCode === 230099 && !err.retryable,
+  );
+  assert.equal(attempts, 1);
 });

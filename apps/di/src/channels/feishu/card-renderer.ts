@@ -10,6 +10,10 @@ import type {
 
 export const MAX_CARD_MARKDOWN_BYTES = 24_000;
 export const MAX_CARD_MARKDOWN_CHARS = MAX_CARD_MARKDOWN_BYTES;
+/** 飞书单卡片 JSON 硬上限为 30 KB（30,720 B）；预留安全余量，避免 JSON 转义或状态栏触发 230025。 */
+export const MAX_CARD_JSON_BYTES = 28_000;
+/** 飞书 Card 2.0 单个 Markdown 组件最多支持 4 个表格，超限会触发 230099 渲染拒绝。 */
+export const MAX_CARD_MARKDOWN_TABLES = 4;
 const DEFAULT_DISABLED_TIP = "当前操作已结束，如需修改请重新发送命令";
 
 export interface BuildFeishuCardOptions {
@@ -96,12 +100,94 @@ function sliceToUtf8Bytes(text: string, maxBytes: number): string {
   return text.slice(0, index);
 }
 
-function truncateMarkdown(text: string): string {
-  if (Buffer.byteLength(text, "utf8") <= MAX_CARD_MARKDOWN_BYTES) return text;
-  const clipped = sliceToUtf8Bytes(text, MAX_CARD_MARKDOWN_BYTES - 128);
-  const open = findOpenFence(clipped);
-  const closed = open ? `${clipped}\n${open.marker}` : clipped;
-  return `${closed}\n\n> 正在生成较长内容，最终结果将分卡发送。`;
+const TABLE_SEPARATOR_RE = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$|^\s*\|\s*:?-{3,}:?\s*\|\s*$/;
+
+/** 找出非代码围栏内所有 Markdown 表格的表头起始行索引。 */
+function findMarkdownTableStartLines(lines: string[]): number[] {
+  const starts: number[] = [];
+  let open: OpenFence | undefined;
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i]!;
+    const fenceMatch = line.match(/^(`{3,}|~{3,})(.*)$/);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]!;
+      const rest = fenceMatch[2]!.trim();
+      if (!open) open = { marker, lang: rest };
+      else if (marker[0] === open.marker[0] && marker.length >= open.marker.length && rest === "") open = undefined;
+      i += 1;
+      continue;
+    }
+    if (!open && i + 1 < lines.length && line.includes("|") && TABLE_SEPARATOR_RE.test(lines[i + 1]!)) {
+      starts.push(i);
+      i += 2;
+      while (i < lines.length && lines[i]!.trim() !== "" && lines[i]!.includes("|")) {
+        i += 1;
+      }
+      continue;
+    }
+    i += 1;
+  }
+  return starts;
+}
+
+/** 若表格正上方紧邻标题行，将切分点提前到标题之前，避免标题与表格被拆到两张卡。 */
+function adjustTableCutLine(lines: string[], tableHeaderLine: number, minLine: number): number {
+  let probe = tableHeaderLine - 1;
+  while (probe >= minLine && lines[probe]!.trim() === "") probe -= 1;
+  if (probe >= minLine && /^#{1,6}\s/.test(lines[probe]!)) {
+    return probe;
+  }
+  return tableHeaderLine;
+}
+
+/** 按飞书单 Markdown 组件最多 4 个表格的限制切分正文，保留完整表格不截断。 */
+function splitByTableLimit(text: string, maxTables = MAX_CARD_MARKDOWN_TABLES): string[] {
+  const lines = text.split("\n");
+  const starts = findMarkdownTableStartLines(lines);
+  if (starts.length <= maxTables) return [text];
+
+  const chunks: string[] = [];
+  let offset = 0;
+  let tableIndex = maxTables;
+  while (tableIndex < starts.length) {
+    const cutLine = adjustTableCutLine(lines, starts[tableIndex]!, offset + 1);
+    const head = lines.slice(offset, cutLine).join("\n").trimEnd();
+    if (head) chunks.push(head);
+    offset = cutLine;
+    tableIndex += maxTables;
+  }
+  const tail = lines.slice(offset).join("\n").trimStart();
+  if (tail) chunks.push(tail);
+  return chunks.length > 0 ? chunks : [text];
+}
+
+function cardJsonBytes(card: object): number {
+  return Buffer.byteLength(JSON.stringify(card), "utf8");
+}
+
+function truncateMarkdown(text: string, maxBytes = MAX_CARD_MARKDOWN_BYTES): string {
+  let working = text;
+  let truncated = false;
+
+  const lines = working.split("\n");
+  const tableStarts = findMarkdownTableStartLines(lines);
+  if (tableStarts.length > MAX_CARD_MARKDOWN_TABLES) {
+    const cutLine = adjustTableCutLine(lines, tableStarts[MAX_CARD_MARKDOWN_TABLES]!, 1);
+    working = lines.slice(0, cutLine).join("\n").trimEnd();
+    truncated = true;
+  }
+
+  const notice = "\n\n> 正在生成较长内容，最终结果将分卡发送。";
+  const noticeBytes = Buffer.byteLength(notice, "utf8");
+  if (Buffer.byteLength(working, "utf8") > maxBytes) {
+    const clipped = sliceToUtf8Bytes(working, Math.max(128, maxBytes - noticeBytes - 32));
+    const open = findOpenFence(clipped);
+    working = open ? `${clipped}\n${open.marker}` : clipped;
+    truncated = true;
+  }
+
+  return truncated ? `${working}${notice}` : working;
 }
 
 function escapeInline(text: string): string {
@@ -136,20 +222,82 @@ function splitText(text: string, byteLimit: number): string[] {
   return parts;
 }
 
-/** 最终回复分卡；确认控件和运行状态只保留在最后一张。 */
-export function splitOutgoingMessage(message: OutgoingMessage): OutgoingMessage[] {
+function splitChunkToJsonBudget(
+  chunk: string,
+  template: OutgoingMessage,
+  elapsedMs: number | undefined,
+): string[] {
+  const measure = (text: string): number =>
+    cardJsonBytes(assembleFeishuCard({ ...template, text }, text, elapsedMs));
+
+  if (measure(chunk) <= MAX_CARD_JSON_BYTES) return [chunk];
+
+  const overheadBytes = cardJsonBytes(assembleFeishuCard({ ...template, text: "" }, "", elapsedMs));
+  const jsonTextBudget = Math.max(512, MAX_CARD_JSON_BYTES - overheadBytes - 256);
+  const queue = [chunk];
+  const result: string[] = [];
+
+  while (queue.length > 0) {
+    const item = queue.shift()!;
+    const itemJsonBytes = measure(item);
+    if (itemJsonBytes <= MAX_CARD_JSON_BYTES) {
+      result.push(item);
+      continue;
+    }
+    const rawBytes = Buffer.byteLength(item, "utf8");
+    if (rawBytes <= 512) {
+      result.push(item);
+      continue;
+    }
+    const itemJsonTextBytes = Math.max(1, itemJsonBytes - overheadBytes);
+    const scaledLimit = Math.floor(rawBytes * (jsonTextBudget / itemJsonTextBytes) * 0.9);
+    const nextLimit = Math.max(512, Math.min(rawBytes - 256, scaledLimit));
+    if (nextLimit >= rawBytes) {
+      result.push(item);
+      continue;
+    }
+    const subChunks = splitText(item, nextLimit);
+    if (subChunks.length < 2) {
+      result.push(item);
+      continue;
+    }
+    queue.unshift(...subChunks);
+  }
+  return result;
+}
+
+/** 最终回复分卡；保证单卡 JSON <= 28 KB 且表格 <= 4 个，确认控件与运行状态只保留在最后一张。 */
+export function splitOutgoingMessage(message: OutgoingMessage, elapsedMs?: number): OutgoingMessage[] {
   const titleReserve = message.title && message.title !== "AI 助手"
     ? Math.min(Buffer.byteLength(message.title, "utf8") + 16, 512)
     : 0;
-  const chunks = splitText(message.text, MAX_CARD_MARKDOWN_BYTES - titleReserve);
-  if (chunks.length === 1) return [message];
-  return chunks.map((text, index) => ({
+  const initialChunks = splitByTableLimit(message.text).flatMap((chunk) =>
+    splitText(chunk, MAX_CARD_MARKDOWN_BYTES - titleReserve),
+  );
+
+  const boundedChunks: string[] = [];
+  for (let i = 0; i < initialChunks.length; i++) {
+    const isFirst = i === 0;
+    const isLast = i === initialChunks.length - 1;
+    const template: OutgoingMessage = {
+      ...message,
+      title: isFirst ? message.title : undefined,
+      fallbackText: undefined,
+      interaction: isLast ? message.interaction : undefined,
+      status: isLast ? message.status : undefined,
+    };
+    const partElapsed = isLast && template.status ? elapsedMs : undefined;
+    boundedChunks.push(...splitChunkToJsonBudget(initialChunks[i]!, template, partElapsed));
+  }
+
+  if (boundedChunks.length === 1) return [message];
+  return boundedChunks.map((text, index) => ({
     ...message,
     title: index === 0 ? message.title : undefined,
     text,
     fallbackText: undefined,
-    interaction: index === chunks.length - 1 ? message.interaction : undefined,
-    status: index === chunks.length - 1 ? message.status : undefined,
+    interaction: index === boundedChunks.length - 1 ? message.interaction : undefined,
+    status: index === boundedChunks.length - 1 ? message.status : undefined,
   }));
 }
 
@@ -173,10 +321,6 @@ function buildTitleElement(message: OutgoingMessage): object | undefined {
       text_color: isError ? "red" : "grey",
     },
   };
-}
-
-function buildMainContent(message: OutgoingMessage): string {
-  return truncateMarkdown(message.text);
 }
 
 /** 状态压缩为一行小号灰色备注，不与正文争夺视觉焦点 */
@@ -501,22 +645,19 @@ function buildCardSummary(message: OutgoingMessage): string {
   return `${titlePrefix ? `${titlePrefix}：` : ""}${source}`.slice(0, 100);
 }
 
-/**
- * 极简飞书 Card 2.0：正文 + 原生结构化控件 + 一行状态备注。
- * 支持 options.disabled 原位置灰锁定所有交互控件，不删控件、不跳版面。
- */
-export function buildFeishuCard(
+function assembleFeishuCard(
   message: OutgoingMessage,
+  markdownContent: string,
   elapsedMs?: number,
   options?: BuildFeishuCardOptions,
 ): object {
   const elements: object[] = [];
   const titleElement = buildTitleElement(message);
   if (titleElement) elements.push(titleElement);
-  if (message.text.trim().length > 0) {
+  if (markdownContent.trim().length > 0) {
     elements.push({
       tag: "markdown",
-      content: buildMainContent(message),
+      content: markdownContent,
       text_size: "normal",
     });
   }
@@ -692,6 +833,11 @@ export function buildFeishuCard(
                 tag: "button",
                 element_id: "di_stop",
                 text: { tag: "plain_text", content: inlineStopButton.label.slice(0, 20) },
+                icon: {
+                  tag: "standard_icon",
+                  token: "ban_outlined",
+                  color: "grey",
+                },
                 type: "default",
                 size: "small",
                 width: "default",
@@ -744,6 +890,34 @@ export function buildFeishuCard(
       elements,
     },
   };
+}
+
+/**
+ * 极简飞书 Card 2.0：正文 + 原生结构化控件 + 一行状态备注。
+ * 支持 options.disabled 原位置灰锁定所有交互控件，不删控件、不跳版面；
+ * 并保证最终序列化 JSON 不超过飞书单卡安全字节预算。
+ */
+export function buildFeishuCard(
+  message: OutgoingMessage,
+  elapsedMs?: number,
+  options?: BuildFeishuCardOptions,
+): object {
+  let limit = MAX_CARD_MARKDOWN_BYTES;
+  let content = message.text.trim().length > 0 ? truncateMarkdown(message.text, limit) : "";
+  let card = assembleFeishuCard(message, content, elapsedMs, options);
+  if (content.length === 0) return card;
+
+  for (let pass = 0; pass < 5; pass++) {
+    const bytes = cardJsonBytes(card);
+    if (bytes <= MAX_CARD_JSON_BYTES) return card;
+    const excess = bytes - MAX_CARD_JSON_BYTES;
+    const nextLimit = Math.max(256, Math.min(limit - 512, limit - Math.ceil(excess * 1.1)));
+    if (nextLimit >= limit) break;
+    limit = nextLimit;
+    content = truncateMarkdown(message.text, limit);
+    card = assembleFeishuCard(message, content, elapsedMs, options);
+  }
+  return card;
 }
 
 /** 私聊秘密输入卡片；初始卡片不包含秘密，提交值只存在于飞书 form_value 回调。 */

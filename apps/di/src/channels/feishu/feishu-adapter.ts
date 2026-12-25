@@ -49,6 +49,8 @@ export interface FeishuAdapterOptions {
 }
 
 const STREAM_UPDATE_INTERVAL_MS = 1_000;
+const STREAM_RELAXED_INTERVAL_MS = 1_500;
+const STREAM_SLOW_INTERVAL_MS = 2_500;
 const MAX_ATTACHMENTS = 5;
 const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 const MAX_TOTAL_ATTACHMENT_BYTES = 30 * 1024 * 1024;
@@ -148,6 +150,154 @@ async function readBoundedFeishuResource(
     }
   }
   throw new Error(`下载附件 ${label} 返回了无法解析的响应格式。`);
+}
+
+const NON_RETRYABLE_FEISHU_CODES = new Set([
+  230001, // 请求参数错误
+  230006, // 机器人能力未启用
+  230011, // 消息已撤回
+  230025, // 消息体超 30 KB 上限
+  230031, // 超出 14 天可编辑窗口
+  230072, // 超出单条消息编辑次数/状态限制
+  230099, // 卡片 JSON 校验/渲染失败
+]);
+
+const CARD_FALLBACK_FEISHU_CODES = new Set([230001, 230025, 230099]);
+
+export class FeishuPatchError extends Error {
+  readonly feishuCode?: number;
+  readonly retryable: boolean;
+
+  constructor(message: string, feishuCode: number | undefined, retryable: boolean, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "FeishuPatchError";
+    this.feishuCode = feishuCode;
+    this.retryable = retryable;
+  }
+}
+
+export interface FeishuErrorInfo {
+  code?: number;
+  stringCode?: string;
+  status?: number;
+  message: string;
+}
+
+export function extractFeishuErrorInfo(error: unknown): FeishuErrorInfo {
+  if (error instanceof FeishuPatchError) {
+    return { code: error.feishuCode, message: error.message };
+  }
+  if (error && typeof error === "object") {
+    const record = error as {
+      code?: unknown;
+      status?: unknown;
+      message?: unknown;
+      cause?: unknown;
+      response?: { status?: unknown; data?: { code?: unknown; msg?: unknown } };
+    };
+    const causeInfo = record.cause && record.cause !== error ? extractFeishuErrorInfo(record.cause) : undefined;
+    const responseCode = typeof record.response?.data?.code === "number" ? record.response.data.code : undefined;
+    const directCode = typeof record.code === "number" ? record.code : undefined;
+    const stringCode = typeof record.code === "string" ? record.code : causeInfo?.stringCode;
+    const status = typeof record.response?.status === "number"
+      ? record.response.status
+      : (typeof record.status === "number" ? record.status : causeInfo?.status);
+    const responseMsg = typeof record.response?.data?.msg === "string" ? record.response.data.msg : undefined;
+    const baseMsg = typeof record.message === "string" ? record.message : String(error);
+    return {
+      code: responseCode ?? directCode ?? causeInfo?.code,
+      stringCode,
+      status,
+      message: responseMsg ? `${baseMsg} (${responseMsg})` : baseMsg,
+    };
+  }
+  return { message: String(error) };
+}
+
+export function isRetryableFeishuPatchError(info: FeishuErrorInfo): boolean {
+  if (info.code !== undefined) {
+    if (NON_RETRYABLE_FEISHU_CODES.has(info.code)) return false;
+    if (info.code === 230020) return true; // 单条消息更新频控 (5 QPS)
+  }
+  if (info.status !== undefined) {
+    if (info.status === 429 || info.status >= 500) return true;
+    if (info.status >= 400 && info.status < 500) return false;
+  }
+  const lower = info.message.toLowerCase();
+  return /429|rate.?limit|230020|econn(?:reset|refused|aborted)|etimedout|eai_again|enotfound|socket|timeout|timed out|fetch failed|network/.test(lower);
+}
+
+function isCardPayloadRejection(info: FeishuErrorInfo): boolean {
+  if (info.code !== undefined && CARD_FALLBACK_FEISHU_CODES.has(info.code)) return true;
+  if (info.stringCode === "format") return true;
+  if (info.status === 400) return true;
+  return /message_id missing|230099|230025|card content/i.test(info.message);
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
+}
+
+export interface FeishuCardPatchTransport {
+  patchRaw?: (messageId: string, content: string) => Promise<{ code?: number; msg?: string } | void>;
+  updateCardFallback?: (messageId: string, card: object) => Promise<void>;
+}
+
+/**
+ * 可靠更新飞书卡片：
+ * 1. 直接校验 im.v1.message.patch 响应的业务 code !== 0，杜绝 SDK 静默吞掉 230025/230099/230020；
+ * 2. 仅对频控/5xx/网络瞬断做短退避重试，对超长或 Schema 错误立即暴露给调用方降级。
+ */
+export async function patchFeishuCard(
+  transport: FeishuCardPatchTransport,
+  messageId: string,
+  card: object,
+  options?: { retries?: number; isClosed?: () => boolean; retryBaseDelayMs?: number },
+): Promise<void> {
+  const content = JSON.stringify(card);
+  const bytes = Buffer.byteLength(content, "utf8");
+  const maxAttempts = 1 + Math.max(0, options?.retries ?? 0);
+  const baseDelayMs = options?.retryBaseDelayMs ?? 400;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      if (transport.patchRaw) {
+        const res = await transport.patchRaw(messageId, content);
+        if (res && typeof res === "object" && typeof res.code === "number" && res.code !== 0) {
+          const msg = typeof res.msg === "string" && res.msg ? res.msg : "unknown error";
+          throw new FeishuPatchError(
+            `飞书卡片更新被拒 (code=${res.code}, bytes=${bytes}): ${msg}`,
+            res.code,
+            isRetryableFeishuPatchError({ code: res.code, message: msg }),
+          );
+        }
+      } else if (transport.updateCardFallback) {
+        await transport.updateCardFallback(messageId, card);
+      } else {
+        throw new Error("未配置飞书卡片更新通道。");
+      }
+      return;
+    } catch (error) {
+      const info = extractFeishuErrorInfo(error);
+      const retryable = error instanceof FeishuPatchError
+        ? error.retryable
+        : isRetryableFeishuPatchError(info);
+      if (!retryable || attempt + 1 >= maxAttempts || options?.isClosed?.()) {
+        if (error instanceof FeishuPatchError) throw error;
+        const codeTag = info.code !== undefined ? `code=${info.code}, ` : (info.status !== undefined ? `http=${info.status}, ` : "");
+        throw new FeishuPatchError(
+          `飞书卡片更新失败 (${codeTag}bytes=${bytes}): ${info.message}`,
+          info.code,
+          retryable,
+          { cause: error },
+        );
+      }
+      await sleepMs(baseDelayMs * (attempt + 1));
+    }
+  }
 }
 
 interface ProgressUpdater {
@@ -330,6 +480,60 @@ export class FeishuAdapter implements PlatformAdapter {
     return entry.revision;
   }
 
+  private async patchCard(
+    messageId: string,
+    card: object,
+    options?: { retries?: number },
+  ): Promise<void> {
+    const rawPatch = this.channel.rawClient?.im?.v1?.message?.patch;
+    await patchFeishuCard(
+      rawPatch
+        ? {
+            patchRaw: (id, content) =>
+              rawPatch({
+                path: { message_id: id },
+                data: { content },
+              }),
+          }
+        : {
+            updateCardFallback: (id, nextCard) => this.channel.updateCard(id, nextCard),
+          },
+      messageId,
+      card,
+      { retries: options?.retries ?? 0, isClosed: () => this.closed },
+    );
+  }
+
+  private async sendCardOrPlainFallback(
+    chatId: string,
+    part: OutgoingMessage,
+    card: object,
+    options?: { replyTo?: string; replyInThread?: boolean },
+  ): Promise<{ messageId: string; usedCard: boolean }> {
+    try {
+      const sent = await this.channel.send(chatId, { card }, options);
+      return { messageId: sent.messageId, usedCard: true };
+    } catch (error) {
+      const info = extractFeishuErrorInfo(error);
+      if (!isCardPayloadRejection(info)) throw error;
+      console.warn(`${this.logTag} 卡片发送被拒 (${info.code ?? info.status ?? "unknown"})，降级为纯文本消息:`, info.message);
+      const plain = (part.fallbackText || part.text || part.title || "（无内容）").slice(0, 30_000);
+      const sent = await this.channel.send(chatId, { text: plain }, options);
+      return { messageId: sent.messageId, usedCard: false };
+    }
+  }
+
+  /** 终稿更新失败并降级为新回复后，清理原流式占位卡片，避免残留「生成中 / 停止」僵尸态。 */
+  private async finalizeZombieStreamingCard(messageId: string): Promise<void> {
+    const cleanupCard = buildFeishuCard({
+      text: "回复已完成，完整内容已在下方发送。",
+      status: { state: "info", label: "已在下方发送" },
+    });
+    await this.patchCard(messageId, cleanupCard, { retries: 1 }).catch((error) => {
+      console.warn(`${this.logTag} 清理旧流式卡片失败 message=${messageId}:`, error instanceof Error ? error.message : String(error));
+    });
+  }
+
   private async freezeActiveInteractiveCard(
     scope: ConversationScope,
     ownerOpenId?: string,
@@ -341,7 +545,7 @@ export class FeishuAdapter implements PlatformAdapter {
     const active = this.activeInteractiveCards.get(key);
     if (!active || active.messageId === excludeMessageId) return;
     this.activeInteractiveCards.delete(key);
-    await this.channel.updateCard(
+    await this.patchCard(
       active.messageId,
       buildFeishuCard(active.message, active.elapsedMs, { disabled: true, disabledTip }),
     ).catch(() => undefined);
@@ -368,7 +572,7 @@ export class FeishuAdapter implements PlatformAdapter {
   private async freezeCardSnapshot(messageId: string, disabledTip: string): Promise<void> {
     const entry = this.messageScopes.get(messageId);
     if (!entry?.lastMessage || !hasActiveInteractiveControls(entry.lastMessage)) return;
-    await this.channel.updateCard(
+    await this.patchCard(
       messageId,
       buildFeishuCard(entry.lastMessage, entry.lastElapsedMs, { disabled: true, disabledTip }),
     ).catch(() => undefined);
@@ -378,7 +582,7 @@ export class FeishuAdapter implements PlatformAdapter {
     const entry = this.messageScopes.get(messageId);
     if (!entry?.lastMessage) return;
     const revision = this.nextCardRevision(messageId);
-    await this.channel.updateCard(
+    await this.patchCard(
       messageId,
       buildFeishuCard(entry.lastMessage, entry.lastElapsedMs, { revision }),
     ).catch(() => undefined);
@@ -401,7 +605,7 @@ export class FeishuAdapter implements PlatformAdapter {
   private async finalizeSubmittedAuthCards(cards: SubmittedAuthCard[], succeeded: boolean): Promise<void> {
     const statusNote = succeeded ? "已完成" : "已提交";
     for (const card of cards) {
-      await this.channel.updateCard(
+      await this.patchCard(
         card.messageId,
         this.buildFrozenAuthCard(card, statusNote),
       ).catch(() => undefined);
@@ -526,7 +730,6 @@ export class FeishuAdapter implements PlatformAdapter {
         text: error instanceof Error ? error.message : String(error),
       };
     }
-    const parts = splitOutgoingMessage(result);
     const totalElapsed = Date.now() - startedAt;
     const elapsedFor = (part: OutgoingMessage): number | undefined => {
       if (!part.status) return undefined;
@@ -535,21 +738,29 @@ export class FeishuAdapter implements PlatformAdapter {
       }
       return undefined;
     };
+    const parts = splitOutgoingMessage(result, elapsedFor(result));
     const cards = parts.map((part) => buildFeishuCard(part, elapsedFor(part)));
     let startIndex = 0;
+    let fellBackFromStreamingCard = false;
     if (cardMessageId) {
       try {
-        await this.channel.updateCard(cardMessageId, cards[0]!);
+        await this.patchCard(cardMessageId, cards[0]!, { retries: 2 });
         await this.trackInteractiveCard(cardMessageId, conversationScope, message.senderId, parts[0]!, elapsedFor(parts[0]!));
         startIndex = 1;
       } catch (error) {
+        fellBackFromStreamingCard = true;
         console.error(`${this.logTag} 更新回复卡片失败 message=${cardMessageId}，降级为新回复:`, error);
       }
     }
     for (let index = startIndex; index < cards.length; index++) {
       const part = parts[index]!;
-      const sent = await this.channel.send(message.chatId, { card: cards[index]! }, this.replyOptions(message));
-      await this.trackInteractiveCard(sent.messageId, conversationScope, message.senderId, part, elapsedFor(part));
+      const sent = await this.sendCardOrPlainFallback(message.chatId, part, cards[index]!, this.replyOptions(message));
+      if (sent.usedCard) {
+        await this.trackInteractiveCard(sent.messageId, conversationScope, message.senderId, part, elapsedFor(part));
+      }
+    }
+    if (fellBackFromStreamingCard && cardMessageId) {
+      await this.finalizeZombieStreamingCard(cardMessageId);
     }
   }
 
@@ -773,7 +984,7 @@ export class FeishuAdapter implements PlatformAdapter {
         await this.restoreCardSnapshot(event.messageId);
       }
       if (authProgressMessageId) {
-        await this.channel.updateCard(
+        await this.patchCard(
           authProgressMessageId,
           buildFeishuCard({ title: "已取消认证", text: "已取消本次认证流程。", status: { state: "info", label: "已取消" } }),
         ).catch(() => undefined);
@@ -790,12 +1001,12 @@ export class FeishuAdapter implements PlatformAdapter {
       };
     }
 
-    const parts = splitOutgoingMessage(result);
     const totalElapsed = Date.now() - startedAt;
     const elapsedFor = (part: OutgoingMessage): number | undefined =>
       part.status && (part.status.state === "processing" || Boolean(part.status.fields?.length))
         ? totalElapsed
         : undefined;
+    const parts = splitOutgoingMessage(result, elapsedFor(result));
 
     // 若本次交互冻结了父卡片以发起认证子流：保持父卡片原位置灰留档，把结果发在认证子流中；失败时非消费型卡恢复方便重试
     if (parentFrozenForAuth) {
@@ -813,19 +1024,26 @@ export class FeishuAdapter implements PlatformAdapter {
         }
       }
       let startIndex = 0;
+      let fellBackFromAuthProgress = false;
       if (authProgressMessageId) {
         try {
-          await this.channel.updateCard(authProgressMessageId, cards[0]!);
+          await this.patchCard(authProgressMessageId, cards[0]!, { retries: 2 });
           await this.trackInteractiveCard(authProgressMessageId, conversationScope, ownerOpenId ?? event.operator.openId, parts[0]!, elapsedFor(parts[0]!));
           startIndex = 1;
-        } catch {
-          // 降级发新卡
+        } catch (error) {
+          fellBackFromAuthProgress = true;
+          console.error(`${this.logTag} 更新认证进度卡片失败 message=${authProgressMessageId}，降级为新回复:`, error);
         }
       }
       for (let index = startIndex; index < cards.length; index++) {
         const part = parts[index]!;
-        const sent = await this.channel.send(event.chatId, { card: cards[index]! }, { replyTo: event.messageId });
-        await this.trackInteractiveCard(sent.messageId, conversationScope, ownerOpenId ?? event.operator.openId, part, elapsedFor(part));
+        const sent = await this.sendCardOrPlainFallback(event.chatId, part, cards[index]!, { replyTo: event.messageId });
+        if (sent.usedCard) {
+          await this.trackInteractiveCard(sent.messageId, conversationScope, ownerOpenId ?? event.operator.openId, part, elapsedFor(part));
+        }
+      }
+      if (fellBackFromAuthProgress && authProgressMessageId) {
+        await this.finalizeZombieStreamingCard(authProgressMessageId);
       }
       return;
     }
@@ -836,7 +1054,7 @@ export class FeishuAdapter implements PlatformAdapter {
     );
     let startIndex = 0;
     try {
-      await this.channel.updateCard(event.messageId, cards[0]!);
+      await this.patchCard(event.messageId, cards[0]!, { retries: 2 });
       await this.trackInteractiveCard(event.messageId, conversationScope, ownerOpenId ?? event.operator.openId, parts[0]!, elapsedFor(parts[0]!));
       startIndex = 1;
     } catch (error) {
@@ -844,8 +1062,10 @@ export class FeishuAdapter implements PlatformAdapter {
     }
     for (let index = startIndex; index < cards.length; index++) {
       const part = parts[index]!;
-      const sent = await this.channel.send(event.chatId, { card: cards[index]! }, { replyTo: event.messageId });
-      await this.trackInteractiveCard(sent.messageId, conversationScope, ownerOpenId ?? event.operator.openId, part, elapsedFor(part));
+      const sent = await this.sendCardOrPlainFallback(event.chatId, part, cards[index]!, { replyTo: event.messageId });
+      if (sent.usedCard) {
+        await this.trackInteractiveCard(sent.messageId, conversationScope, ownerOpenId ?? event.operator.openId, part, elapsedFor(part));
+      }
     }
   }
 
@@ -900,7 +1120,7 @@ export class FeishuAdapter implements PlatformAdapter {
       this.pendingAuthInputs.delete(operatorOpenId);
       clearTimeout(current.timer);
       current.reject(new Error("认证流程已被新的输入请求替换。"));
-      void this.channel.updateCard(
+      void this.patchCard(
         current.messageId,
         this.buildFrozenAuthCard({ messageId: current.messageId, kind: current.kind, request: current.request }, "已替换"),
       ).catch(() => undefined);
@@ -909,7 +1129,7 @@ export class FeishuAdapter implements PlatformAdapter {
     const sent = await this.channel.send(chatId, { card }, { replyTo });
     // 若在等待 send 返回期间同一用户已发起新的认证输入，立即置灰本卡并拒绝，避免孤儿 Promise 永久挂起
     if (this.authSessionGenerations.get(operatorOpenId) !== generation) {
-      void this.channel.updateCard(
+      void this.patchCard(
         sent.messageId,
         this.buildFrozenAuthCard({ messageId: sent.messageId, kind, request }, "已替换"),
       ).catch(() => undefined);
@@ -923,7 +1143,7 @@ export class FeishuAdapter implements PlatformAdapter {
         if (!pending || pending.messageId !== sent.messageId) return;
         this.pendingAuthInputs.delete(operatorOpenId);
         reject(new Error("认证输入已超时，请重新发起认证。"));
-        void this.channel.updateCard(
+        void this.patchCard(
           sent.messageId,
           this.buildFrozenAuthCard({ messageId: sent.messageId, kind, request }, "已超时"),
         ).catch(() => undefined);
@@ -959,7 +1179,7 @@ export class FeishuAdapter implements PlatformAdapter {
       const cancelledCard = pending.kind === "secret"
         ? buildSecretInputCard(pending.request as SecretInputRequest, { disabled: true, statusNote: "已取消", cancelLabel: "已取消" })
         : buildRequestInputCard(pending.request as RequestInputRequest, { disabled: true, statusNote: "已取消", cancelLabel: "已取消" });
-      void this.channel.updateCard(event.messageId, cancelledCard).catch(() => undefined);
+      void this.patchCard(event.messageId, cancelledCard).catch(() => undefined);
       return true;
     }
 
@@ -982,7 +1202,7 @@ export class FeishuAdapter implements PlatformAdapter {
             revision: pending.revision,
             validationHint: "输入内容不能为空，请重新输入。",
           });
-      void this.channel.updateCard(event.messageId, retryCard).catch(() => undefined);
+      void this.patchCard(event.messageId, retryCard).catch(() => undefined);
       return true;
     }
 
@@ -991,7 +1211,7 @@ export class FeishuAdapter implements PlatformAdapter {
     const submitted: SubmittedAuthCard = { messageId: event.messageId, kind: pending.kind, request: pending.request };
     pending.onSubmitted?.(submitted);
     pending.resolve(value);
-    void this.channel.updateCard(
+    void this.patchCard(
       event.messageId,
       this.buildFrozenAuthCard(submitted, "验证中…", "提交中"),
     ).catch(() => undefined);
@@ -1092,19 +1312,28 @@ export class FeishuAdapter implements PlatformAdapter {
   }
 
   /**
-   * 飞书流式更新器：最多每秒更新一次，只保留最新完整快照，所有 updateCard 串行执行。
-   * 更新失败后停止中间更新；最终卡片仍由 onMessage 单独尝试写入。
+   * 飞书流式更新器：串行节流刷新最新完整快照，并在长回复时自动放缓节拍降低 PATCH 频控风险。
+   * 更新失败后停止中间更新并记录明确错误码；最终卡片仍由 onMessage 单独重试与兜底清理。
    */
   private createProgressUpdater(messageId: string, startedAt: number): ProgressUpdater {
     let latest: OutgoingProgress | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let updateTail = Promise.resolve();
     let lastUpdatedAt = 0;
+    let updateCount = 0;
+    let lastPayloadKey = "";
     let disabled = false;
+
+    const currentIntervalMs = () =>
+      updateCount >= 30
+        ? STREAM_SLOW_INTERVAL_MS
+        : updateCount >= 15
+          ? STREAM_RELAXED_INTERVAL_MS
+          : STREAM_UPDATE_INTERVAL_MS;
 
     const schedule = () => {
       if (timer || disabled || !latest) return;
-      const delay = Math.max(0, STREAM_UPDATE_INTERVAL_MS - (Date.now() - lastUpdatedAt));
+      const delay = Math.max(0, currentIntervalMs() - (Date.now() - lastUpdatedAt));
       timer = setTimeout(() => {
         timer = undefined;
         const progress = latest;
@@ -1113,10 +1342,12 @@ export class FeishuAdapter implements PlatformAdapter {
         updateTail = updateTail
           .then(async () => {
             if (disabled) return;
-            await this.channel.updateCard(
-              messageId,
-              buildFeishuCard(progress, Date.now() - startedAt),
-            );
+            const payloadKey = `${progress.text}\u0000${progress.status?.label ?? ""}\u0000${progress.status?.detail ?? ""}`;
+            if (payloadKey === lastPayloadKey) return;
+            const card = buildFeishuCard(progress, Date.now() - startedAt);
+            await this.patchCard(messageId, card, { retries: 0 });
+            lastPayloadKey = payloadKey;
+            updateCount += 1;
             lastUpdatedAt = Date.now();
           })
           .catch((error) => {
