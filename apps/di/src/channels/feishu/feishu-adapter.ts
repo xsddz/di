@@ -27,7 +27,10 @@ import {
   buildPendingCard,
   buildRequestInputCard,
   buildSecretInputCard,
+  deriveMarkdownExportFileName,
+  FEISHU_EXPORT_REPLY_ACTION,
   hasActiveInteractiveControls,
+  shouldOfferExportReplyButton,
   splitOutgoingMessage,
 } from "./card-renderer.js";
 import {
@@ -56,6 +59,71 @@ const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 const MAX_TOTAL_ATTACHMENT_BYTES = 30 * 1024 * 1024;
 const MAX_FEISHU_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024;
 const MAX_MESSAGE_SCOPES = 10_000;
+const MAX_EXPORT_REPLY_ENTRIES = 200;
+const MAX_EXPORT_REPLY_TOTAL_BYTES = 10 * 1024 * 1024;
+const MAX_EXPORT_REPLY_ITEM_BYTES = 2 * 1024 * 1024;
+const EXPORT_REPLY_TTL_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * 回复原文有界 LRU 缓存：仅供飞书卡片底部「导出 Markdown 文件」图标按需上传，
+ * 同时约束条数、总字节数与 TTL，防止长运行进程内存膨胀。
+ */
+export class BoundedReplyExportCache {
+  private readonly entries = new Map<string, { text: string; bytes: number; expiresAt: number }>();
+  private totalBytes = 0;
+
+  constructor(
+    private readonly maxEntries = MAX_EXPORT_REPLY_ENTRIES,
+    private readonly maxTotalBytes = MAX_EXPORT_REPLY_TOTAL_BYTES,
+    private readonly maxItemBytes = MAX_EXPORT_REPLY_ITEM_BYTES,
+    private readonly ttlMs = EXPORT_REPLY_TTL_MS,
+  ) {}
+
+  set(messageId: string, text: string, now = Date.now()): void {
+    const bytes = Buffer.byteLength(text, "utf8");
+    if (bytes === 0 || bytes > this.maxItemBytes || bytes > this.maxTotalBytes) return;
+    this.delete(messageId);
+    this.pruneExpired(now);
+    while (this.entries.size >= this.maxEntries || this.totalBytes + bytes > this.maxTotalBytes) {
+      const oldestKey = this.entries.keys().next().value;
+      if (oldestKey === undefined) break;
+      this.delete(oldestKey);
+    }
+    this.entries.set(messageId, { text, bytes, expiresAt: now + this.ttlMs });
+    this.totalBytes += bytes;
+  }
+
+  get(messageId: string, now = Date.now()): string | undefined {
+    const entry = this.entries.get(messageId);
+    if (!entry) return undefined;
+    if (entry.expiresAt <= now) {
+      this.delete(messageId);
+      return undefined;
+    }
+    // 刷新 LRU 顺序
+    this.entries.delete(messageId);
+    this.entries.set(messageId, entry);
+    return entry.text;
+  }
+
+  private delete(messageId: string): void {
+    const existing = this.entries.get(messageId);
+    if (!existing) return;
+    this.entries.delete(messageId);
+    this.totalBytes = Math.max(0, this.totalBytes - existing.bytes);
+  }
+
+  private pruneExpired(now: number): void {
+    for (const [id, entry] of this.entries) {
+      if (entry.expiresAt <= now) this.delete(id);
+    }
+  }
+
+  clear(): void {
+    this.entries.clear();
+    this.totalBytes = 0;
+  }
+}
 
 function imageMimeType(data: Buffer): string | undefined {
   if (data.length >= 8 && data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
@@ -376,6 +444,7 @@ export class FeishuAdapter implements PlatformAdapter {
   private readonly messageScopes = new Map<string, RememberedCard>();
   private readonly activeInteractiveCards = new Map<string, { messageId: string; message: OutgoingMessage; elapsedMs?: number }>();
   private readonly inflightCards = new Map<string, AbortController>();
+  private readonly replyExports = new BoundedReplyExportCache();
 
   constructor(private readonly options: FeishuAdapterOptions) {
     this.channel = lark.createLarkChannel({
@@ -738,14 +807,23 @@ export class FeishuAdapter implements PlatformAdapter {
       }
       return undefined;
     };
+    const exportableReply = shouldOfferExportReplyButton(result);
     const parts = splitOutgoingMessage(result, elapsedFor(result));
-    const cards = parts.map((part) => buildFeishuCard(part, elapsedFor(part)));
+    const cards = parts.map((part, index) =>
+      buildFeishuCard(
+        part,
+        elapsedFor(part),
+        exportableReply && index === parts.length - 1 ? { showExportReplyButton: true } : undefined,
+      ),
+    );
     let startIndex = 0;
     let fellBackFromStreamingCard = false;
+    let lastCardMessageId: string | undefined;
     if (cardMessageId) {
       try {
         await this.patchCard(cardMessageId, cards[0]!, { retries: 2 });
         await this.trackInteractiveCard(cardMessageId, conversationScope, message.senderId, parts[0]!, elapsedFor(parts[0]!));
+        if (parts.length === 1) lastCardMessageId = cardMessageId;
         startIndex = 1;
       } catch (error) {
         fellBackFromStreamingCard = true;
@@ -757,15 +835,66 @@ export class FeishuAdapter implements PlatformAdapter {
       const sent = await this.sendCardOrPlainFallback(message.chatId, part, cards[index]!, this.replyOptions(message));
       if (sent.usedCard) {
         await this.trackInteractiveCard(sent.messageId, conversationScope, message.senderId, part, elapsedFor(part));
+        if (index === cards.length - 1) lastCardMessageId = sent.messageId;
       }
+    }
+    if (exportableReply && lastCardMessageId) {
+      this.replyExports.set(lastCardMessageId, result.text);
     }
     if (fellBackFromStreamingCard && cardMessageId) {
       await this.finalizeZombieStreamingCard(cardMessageId);
     }
   }
 
+  private async handleExportReplyAction(event: CardActionEvent): Promise<void> {
+    const rawMarkdown = this.replyExports.get(event.messageId);
+    if (!rawMarkdown) {
+      await this.channel.send(
+        event.chatId,
+        {
+          card: buildFeishuCard({
+            title: "原文缓存已过期",
+            text: "服务已重启或该回复已超过缓存期限；如需导出对话记录，请发送 `/export`。",
+          }),
+        },
+        { replyTo: event.messageId },
+      ).catch(() => undefined);
+      return;
+    }
+    const fileName = deriveMarkdownExportFileName(rawMarkdown);
+    try {
+      await this.channel.send(
+        event.chatId,
+        { file: { source: Buffer.from(rawMarkdown, "utf8"), fileName } },
+        { replyTo: event.messageId },
+      );
+    } catch (error) {
+      console.error(`${this.logTag} 导出回复 Markdown 文件失败 message=${event.messageId}:`, error);
+      await this.channel.send(
+        event.chatId,
+        {
+          card: buildFeishuCard({
+            title: "文件发送失败",
+            text: error instanceof Error ? error.message : String(error),
+            status: { state: "error", label: "导出失败" },
+          }),
+        },
+        { replyTo: event.messageId },
+      ).catch(() => undefined);
+    }
+  }
+
   private async onCardAction(event: CardActionEvent, handler: PlatformMessageHandler): Promise<void> {
     if (this.handleSecretCardAction(event)) return;
+
+    const actionPayload =
+      event.action.value && typeof event.action.value === "object"
+        ? (event.action.value as Record<string, unknown>)
+        : undefined;
+    if (actionPayload?.action === FEISHU_EXPORT_REPLY_ACTION) {
+      await this.handleExportReplyAction(event);
+      return;
+    }
 
     const rawEntry = this.messageScopes.get(event.messageId);
     const scopeEntry = rawEntry && rawEntry.expiresAt > Date.now() ? rawEntry : undefined;
@@ -1391,6 +1520,7 @@ export class FeishuAdapter implements PlatformAdapter {
     this.authSessionGenerations.clear();
     this.messageScopes.clear();
     this.activeInteractiveCards.clear();
+    this.replyExports.clear();
     await this.channel.disconnect().catch(() => undefined);
     // LarkChannel.disconnect() 在连接未完成时会提前返回；强制关闭底层 WSClient 并释放内部定时器，防止泄漏僵尸重连
     const internals = this.channel as unknown as {

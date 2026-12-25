@@ -5,13 +5,17 @@ import {
   buildPendingCard,
   buildRequestInputCard,
   buildSecretInputCard,
+  deriveMarkdownExportFileName,
+  FEISHU_EXPORT_REPLY_ACTION,
   hasActiveInteractiveControls,
   MAX_CARD_JSON_BYTES,
   MAX_CARD_MARKDOWN_CHARS,
   MAX_CARD_MARKDOWN_TABLES,
+  shouldOfferExportReplyButton,
   splitOutgoingMessage,
 } from "../src/channels/feishu/card-renderer.js";
 import {
+  BoundedReplyExportCache,
   FeishuPatchError,
   patchFeishuCard,
 } from "../src/channels/feishu/feishu-adapter.js";
@@ -233,11 +237,10 @@ test("Feishu fence-aware splitting preserves code blocks across cards and pendin
           elements: Array<{
             tag: string;
             element_id?: string;
-            type?: string;
-            size?: string;
             text?: { content: string };
-            icon?: { tag: string; token: string; color?: string };
+            hover_tips?: { tag: string; content: string };
             behaviors?: Array<{ value: { action: string; value: string } }>;
+            elements?: Array<{ tag: string; icon?: { tag: string; token: string; color?: string } }>;
           }>;
         }>;
       }>;
@@ -246,16 +249,16 @@ test("Feishu fence-aware splitting preserves code blocks across cards and pendin
   assert.equal(shellPending.body.elements[0]?.content, "正在执行命令…");
   const footerRow = shellPending.body.elements.find((el) => el.tag === "column_set");
   assert.equal(footerRow?.columns?.[0]?.elements[0]?.text?.content, "执行中");
-  assert.equal(footerRow?.columns?.[1]?.elements[0]?.element_id, "di_stop");
-  assert.equal(footerRow?.columns?.[1]?.elements[0]?.type, "default");
-  assert.equal(footerRow?.columns?.[1]?.elements[0]?.size, "small");
-  assert.equal(footerRow?.columns?.[1]?.elements[0]?.text?.content, "停止");
-  assert.deepEqual(footerRow?.columns?.[1]?.elements[0]?.icon, {
+  const stopControl = footerRow?.columns?.[1]?.elements[0];
+  assert.equal(stopControl?.tag, "interactive_container");
+  assert.equal(stopControl?.element_id, "di_stop");
+  assert.equal(stopControl?.hover_tips?.content, "停止生成");
+  assert.deepEqual(stopControl?.elements?.[0]?.icon, {
     tag: "standard_icon",
-    token: "ban_outlined",
+    token: "stop_outlined",
     color: "grey",
   });
-  assert.deepEqual(footerRow?.columns?.[1]?.elements[0]?.behaviors?.[0]?.value, {
+  assert.deepEqual(stopControl?.behaviors?.[0]?.value, {
     action: "chat.abort",
     value: "abort",
   });
@@ -792,4 +795,95 @@ test("patchFeishuCard detects HTTP-200 non-zero Feishu business codes and retrie
     (err: unknown) => err instanceof FeishuPatchError && err.feishuCode === 230099 && !err.retryable,
   );
   assert.equal(attempts, 1);
+});
+
+test("Feishu reply export button uses pure cloud-download_outlined icon, derives safe filenames, and bounds cache memory", () => {
+  const aiReply = {
+    title: "AI 助手",
+    text: "# pi 入门上手与深度定制指南\n\n正文内容",
+    status: {
+      state: "success" as const,
+      label: "已完成",
+      fields: [
+        { label: "模型", value: "my-proxy/gemini-4-neon" },
+        { label: "上下文", value: "6%" },
+      ],
+    },
+  };
+  assert.equal(shouldOfferExportReplyButton(aiReply), true);
+  assert.equal(
+    shouldOfferExportReplyButton({
+      ...aiReply,
+      title: "上下文已压缩",
+    }),
+    false,
+  );
+  assert.equal(
+    shouldOfferExportReplyButton({
+      ...aiReply,
+      interaction: {
+        type: "confirmation",
+        confirmAction: "file.delivery.confirm",
+        cancelAction: "file.delivery.cancel",
+        token: "t1",
+        confirmLabel: "发送",
+        cancelLabel: "取消",
+      },
+    }),
+    false,
+  );
+
+  const card = buildFeishuCard(aiReply, 12_300, { showExportReplyButton: true }) as {
+    body: {
+      elements: Array<{
+        tag: string;
+        columns?: Array<{
+          elements: Array<{
+            tag: string;
+            element_id?: string;
+            text?: { content: string };
+            hover_tips?: { content: string };
+            behaviors?: Array<{ value: { action: string; value: string } }>;
+            elements?: Array<{ tag: string; icon?: { tag: string; token: string; color?: string } }>;
+          }>;
+        }>;
+      }>;
+    };
+  };
+  const footerRow = card.body.elements.find((el) => el.tag === "column_set");
+  assert.equal(footerRow?.columns?.[0]?.elements[0]?.text?.content, "模型 my-proxy/gemini-4-neon · 上下文 6% · 12.3s");
+  const exportControl = footerRow?.columns?.[1]?.elements[0];
+  assert.equal(exportControl?.tag, "interactive_container");
+  assert.equal(exportControl?.element_id, "di_export_md");
+  assert.equal(exportControl?.hover_tips?.content, "导出 Markdown 文件");
+  assert.deepEqual(exportControl?.elements?.[0]?.icon, {
+    tag: "standard_icon",
+    token: "cloud-download_outlined",
+    color: "grey",
+  });
+  assert.deepEqual(exportControl?.behaviors?.[0]?.value, {
+    action: FEISHU_EXPORT_REPLY_ACTION,
+    value: "markdown",
+  });
+
+  // Filename derivation uses first heading (outside code fences) or falls back to timestamp
+  assert.equal(
+    deriveMarkdownExportFileName("```md\n# fenced\n```\n\n# `pi` 深度/定制: 指南\n"),
+    "pi-深度-定制-指南.md",
+  );
+  assert.equal(
+    deriveMarkdownExportFileName("没有标题的普通回复", new Date(2026, 11, 25, 22, 30, 5)),
+    "reply-20261225-223005.md",
+  );
+
+  // BoundedReplyExportCache enforces LRU count, total byte budget, and TTL
+  const cache = new BoundedReplyExportCache(2, 20, 15, 1_000);
+  cache.set("m1", "1234567890", 0); // 10 B
+  cache.set("m2", "abcdefghij", 10); // 10 B -> total 20 B
+  assert.equal(cache.get("m1", 20), "1234567890"); // refresh m1 -> m2 becomes oldest
+  cache.set("m3", "ZZZZZZZZZZ", 30); // evicts m2
+  assert.equal(cache.get("m2", 40), undefined);
+  assert.equal(cache.get("m1", 40), "1234567890");
+  assert.equal(cache.get("m3", 40), "ZZZZZZZZZZ");
+  assert.equal(cache.get("m1", 1_001), undefined); // expired after TTL
 });

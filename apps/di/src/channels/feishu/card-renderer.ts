@@ -14,6 +14,8 @@ export const MAX_CARD_MARKDOWN_CHARS = MAX_CARD_MARKDOWN_BYTES;
 export const MAX_CARD_JSON_BYTES = 28_000;
 /** 飞书 Card 2.0 单个 Markdown 组件最多支持 4 个表格，超限会触发 230099 渲染拒绝。 */
 export const MAX_CARD_MARKDOWN_TABLES = 4;
+/** 飞书渠道本地动作：将回复原文以 Markdown 文件附件发送到原卡片下方（不侵入 Core 协议）。 */
+export const FEISHU_EXPORT_REPLY_ACTION = "feishu.export_reply";
 const DEFAULT_DISABLED_TIP = "当前操作已结束，如需修改请重新发送命令";
 
 export interface BuildFeishuCardOptions {
@@ -26,6 +28,8 @@ export interface BuildFeishuCardOptions {
    * 写入回调 value 首位（及表单提交按钮 name），避免同卡片重复操作命中 SDK 去重缓存。
    */
   revision?: number;
+  /** 在已完成 AI 回复卡片底部右侧渲染「导出 Markdown 文件」纯图标按钮。 */
+  showExportReplyButton?: boolean;
 }
 
 export interface BuildAuthCardOptions {
@@ -222,17 +226,96 @@ function splitText(text: string, byteLimit: number): string[] {
   return parts;
 }
 
+/** 判断消息是否为适合提供「导出为 Markdown 文件」纯图标的正式 AI 对话终稿回复。 */
+export function shouldOfferExportReplyButton(message: OutgoingMessage): boolean {
+  return (
+    message.title === "AI 助手" &&
+    message.status?.state === "success" &&
+    Boolean(message.status.fields?.length) &&
+    !message.interaction &&
+    message.text.trim().length > 0
+  );
+}
+
+/** 根据回复首行 Markdown 标题或当前时间生成安全的 `.md` 文件名。 */
+export function deriveMarkdownExportFileName(markdown: string, now = new Date()): string {
+  const lines = markdown.split(/\r?\n/);
+  let inFence = false;
+  let heading: string | undefined;
+  for (const line of lines) {
+    if (/^(`{3,}|~{3,})/.test(line.trim())) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    const match = line.match(/^#{1,6}\s+(.+?)\s*#*$/);
+    if (match?.[1]) {
+      heading = match[1];
+      break;
+    }
+  }
+
+  if (heading) {
+    const cleaned = heading
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+      .replace(/[`*_~]/g, "")
+      .replace(/[<>:"/\\|?*\x00-\x1f]+/g, "-")
+      .replace(/\s+/g, "-")
+      .replace(/-+/g, "-")
+      .replace(/^[.-]+|[.-]+$/g, "")
+      .slice(0, 48)
+      .replace(/-+$/g, "");
+    if (cleaned) return `${cleaned}.md`;
+  }
+
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+  return `reply-${stamp}.md`;
+}
+
+function buildFooterIconControl(options: {
+  elementId: string;
+  iconToken: string;
+  hoverTip: string;
+  callbackValue: Record<string, unknown>;
+}): object {
+  return {
+    tag: "interactive_container",
+    element_id: options.elementId,
+    width: "auto",
+    height: "auto",
+    padding: "4px 6px 4px 6px",
+    corner_radius: "6px",
+    has_border: false,
+    background_style: "default",
+    hover_tips: { tag: "plain_text", content: options.hoverTip },
+    behaviors: [{ type: "callback", value: options.callbackValue }],
+    elements: [
+      {
+        tag: "div",
+        width: "auto",
+        icon: {
+          tag: "standard_icon",
+          token: options.iconToken,
+          color: "grey",
+        },
+      },
+    ],
+  };
+}
+
 function splitChunkToJsonBudget(
   chunk: string,
   template: OutgoingMessage,
   elapsedMs: number | undefined,
+  cardOptions?: BuildFeishuCardOptions,
 ): string[] {
   const measure = (text: string): number =>
-    cardJsonBytes(assembleFeishuCard({ ...template, text }, text, elapsedMs));
+    cardJsonBytes(assembleFeishuCard({ ...template, text }, text, elapsedMs, cardOptions));
 
   if (measure(chunk) <= MAX_CARD_JSON_BYTES) return [chunk];
 
-  const overheadBytes = cardJsonBytes(assembleFeishuCard({ ...template, text: "" }, "", elapsedMs));
+  const overheadBytes = cardJsonBytes(assembleFeishuCard({ ...template, text: "" }, "", elapsedMs, cardOptions));
   const jsonTextBudget = Math.max(512, MAX_CARD_JSON_BYTES - overheadBytes - 256);
   const queue = [chunk];
   const result: string[] = [];
@@ -271,6 +354,7 @@ export function splitOutgoingMessage(message: OutgoingMessage, elapsedMs?: numbe
   const titleReserve = message.title && message.title !== "AI 助手"
     ? Math.min(Buffer.byteLength(message.title, "utf8") + 16, 512)
     : 0;
+  const offerExport = shouldOfferExportReplyButton(message);
   const initialChunks = splitByTableLimit(message.text).flatMap((chunk) =>
     splitText(chunk, MAX_CARD_MARKDOWN_BYTES - titleReserve),
   );
@@ -287,7 +371,8 @@ export function splitOutgoingMessage(message: OutgoingMessage, elapsedMs?: numbe
       status: isLast ? message.status : undefined,
     };
     const partElapsed = isLast && template.status ? elapsedMs : undefined;
-    boundedChunks.push(...splitChunkToJsonBudget(initialChunks[i]!, template, partElapsed));
+    const partCardOptions = isLast && offerExport ? { showExportReplyButton: true } : undefined;
+    boundedChunks.push(...splitChunkToJsonBudget(initialChunks[i]!, template, partElapsed, partCardOptions));
   }
 
   if (boundedChunks.length === 1) return [message];
@@ -796,10 +881,29 @@ function assembleFeishuCard(
   }
 
   const statusLine = buildStatusLine(message, elapsedMs);
-  if (statusLine || inlineStopButton) {
+  const footerIconControl = inlineStopButton
+    ? buildFooterIconControl({
+        elementId: "di_stop",
+        iconToken: "stop_outlined",
+        hoverTip: "停止生成",
+        callbackValue: { action: inlineStopButton.action, value: inlineStopButton.value },
+      })
+    : options?.showExportReplyButton &&
+        !options?.disabled &&
+        message.status?.state === "success" &&
+        markdownContent.trim().length > 0
+      ? buildFooterIconControl({
+          elementId: "di_export_md",
+          iconToken: "cloud-download_outlined",
+          hoverTip: "导出 Markdown 文件",
+          callbackValue: { action: FEISHU_EXPORT_REPLY_ACTION, value: "markdown" },
+        })
+      : undefined;
+
+  if (statusLine || footerIconControl) {
     const statusColor = message.status?.state === "error" ? "red" : "grey";
     if (elements.length > 0) elements.push({ tag: "hr" });
-    if (inlineStopButton) {
+    if (footerIconControl) {
       elements.push({
         tag: "column_set",
         flex_mode: "none",
@@ -815,7 +919,7 @@ function assembleFeishuCard(
                 tag: "div",
                 text: {
                   tag: "plain_text",
-                  content: statusLine || "处理中",
+                  content: statusLine || (inlineStopButton ? "处理中" : "已完成"),
                   text_size: "notation",
                   text_color: statusColor,
                   lines: 1,
@@ -828,25 +932,7 @@ function assembleFeishuCard(
             width: "auto",
             horizontal_align: "right",
             vertical_align: "center",
-            elements: [
-              {
-                tag: "button",
-                element_id: "di_stop",
-                text: { tag: "plain_text", content: inlineStopButton.label.slice(0, 20) },
-                icon: {
-                  tag: "standard_icon",
-                  token: "ban_outlined",
-                  color: "grey",
-                },
-                type: "default",
-                size: "small",
-                width: "default",
-                behaviors: [{
-                  type: "callback",
-                  value: { action: inlineStopButton.action, value: inlineStopButton.value },
-                }],
-              },
-            ],
+            elements: [footerIconControl],
           },
         ],
       });
