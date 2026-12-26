@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <defs>
+    <!-- Sunlit Warm Linen-Cream Ceramic Tile -->
+    <linearGradient id="bgLinen" x1="48" y1="16" x2="464" y2="496" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFDF9"/>
+      <stop offset="52%" stop-color="#F7F1E6"/>
+      <stop offset="100%" stop-color="#ECE3D4"/>
+    </linearGradient>
+
+    <!-- Soft Warm Golden Sunbeam Aura Behind Orb -->
+    <radialGradient id="sunAuraL" cx="378" cy="127" r="205" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFCA4A" stop-opacity="0.28"/>
+      <stop offset="48%" stop-color="#F59624" stop-opacity="0.09"/>
+      <stop offset="100%" stop-color="#FFFDF9" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Deep Warm Espresso-Ink Sculpted Fill for 'd' & 'i' Stem -->
+    <linearGradient id="espressoInk" x1="115" y1="92" x2="395" y2="412" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#332B26"/>
+      <stop offset="46%" stop-color="#201B18"/>
+      <stop offset="100%" stop-color="#14110F"/>
+    </linearGradient>
+
+    <!-- Luminous Sun-Kissed Honey-Gold / Apricot Sunbeam Orb -->
+    <radialGradient id="sunOrbL" cx="364" cy="115" r="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF8D2"/>
+      <stop offset="28%" stop-color="#FFD048"/>
+      <stop offset="68%" stop-color="#F4911E"/>
+      <stop offset="100%" stop-color="#D1620E"/>
+    </radialGradient>
+
+    <filter id="sculptShadowL" x="-22%" y="-22%" width="150%" height="155%">
+      <feDropShadow dx="0" dy="12" stdDeviation="12" flood-color="#221911" flood-opacity="0.18"/>
+    </filter>
+
+    <filter id="sunBloomL" x="-60%" y="-60%" width="220%" height="220%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#F08B1A" stop-opacity="0.34"/>
+    </filter>
+
+    <clipPath id="squircleL">
+      <rect x="0" y="0" width="512" height="512" rx="116" ry="116"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#squircleL)">
+    <rect x="0" y="0" width="512" height="512" rx="116" ry="116" fill="url(#bgLinen)"/>
+    <rect x="0" y="0" width="512" height="512" fill="url(#sunAuraL)"/>
+
+    <!-- PURE SCULPTURAL 'd' & 'i' STEM (Zero Wi-Fi Lines, Zero Clutter!) -->
+    <g filter="url(#sculptShadowL)">
+      <path fill-rule="evenodd"
+            d="M 218 190
+               A 104 104 0 1 0 218 398
+               L 305 398
+               A 17 17 0 0 0 322 381
+               L 322 111.5
+               A 11.5 11.5 0 0 0 310.5 100
+               L 294.5 100
+               A 11.5 11.5 0 0 0 283 111.5
+               L 283 202
+               Q 283 214 272.8 207.2
+               A 104 104 0 0 0 218 190 Z
+               M 218 229
+               A 65 65 0 1 1 218 359
+               A 65 65 0 1 1 218 229 Z"
+            fill="url(#espressoInk)"/>
+
+      <rect x="359" y="190" width="39" height="208" rx="11.5" ry="11.5"
+            fill="url(#espressoInk)"/>
+    </g>
+
+    <!-- GOLDEN HONEY-AMBER SUNBEAM ORB ('i' Dot) -->
+    <g filter="url(#sunBloomL)">
+      <circle cx="378.5" cy="127" r="24.5" fill="url(#sunOrbL)"/>
+      <circle cx="378.5" cy="127" r="23.8" stroke="#FFF6D6" stroke-opacity="0.48" stroke-width="1.2"/>
+    </g>
+
+    <rect x="1.5" y="1.5" width="509" height="509" rx="114.5" ry="114.5"
+          stroke="#DDD2C0" stroke-opacity="0.88" stroke-width="2.5" fill="none"/>
+  </g>
+</svg>

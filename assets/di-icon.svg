@@ -1,0 +1,118 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <defs>
+    <!-- Warm Velvety Espresso-Charcoal Tile (Rich, Human, Zero Cold Blue!) -->
+    <linearGradient id="bgEspresso" x1="48" y1="16" x2="464" y2="496" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#29231F"/>
+      <stop offset="48%" stop-color="#1A1614"/>
+      <stop offset="100%" stop-color="#110E0D"/>
+    </linearGradient>
+
+    <!-- Soft Warm Overhead Gallery Key Light -->
+    <radialGradient id="warmKey" cx="170" cy="96" r="395" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFE6C2" stop-opacity="0.11"/>
+      <stop offset="52%" stop-color="#E8BA88" stop-opacity="0.03"/>
+      <stop offset="100%" stop-color="#110E0D" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Soft Warm Golden Sunbeam Aura Behind Orb (Organic Light, Zero Wi-Fi Lines!) -->
+    <radialGradient id="sunAura" cx="378" cy="127" r="225" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFD25A" stop-opacity="0.34"/>
+      <stop offset="38%" stop-color="#F59B2C" stop-opacity="0.14"/>
+      <stop offset="76%" stop-color="#C96418" stop-opacity="0.04"/>
+      <stop offset="100%" stop-color="#110E0D" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Sculpted Warm Alabaster-Ivory Dimensional Fill for 'd' & 'i' Stem -->
+    <linearGradient id="ivoryGlyph" x1="115" y1="92" x2="395" y2="412" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFDF9"/>
+      <stop offset="42%" stop-color="#F6F0E6"/>
+      <stop offset="80%" stop-color="#E2D8C8"/>
+      <stop offset="100%" stop-color="#CBBFA9"/>
+    </linearGradient>
+
+    <!-- Whisper-Fine Specular Bevel -->
+    <linearGradient id="glyphEdge" x1="120" y1="95" x2="390" y2="405" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.92"/>
+      <stop offset="52%" stop-color="#F5EAD8" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#9A8B76" stop-opacity="0.16"/>
+    </linearGradient>
+
+    <!-- Luminous Sun-Kissed Honey-Gold / Apricot Sunbeam Orb -->
+    <radialGradient id="sunOrb" cx="364" cy="115" r="44" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF9D6"/>
+      <stop offset="28%" stop-color="#FFD452"/>
+      <stop offset="68%" stop-color="#F59624"/>
+      <stop offset="100%" stop-color="#D46612"/>
+    </radialGradient>
+
+    <!-- Warm Subtle Tile Edge Rim -->
+    <linearGradient id="tileRim" x1="60" y1="8" x2="452" y2="504" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFF4E0" stop-opacity="0.22"/>
+      <stop offset="48%" stop-color="#D6C4AC" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#FFD25A" stop-opacity="0.20"/>
+    </linearGradient>
+
+    <filter id="sculptShadow" x="-22%" y="-22%" width="150%" height="155%">
+      <feDropShadow dx="0" dy="16" stdDeviation="16" flood-color="#080605" flood-opacity="0.72"/>
+    </filter>
+
+    <filter id="sunBloom" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="10" result="b1"/>
+      <feGaussianBlur stdDeviation="3" result="b2"/>
+      <feMerge>
+        <feMergeNode in="b1"/>
+        <feMergeNode in="b2"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+
+    <clipPath id="squircle">
+      <rect x="0" y="0" width="512" height="512" rx="116" ry="116"/>
+    </clipPath>
+  </defs>
+
+  <g clip-path="url(#squircle)">
+    <!-- 1. Warm Velvet Espresso Surface -->
+    <rect x="0" y="0" width="512" height="512" rx="116" ry="116" fill="url(#bgEspresso)"/>
+    <rect x="0" y="0" width="512" height="512" fill="url(#warmKey)"/>
+    <rect x="0" y="0" width="512" height="512" fill="url(#sunAura)"/>
+
+    <!-- 2. PURE SCULPTURAL 'd' & 'i' STEM (Zero Wi-Fi Lines, Zero Clutter!) -->
+    <g filter="url(#sculptShadow)">
+      <path fill-rule="evenodd"
+            d="M 218 190
+               A 104 104 0 1 0 218 398
+               L 305 398
+               A 17 17 0 0 0 322 381
+               L 322 111.5
+               A 11.5 11.5 0 0 0 310.5 100
+               L 294.5 100
+               A 11.5 11.5 0 0 0 283 111.5
+               L 283 202
+               Q 283 214 272.8 207.2
+               A 104 104 0 0 0 218 190 Z
+               M 218 229
+               A 65 65 0 1 1 218 359
+               A 65 65 0 1 1 218 229 Z"
+            fill="url(#ivoryGlyph)"
+            stroke="url(#glyphEdge)"
+            stroke-width="1.4"
+            stroke-linejoin="round"/>
+
+      <rect x="359" y="190" width="39" height="208" rx="11.5" ry="11.5"
+            fill="url(#ivoryGlyph)"
+            stroke="url(#glyphEdge)"
+            stroke-width="1.4"/>
+    </g>
+
+    <!-- 3. GOLDEN HONEY-AMBER SUNBEAM ORB ('i' Dot) -->
+    <g filter="url(#sunBloom)">
+      <circle cx="378.5" cy="127" r="24.5" fill="url(#sunOrb)"/>
+      <circle cx="378.5" cy="127" r="23.8" stroke="#FFF6D6" stroke-opacity="0.40" stroke-width="1.2"/>
+    </g>
+
+    <!-- 4. Subtle Squircle Edge Rim -->
+    <rect x="1.5" y="1.5" width="509" height="509" rx="114.5" ry="114.5"
+          stroke="url(#tileRim)" stroke-width="2.5" fill="none"/>
+  </g>
+</svg>
