@@ -292,6 +292,9 @@ export class IdentityService {
     const normalized = normalizeAccountName(accountName);
     return this.exclusive(async () => {
       const resolved = await this.resolveIdentityOrCreateUnlocked(platform, channelInstanceId, platformUserId);
+      if (resolved.identity.accountName) {
+        throw new Error(`当前账号已完成初始化（账号名称：${resolved.identity.accountName}），无需重复执行 /init。`);
+      }
       const { store } = resolved;
       const duplicate = store.identities.find((identity) =>
         identity !== resolved.identity &&
@@ -394,6 +397,12 @@ export class IdentityService {
   async findUser(userId: string): Promise<UserRecord | undefined> {
     const found = (await this.load()).users.find((user) => user.userId === userId);
     return found ? { ...found, ...(found.osUser ? { osUser: { ...found.osUser } } : {}) } : undefined;
+  }
+
+  /** 同步读取最近加载缓存中的 OS 用户家目录（用于冷启动/Worker 回收后回退路径解析）。 */
+  getCachedOsHomeDir(userId: string): string | undefined {
+    const found = this.store?.users.find((user) => user.userId === userId);
+    return found?.osUser?.homeDir;
   }
 
   async findUserByOsUid(uid: number): Promise<UserRecord | undefined> {

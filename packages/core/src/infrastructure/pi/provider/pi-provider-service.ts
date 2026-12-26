@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { lookup } from "node:dns/promises";
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { chmod, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
@@ -14,11 +13,8 @@ import type {
   UserModelDefinition,
   UserProviderConfig,
 } from "../../../ports/provider/provider-management.js";
-import {
-  isPrivateAddress,
-  readJsonResponseWithLimit,
-  type PiConfigService,
-} from "../config/pi-config-service.js";
+import { pinnedPublicHttpsGetJson, resolveLiteralDiscoveryKey } from "../config/pinned-discovery-http.js";
+import type { ModelsConfig, PiConfigService, StoredModelEntry } from "../config/pi-config-service.js";
 import type { UserSpace } from "../../../domain/userspace/user-space.js";
 
 const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -124,16 +120,6 @@ function discoveryUrl(baseUrl: string, api: Api): string | undefined {
   return undefined;
 }
 
-async function assertPublicDiscoveryUrl(value: string): Promise<void> {
-  const url = new URL(value);
-  if (url.protocol !== "https:") throw new Error("自动发现仅访问公网 HTTPS 地址");
-  const lookupHost = url.hostname.replace(/^\[|\]$/g, "");
-  const addresses = await lookup(lookupHost, { all: true, verbatim: true });
-  if (addresses.length === 0 || addresses.some((entry) => isPrivateAddress(entry.address))) {
-    throw new Error("自动发现拒绝访问本机、内网或保留地址");
-  }
-}
-
 function extractModels(payload: unknown): UserModelDefinition[] {
   const object = payload as { data?: unknown; models?: unknown } | undefined;
   const list = Array.isArray(object?.data)
@@ -173,13 +159,15 @@ function extractModels(payload: unknown): UserModelDefinition[] {
 }
 
 function authHeaders(credential: Credential | undefined, api: Api): Record<string, string> {
-  if (!credential || credential.type !== "api_key" || !credential.key) return {};
-  if (api === "google-generative-ai") return { "x-goog-api-key": credential.key };
+  if (!credential || credential.type !== "api_key") return {};
+  const key = resolveLiteralDiscoveryKey(credential.key);
+  if (!key) return {};
+  if (api === "google-generative-ai") return { "x-goog-api-key": key };
   if (api === "anthropic-messages") return {
-    "x-api-key": credential.key,
+    "x-api-key": key,
     "anthropic-version": "2023-06-01",
   };
-  return { Authorization: `Bearer ${credential.key}` };
+  return { Authorization: `Bearer ${key}` };
 }
 
 export class PiProviderManagement implements ProviderManagement {
@@ -286,14 +274,16 @@ export class PiProviderManagement implements ProviderManagement {
     // 安全边界：自动发现只能使用当前用户自己保存的凭据，绝不携带全局管理员凭据或宿主机环境变量密钥
     const credential = readStoredCredential(providerId, this.userSpace.userAuthPath(userId));
     try {
-      await assertPublicDiscoveryUrl(url);
-      const response = await fetch(url, {
-        headers: { Accept: "application/json", ...authHeaders(credential, api) },
-        redirect: "error",
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      return { models: extractModels(await readJsonResponseWithLimit(response)), status: "success" };
+      const payload = await pinnedPublicHttpsGetJson(
+        url,
+        { Accept: "application/json", ...authHeaders(credential, api) },
+        {
+          timeoutMs: 10_000,
+          nonHttpsMessage: "自动发现仅访问公网 HTTPS 地址",
+          privateIpMessage: "自动发现拒绝访问本机、内网或保留地址",
+        },
+      );
+      return { models: extractModels(payload), status: "success" };
     } catch (error) {
       return {
         models: [],
@@ -484,30 +474,42 @@ export class PiProviderManagement implements ProviderManagement {
           };
       providers[draft.providerId] = providerConfig;
       const config: UserModelsConfig = { ...original, providers };
-      await writeModels(path, config);
 
-      // 让 pi 自己解析最终 models.json；失败时原子回滚到保存前配置。
-      try {
-        const runtime = await this.config.createModelRuntime(userId);
-        if (runtime.getError()) throw new Error(runtime.getError());
-        return {
-          id: draft.providerId,
-          name: providerConfig.name,
-          baseUrl: providerConfig.baseUrl,
-          protocol: providerConfig.api as ProviderProtocol | undefined,
-          authHeader: providerConfig.authHeader,
-          models: providerConfig.models ?? [],
-          authConfigured: runtime.getProviderAuthStatus(draft.providerId).configured,
-          builtInOverride: draft.preserveBuiltInModels,
+      // 先在临时合并文件上经 pi ModelRuntime 权威校验，通过后再原子写入线上 models.json（绝不污染线上或合并缓存）。
+      const candidateProviders: Record<string, import("../config/pi-config-service.js").StoredProviderEntry> = {};
+      for (const [key, value] of Object.entries(config.providers ?? {})) {
+        const { models, ...rest } = value;
+        candidateProviders[key] = {
+          ...rest,
+          ...(models
+            ? {
+                models: models.map(
+                  (item): StoredModelEntry => ({
+                    id: item.id,
+                    ...(item.name !== undefined ? { name: item.name } : {}),
+                  }),
+                ),
+              }
+            : {}),
         };
-      } catch (error) {
-        await writeModels(path, original);
-        throw error;
       }
+      const candidateForValidation: ModelsConfig = { ...config, providers: candidateProviders };
+      const runtime = await this.config.validateUserModelsCandidate(userId, candidateForValidation);
+      await writeModels(path, config);
+      return {
+        id: draft.providerId,
+        name: providerConfig.name,
+        baseUrl: providerConfig.baseUrl,
+        protocol: providerConfig.api as ProviderProtocol | undefined,
+        authHeader: providerConfig.authHeader,
+        models: providerConfig.models ?? [],
+        authConfigured: runtime.getProviderAuthStatus(draft.providerId).configured,
+        builtInOverride: draft.preserveBuiltInModels,
+      };
     });
   }
 
-  cancel(userId: string, token: string): boolean {
+  async cancel(userId: string, token: string): Promise<boolean> {
     this.sweep();
     const persisted = this.readPendingState(userId);
     const draft = this.pending.get(token) ?? (persisted.draft?.token === token ? persisted.draft : undefined);

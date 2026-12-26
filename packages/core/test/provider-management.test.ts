@@ -39,7 +39,7 @@ test("ProviderManagement port supports capability-driven implementations", async
     async prepareAuto() { throw new Error("unsupported"); },
     async chooseProtocol() { throw new Error("unsupported"); },
     async commit() { throw new Error("unsupported"); },
-    cancel() { return false; },
+    async cancel() { return false; },
     async remove() { return false; },
     async reset() { return false; },
   };

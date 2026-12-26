@@ -32,7 +32,7 @@
 | 会话控制 | ✅ | `/help`、`/new`、`/abort`、`/compact`、`/resume`、`/session`、`/name`、`/fork`、`/clone`、`/tree`、`/export`、`/import --confirm`、`/reload` |
 | 模型与设置 | ✅ | `/model [--default]`、`/thinking [--default]`、`/scoped-models`、`/settings`（仅开放真实消费项） |
 | 个人 Provider 与认证 | ✅ | `/provider`（含 `/login`、`/logout` 别名）、`auth`（OAuth / Device Code / API Key 无回显）、`logout`、`add`、`edit`（🟡 暂未开放高级 headers/compat 字段）、`remove`、`reset` |
-| 动态资源与直接 Shell | ✅ | 自动加载用户家目录 Prompt Template、`/skill:name`、Extension 命令；支持 `!command`（入上下文）与 `!!command`（记日志不入上下文） |
+| 动态资源、人格记忆与直接 Shell | ✅ | 内置渐进式使用指南技能 `di-guide` 与可选 `personal-assistant` 模板预设（`SOUL.md`/`USER.md`/`MEMORY.md`、`/soul`、`/remember`、`/skill:memory-curate`、`soul-memory.js`）；自动加载用户家目录 Prompt Template、`/skill:name`、Extension 命令；支持 `!command`（入上下文）与 `!!command`（记日志不入上下文） |
 | TUI 专属命令 | 🚫 | `/copy`、`/hotkeys`、`/quit`、`/trust` 不适用于远程服务渠道，明确不伪造 |
 
 ---
@@ -44,7 +44,7 @@
 | 唯一 `di` 入口与单文件分发 | ✅ | 含 `setup`、`service`、`channel`、`admin`、`ask`、`doctor`、`info`、`uninstall`、`init`、`daemon`；Bun 单文件构建 + GitHub Actions CI & 三平台自动 Release + `scripts/install.sh` 一键安装升级 |
 | 后台服务托管 | ✅ | `di service install/start/status/logs/reload/restart/stop/uninstall`（Linux 默认系统级 `systemd`，macOS 默认 `launchd`）与本机默认 `dataDir` 记忆 |
 | 一次性 CLI（`di ask`） | ✅ | daemon 运行时自动经本地 Unix Socket 控制面复用到隔离 Worker 与全局模型代理，未运行时本地执行；独立 Session（支持 `--user`、`--no-session`、`--json`、`--model`、`--thinking`、`--file`、stdin、TTY 认证续接）；出站附件写出 ⏳ |
-| 飞书多机器人 | ✅ | 多实例 WebSocket（`feishu` / `lark`）、`SIGHUP` 增量热重载、角色画像、重复 `App ID` 全链路拦截、Card 2.0 流式回复与长文分卡、群聊/话题隔离、图片/文件收发与外发确认 |
+| 飞书多机器人 | ✅ | 多实例 WebSocket（`feishu` / `lark`）与每实例独立去重缓存、`SIGHUP` 增量热重载、角色画像、重复 `App ID` 全链路拦截、Card 2.0 流式回复与长文分卡、底部纯图标停止（`stop_outlined`）与 Markdown 原文导出（`cloud-download_outlined`）、群聊/话题隔离、图片/文件收发与外发确认 |
 | 其他渠道（Slack / Discord / Web） | ⏳ | `PlatformAdapter` 协议已就绪，具体 Adapter 留待后续需求 |
 
 ---

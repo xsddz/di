@@ -125,6 +125,30 @@ async function detectImageMimeFromFile(path: string): Promise<string | undefined
   }
 }
 
+function rewriteUserHomePath(rawPath: string, homeDir: string): string {
+  const trimmed = rawPath.startsWith("@") ? rawPath.slice(1) : rawPath;
+  if (trimmed === "~") return resolve(homeDir);
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    return resolve(homeDir, trimmed.slice(2));
+  }
+  return rawPath;
+}
+
+function wrapToolWithUserHomeExpansion<T extends ToolDefinition<any, any, any>>(tool: T, homeDir: string): T {
+  return {
+    ...tool,
+    execute(toolCallId, params, signal, onUpdate, ctx) {
+      if (params && typeof params === "object" && typeof (params as { path?: unknown }).path === "string") {
+        const nextPath = rewriteUserHomePath((params as { path: string }).path, homeDir);
+        if (nextPath !== (params as { path: string }).path) {
+          return tool.execute(toolCallId, { ...params, path: nextPath }, signal, onUpdate, ctx);
+        }
+      }
+      return tool.execute(toolCallId, params, signal, onUpdate, ctx);
+    },
+  };
+}
+
 export function createUserHomeFileTools(homeDir: string, workspaceDir: string): Array<ToolDefinition<any, any, any>> {
   const boundary = new UserHomeFileBoundary(homeDir, workspaceDir);
   const readOperations: ReadOperations = {
@@ -142,8 +166,8 @@ export function createUserHomeFileTools(homeDir: string, workspaceDir: string): 
     async writeFile(path, content) { await writeFile(await boundary.writable(path), content, "utf8"); },
   };
   return [
-    createReadToolDefinition(workspaceDir, { operations: readOperations }),
-    createEditToolDefinition(workspaceDir, { operations: editOperations }),
-    createWriteToolDefinition(workspaceDir, { operations: writeOperations }),
+    wrapToolWithUserHomeExpansion(createReadToolDefinition(workspaceDir, { operations: readOperations }), homeDir),
+    wrapToolWithUserHomeExpansion(createEditToolDefinition(workspaceDir, { operations: editOperations }), homeDir),
+    wrapToolWithUserHomeExpansion(createWriteToolDefinition(workspaceDir, { operations: writeOperations }), homeDir),
   ];
 }

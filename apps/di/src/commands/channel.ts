@@ -334,7 +334,18 @@ export function registerChannelCommand(program: Command): void {
       force?: boolean;
     }) {
       const paths = globalPaths(this, {});
-      const { dataDir } = resolveServicePaths(paths, process.env);
+      let envLoaded: Awaited<ReturnType<typeof loadEffectiveEnv>>;
+      try {
+        envLoaded = await loadEffectiveEnv({ dataDir: paths.dataDir, envFile: options.envFile });
+      } catch (error) {
+        if (options.envFile && /\bENOENT\b|no such file/i.test(error instanceof Error ? error.message : String(error))) {
+          envLoaded = { explicit: true, env: { ...process.env }, loadedKeys: [] };
+        } else {
+          throw error;
+        }
+      }
+      const { dataDir } = resolveServicePaths(paths, envLoaded.env);
+      const existingConfig = await loadServiceConfig(paths, envLoaded.env);
 
       let instanceName = nameArg?.trim();
       let description = options.description?.trim();
@@ -365,6 +376,10 @@ export function registerChannelCommand(program: Command): void {
             const inputName = await askLine(rl, "实例名称（如 default、research、ops）");
             try {
               validateFeishuInstanceName(inputName);
+              if (existingConfig.channels.feishu.instances[inputName] && !options.force) {
+                console.log(`飞书实例已存在: ${inputName}。请换一个名称，或使用 di channel feishu update ${inputName}。`);
+                continue;
+              }
               instanceName = inputName;
               break;
             } catch (error) {
@@ -397,13 +412,10 @@ export function registerChannelCommand(program: Command): void {
         }
       }
 
-      if (presetName && isTemplatePresetName(presetName)) {
-        const materialized = await materializeTemplatePreset(dataDir, presetName);
-        templateDir = materialized.relativeDir;
-        console.log(`已准备模板预设 ${presetName}：${materialized.absoluteDir}`);
-      }
-
       validateFeishuInstanceName(instanceName);
+      if (existingConfig.channels.feishu.instances[instanceName] && !options.force) {
+        throw new Error(`飞书实例已存在: ${instanceName}。如需修改请使用 di channel feishu update ${instanceName}，或加 --force 覆盖。`);
+      }
       const finalGroupMode = groupMode ?? "disabled";
       if (!["disabled", "mention", "open"].includes(finalGroupMode)) {
         throw new Error(`无效的 group-mode: ${finalGroupMode}（支持 disabled、mention、open）`);
@@ -418,36 +430,7 @@ export function registerChannelCommand(program: Command): void {
       if (!ENV_VAR_NAME_PATTERN.test(appIdEnv)) throw new Error(`无效的 app-id-env: ${appIdEnv}`);
       if (!ENV_VAR_NAME_PATTERN.test(appSecretEnv)) throw new Error(`无效的 app-secret-env: ${appSecretEnv}`);
 
-      const entry: FeishuFileConfig = {
-        enabled: !options.disabled,
-        groupMode: finalGroupMode,
-        replyInThread,
-        appIdEnv,
-        appSecretEnv,
-        ...(finalDomain !== "feishu" ? { domain: finalDomain } : {}),
-        ...(description ? { description } : {}),
-        ...(defaultModel ? { defaultModel } : {}),
-        ...(systemPrompt ? { systemPrompt } : {}),
-        ...(defaultTools ? { defaultTools } : {}),
-        ...(templateDir ? { templateDir } : {}),
-      };
-
-      const existingConfig = await loadServiceConfig(paths);
-      if (existingConfig.channels.feishu.instances[instanceName] && !options.force) {
-        throw new Error(`飞书实例已存在: ${instanceName}。如需修改请使用 di channel feishu update ${instanceName}，或加 --force 覆盖。`);
-      }
-
       const targetEnvFile = resolve(options.envFile ?? defaultEnvFilePath(dataDir));
-      let envLoaded: Awaited<ReturnType<typeof loadEffectiveEnv>>;
-      try {
-        envLoaded = await loadEffectiveEnv({ dataDir, envFile: options.envFile });
-      } catch (error) {
-        if (options.envFile && /\bENOENT\b|no such file/i.test(error instanceof Error ? error.message : String(error))) {
-          envLoaded = { explicit: true, env: { ...process.env }, loadedKeys: [] };
-        } else {
-          throw error;
-        }
-      }
       let savedCreds: { appId: string; appSecret: string } | undefined;
       if (!options.skipAuth) {
         savedCreds = await collectCredentials({
@@ -459,6 +442,21 @@ export function registerChannelCommand(program: Command): void {
           allowSkipInTty: true,
         });
       }
+
+      const resolvedTemplateDir = templateDir ?? (presetName && isTemplatePresetName(presetName) ? `templates/${presetName}` : undefined);
+      const entry: FeishuFileConfig = {
+        enabled: !options.disabled,
+        groupMode: finalGroupMode,
+        replyInThread,
+        appIdEnv,
+        appSecretEnv,
+        ...(finalDomain !== "feishu" ? { domain: finalDomain } : {}),
+        ...(description ? { description } : {}),
+        ...(defaultModel ? { defaultModel } : {}),
+        ...(systemPrompt ? { systemPrompt } : {}),
+        ...(defaultTools ? { defaultTools } : {}),
+        ...(resolvedTemplateDir ? { templateDir: resolvedTemplateDir } : {}),
+      };
 
       const effectiveAppId = savedCreds?.appId ?? envLoaded.env[appIdEnv]?.trim();
       if (entry.enabled && effectiveAppId) {
@@ -479,7 +477,12 @@ export function registerChannelCommand(program: Command): void {
           throw new Error(`飞书实例已存在: ${instanceName}。如需修改请使用 di channel feishu update ${instanceName}，或加 --force 覆盖。`);
         }
         return entry;
-      });
+      }, envLoaded.env);
+
+      if (presetName && isTemplatePresetName(presetName)) {
+        const materialized = await materializeTemplatePreset(dataDir, presetName);
+        console.log(`已准备模板预设 ${presetName}：${materialized.absoluteDir}`);
+      }
 
       if (savedCreds) {
         await upsertEnvFile(targetEnvFile, {
@@ -557,7 +560,8 @@ export function registerChannelCommand(program: Command): void {
       envFile?: string;
     }) {
       const paths = globalPaths(this, {});
-      const { dataDir } = resolveServicePaths(paths, process.env);
+      const envLoaded = await loadEffectiveEnv({ dataDir: paths.dataDir, envFile: options.envFile });
+      const { dataDir } = resolveServicePaths(paths, envLoaded.env);
       const nextPrompt = await resolvePromptText(options.systemPrompt, options.systemPromptFile);
       const nextTools = options.defaultTools ? parseToolsOption(options.defaultTools) : undefined;
       const replyInThreadSet = this.getOptionValueSource("replyInThread") === "cli";
@@ -569,7 +573,6 @@ export function registerChannelCommand(program: Command): void {
         throw new Error(`未知模板预设: ${presetRaw}（当前支持：${SUPPORTED_TEMPLATE_PRESETS.join(", ")}）`);
       }
 
-      const envLoaded = await loadEffectiveEnv({ dataDir, envFile: options.envFile });
       const existingConfig = await loadServiceConfig(paths, envLoaded.env);
       const existingInst = existingConfig.channels.feishu.instances[name];
       if (!existingInst) throw new Error(`飞书实例不存在: ${name}`);
@@ -589,12 +592,7 @@ export function registerChannelCommand(program: Command): void {
         }
       }
 
-      let resolvedTemplateDir: string | undefined;
-      if (presetRaw && isTemplatePresetName(presetRaw)) {
-        const materialized = await materializeTemplatePreset(dataDir, presetRaw);
-        resolvedTemplateDir = materialized.relativeDir;
-        console.log(`已准备模板预设 ${presetRaw}：${materialized.absoluteDir}`);
-      }
+      const resolvedTemplateDir = presetRaw && isTemplatePresetName(presetRaw) ? `templates/${presetRaw}` : undefined;
 
       const { configPath, current } = await mutateFeishuInstanceConfig(paths, name, (existing) => {
         if (!existing) throw new Error(`飞书实例不存在: ${name}`);
@@ -619,7 +617,12 @@ export function registerChannelCommand(program: Command): void {
         if (options.appIdEnv !== undefined) next.appIdEnv = options.appIdEnv;
         if (options.appSecretEnv !== undefined) next.appSecretEnv = options.appSecretEnv;
         return next;
-      });
+      }, envLoaded.env);
+
+      if (presetRaw && isTemplatePresetName(presetRaw)) {
+        const materialized = await materializeTemplatePreset(dataDir, presetRaw);
+        console.log(`已准备模板预设 ${presetRaw}：${materialized.absoluteDir}`);
+      }
 
       console.log(`已更新飞书实例：${name}（${configPath}）`);
       await warnIfModelUnknown(dataDir, current?.defaultModel);
@@ -728,7 +731,7 @@ export function registerChannelCommand(program: Command): void {
       const { configPath } = await mutateFeishuInstanceConfig(paths, name, (existing) => {
         if (!existing) throw new Error(`飞书实例不存在: ${name}`);
         return { ...existing, enabled: true };
-      });
+      }, envLoaded.env);
       console.log(`已启用飞书实例：${name}（${configPath}）。若服务已在运行，执行 di service reload 即可建立连接。`);
     });
 

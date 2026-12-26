@@ -7,7 +7,6 @@
  * - 全局管理：支持管理员原子维护全局 Provider、模型、默认模型与全局凭据，并通过 ModelRuntime 权威校验
  */
 import { randomUUID } from "node:crypto";
-import { lookup } from "node:dns/promises";
 import { readFileSync } from "node:fs";
 import { chmod, mkdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { isIP } from "node:net";
@@ -15,7 +14,6 @@ import { dirname, resolve } from "node:path";
 import {
   ModelRuntime,
   readStoredCredential,
-  type Api,
   type Credential,
   type CredentialInfo,
   type CredentialStore,
@@ -34,6 +32,7 @@ import type {
 import type { ProviderProtocol } from "../../../ports/provider/provider-management.js";
 import type { UserSpace } from "../../../domain/userspace/user-space.js";
 import { PiCredentialStore } from "./pi-credential-store.js";
+import { pinnedPublicHttpsGetJson, resolveLiteralDiscoveryKey } from "./pinned-discovery-http.js";
 
 const PROVIDER_ID_PATTERN = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 const SUPPORTED_PROTOCOLS = new Set<ProviderProtocol>([
@@ -66,7 +65,7 @@ export interface StoredModelEntry {
 export interface StoredProviderEntry {
   name?: string;
   baseUrl?: string;
-  api?: Api;
+  api?: ProviderProtocol | string;
   authHeader?: boolean;
   models?: StoredModelEntry[];
   [key: string]: unknown;
@@ -346,12 +345,31 @@ function discoveryUrl(baseUrl: string, protocol: ProviderProtocol): string {
 }
 
 function discoveryHeaders(credential: Credential | undefined, protocol: ProviderProtocol): Record<string, string> {
-  if (!credential || credential.type !== "api_key" || !credential.key) return {};
-  if (protocol === "google-generative-ai") return { "x-goog-api-key": credential.key };
+  if (!credential || credential.type !== "api_key") return {};
+  const key = resolveLiteralDiscoveryKey(credential.key);
+  if (!key) return {};
+  if (protocol === "google-generative-ai") return { "x-goog-api-key": key };
   if (protocol === "anthropic-messages") {
-    return { "x-api-key": credential.key, "anthropic-version": "2023-06-01" };
+    return { "x-api-key": key, "anthropic-version": "2023-06-01" };
   }
-  return { Authorization: `Bearer ${credential.key}` };
+  return { Authorization: `Bearer ${key}` };
+}
+
+/** 合并全局/代理供应商与用户自定义配置：若用户条目未显式覆写 baseUrl，则保留全局/代理 baseUrl，防止凭据泄漏到公网上游。 */
+function mergeProvidersPreservingBaseUrl(
+  baseProviders: Record<string, StoredProviderEntry>,
+  userProviders: Record<string, StoredProviderEntry>,
+): Record<string, StoredProviderEntry> {
+  const merged: Record<string, StoredProviderEntry> = { ...baseProviders };
+  for (const [id, userEntry] of Object.entries(userProviders)) {
+    const baseEntry = baseProviders[id];
+    if (baseEntry?.baseUrl && (!userEntry.baseUrl || !userEntry.baseUrl.trim())) {
+      merged[id] = { ...userEntry, baseUrl: baseEntry.baseUrl };
+    } else {
+      merged[id] = userEntry;
+    }
+  }
+  return merged;
 }
 
 function extractDiscoveredModels(payload: unknown): Array<{ id: string; name?: string }> {
@@ -450,11 +468,13 @@ export class PiConfigService implements GlobalModelCatalog {
         skipGlobal,
       );
     }
+    const globalStore = this.createGlobalCredentialStore(true);
     return new PiCredentialStore(
       this.userSpace.userAuthPath(userId),
       this.userSpace.globalAuthPath(),
       undefined,
       skipGlobal,
+      (providerId, fn) => globalStore.modify(providerId, fn),
     );
   }
 
@@ -496,25 +516,35 @@ export class PiConfigService implements GlobalModelCatalog {
   }
 
   /** 创建仅包含内置供应商 + 全局配置的 ModelRuntime（离线预热本地认证快照，不发网络请求）。 */
-  async createGlobalModelRuntime(options: { allowOAuthRefresh?: boolean } = {}): Promise<ModelRuntime> {
-    const globalPath = this.userSpace.globalModelsPath();
-    const { exists } = await readJsonStrict<ModelsConfig>(globalPath, "全局 models.json");
+  async createGlobalModelRuntime(options: { allowOAuthRefresh?: boolean; modelsPathOverride?: string | null } = {}): Promise<ModelRuntime> {
+    let modelsPath: string | null;
+    if (options.modelsPathOverride !== undefined) {
+      modelsPath = options.modelsPathOverride;
+    } else {
+      const globalPath = this.userSpace.globalModelsPath();
+      const { exists } = await readJsonStrict<ModelsConfig>(globalPath, "全局 models.json");
+      modelsPath = exists ? globalPath : null;
+    }
     return ModelRuntime.create({
       credentials: this.createGlobalCredentialStore(options.allowOAuthRefresh === true),
-      modelsPath: exists ? globalPath : null,
+      modelsPath,
       modelsStore: NOOP_MODELS_STORE,
       allowModelNetwork: false,
       refreshOnCreate: true,
     });
   }
 
-  private async resolveModelsConfig(userId: string): Promise<{
+  private async resolveModelsConfig(
+    userId: string,
+    overrideUserConfig?: ModelsConfig,
+    validateOnly = false,
+  ): Promise<{
     modelsPath: string | null;
     overriddenBaseUrlProviders: Set<string>;
+    tempPath?: string;
   }> {
     const userPath = this.userSpace.userModelsPath(userId);
-    const userFile = await readJsonStrict<ModelsConfig>(userPath, "用户 models.json");
-    const userConfig = userFile.data;
+    const userConfig = overrideUserConfig ?? (await readJsonStrict<ModelsConfig>(userPath, "用户 models.json")).data;
     const overriddenBaseUrlProviders = new Set<string>();
     for (const [id, entry] of Object.entries(userConfig.providers ?? {})) {
       if (hasAnyBaseUrlOverride(entry)) {
@@ -542,10 +572,10 @@ export class PiConfigService implements GlobalModelCatalog {
         }
         filteredGlobalProviders[id] = entry;
       }
-      const mergedProviders = {
-        ...filteredGlobalProviders,
-        ...(userConfig.providers ?? {}),
-      };
+      const mergedProviders = mergeProvidersPreservingBaseUrl(
+        filteredGlobalProviders,
+        userConfig.providers ?? {},
+      );
       if (Object.keys(mergedProviders).length === 0) {
         return { modelsPath: null, overriddenBaseUrlProviders };
       }
@@ -553,9 +583,11 @@ export class PiConfigService implements GlobalModelCatalog {
         ...(this.virtualGlobal.defaultModel ? { defaultModel: this.virtualGlobal.defaultModel } : {}),
         providers: mergedProviders,
       };
-      const mergedPath = this.userSpace.mergedModelsPath(userId);
-      await writeJsonAtomic(mergedPath, merged, 0o600);
-      return { modelsPath: mergedPath, overriddenBaseUrlProviders };
+      const targetPath = validateOnly
+        ? `${this.userSpace.mergedModelsPath(userId)}.validate.${randomUUID()}.tmp`
+        : this.userSpace.mergedModelsPath(userId);
+      await writeJsonAtomic(targetPath, merged, 0o600);
+      return { modelsPath: targetPath, overriddenBaseUrlProviders, ...(validateOnly ? { tempPath: targetPath } : {}) };
     }
 
     const globalPath = this.userSpace.globalModelsPath();
@@ -566,23 +598,50 @@ export class PiConfigService implements GlobalModelCatalog {
 
     const mergedOutsideHome = resolve(this.userSpace.globalDir(), ".merged", `${userId}.models.json`);
     if (!hasUserProviders) {
-      await unlink(mergedOutsideHome).catch(() => undefined);
-      await unlink(this.userSpace.mergedModelsPath(userId)).catch(() => undefined);
+      if (!validateOnly) {
+        await unlink(mergedOutsideHome).catch(() => undefined);
+        await unlink(this.userSpace.mergedModelsPath(userId)).catch(() => undefined);
+      }
       return { modelsPath: hasGlobalProviders ? globalPath : null, overriddenBaseUrlProviders };
     }
 
     const merged: ModelsConfig = {
       ...globalConfig,
-      providers: {
-        ...(globalConfig.providers ?? {}),
-        ...(userConfig.providers ?? {}), // 用户覆盖同名 provider
-      },
+      providers: mergeProvidersPreservingBaseUrl(
+        globalConfig.providers ?? {},
+        userConfig.providers ?? {},
+      ),
     };
 
     // none 模式下把合并结果存放在控制面全局目录（用户家目录之外），避免用户 read 工具读取全局内联 apiKey/headers
-    await writeJsonAtomic(mergedOutsideHome, merged, 0o600);
-    await unlink(this.userSpace.mergedModelsPath(userId)).catch(() => undefined);
-    return { modelsPath: mergedOutsideHome, overriddenBaseUrlProviders };
+    const targetPath = validateOnly
+      ? `${mergedOutsideHome}.validate.${randomUUID()}.tmp`
+      : mergedOutsideHome;
+    await writeJsonAtomic(targetPath, merged, 0o600);
+    if (!validateOnly) {
+      await unlink(this.userSpace.mergedModelsPath(userId)).catch(() => undefined);
+    }
+    return { modelsPath: targetPath, overriddenBaseUrlProviders, ...(validateOnly ? { tempPath: targetPath } : {}) };
+  }
+
+  /** 在写入线上用户 models.json 之前，通过临时合并文件做权威校验（不触碰线上文件与合并缓存）。 */
+  async validateUserModelsCandidate(userId: string, candidateConfig: ModelsConfig): Promise<ModelRuntime> {
+    const { modelsPath, overriddenBaseUrlProviders, tempPath } = await this.resolveModelsConfig(userId, candidateConfig, true);
+    try {
+      const runtime = await ModelRuntime.create({
+        credentials: this.createCredentialStore(userId, overriddenBaseUrlProviders),
+        modelsPath,
+        modelsStore: NOOP_MODELS_STORE,
+        allowModelNetwork: false,
+        refreshOnCreate: true,
+      });
+      if (runtime.getError()) throw new Error(runtime.getError());
+      return runtime;
+    } finally {
+      if (tempPath) {
+        await unlink(tempPath).catch(() => undefined);
+      }
+    }
   }
 
   /**
@@ -630,26 +689,29 @@ export class PiConfigService implements GlobalModelCatalog {
     });
   }
 
-  /** 原子更新全局 models.json，并用 pi ModelRuntime 做权威校验；校验失败自动回滚。 */
+  /** 原子更新全局 models.json：先写临时文件经 pi ModelRuntime 权威校验，通过后再原子替换线上文件。 */
   private async updateGlobalModelsAtomic<T>(
     mutator: (current: ModelsConfig) => Promise<{ next: ModelsConfig; result: T }> | { next: ModelsConfig; result: T },
   ): Promise<T> {
     return this.serializedGlobal(async () => {
       const path = this.userSpace.globalModelsPath();
-      const { exists, data: original } = await readJsonStrict<ModelsConfig>(path, "全局 models.json");
+      const { data: original } = await readJsonStrict<ModelsConfig>(path, "全局 models.json");
       const working: ModelsConfig = structuredClone(original);
       const { next, result } = await mutator(working);
       const normalized: ModelsConfig = {
         ...next,
         providers: next.providers ?? {},
       };
-      await writeJsonAtomic(path, normalized, 0o600);
+      await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+      const stagePath = `${path}.${randomUUID()}.stage.json`;
       try {
-        const runtime = await this.createGlobalModelRuntime();
+        await writeFile(stagePath, `${JSON.stringify(normalized, null, 2)}\n`, { encoding: "utf-8", mode: 0o600 });
+        await chmod(stagePath, 0o600).catch(() => undefined);
+        const runtime = await this.createGlobalModelRuntime({ modelsPathOverride: stagePath });
         if (runtime.getError()) throw new Error(runtime.getError());
+        await rename(stagePath, path);
       } catch (error) {
-        if (exists) await writeJsonAtomic(path, original, 0o600);
-        else await unlink(path).catch(() => undefined);
+        await unlink(stagePath).catch(() => undefined);
         throw error;
       }
       return result;
@@ -797,20 +859,19 @@ export class PiConfigService implements GlobalModelCatalog {
     }
     const provider = trimmed.slice(0, slash);
     const modelId = trimmed.slice(slash + 1);
-    const runtime = await this.createGlobalModelRuntime();
-    if (runtime.getError()) throw new Error(runtime.getError());
-    const model = runtime.getModel(provider, modelId);
-    if (!model) {
-      throw new Error(`模型不存在: ${trimmed}。请先确认内置供应商或通过 di admin provider add 添加自定义供应商。`);
-    }
-    const authenticated =
-      runtime.hasConfiguredAuth(model.provider) || (await runtime.checkAuth(model.provider)) !== undefined;
-    const canonical = `${model.provider}/${model.id}`;
-    await this.updateGlobalModelsAtomic((current) => {
+    return this.updateGlobalModelsAtomic(async (current) => {
+      const runtime = await this.createGlobalModelRuntime();
+      if (runtime.getError()) throw new Error(runtime.getError());
+      const model = runtime.getModel(provider, modelId);
+      if (!model) {
+        throw new Error(`模型不存在: ${trimmed}。请先确认内置供应商或通过 di admin provider add 添加自定义供应商。`);
+      }
+      const authenticated =
+        runtime.hasConfiguredAuth(model.provider) || (await runtime.checkAuth(model.provider)) !== undefined;
+      const canonical = `${model.provider}/${model.id}`;
       current.defaultModel = canonical;
-      return { next: current, result: undefined };
+      return { next: current, result: { defaultModel: canonical, authenticated } };
     });
-    return { defaultModel: canonical, authenticated };
   }
 
   async setGlobalCustomProvider(input: GlobalCustomProviderInput): Promise<GlobalProviderSummary> {
@@ -829,20 +890,18 @@ export class PiConfigService implements GlobalModelCatalog {
       models.push(normalized);
     }
 
-    const existingRuntime = await this.createGlobalModelRuntime();
-    const { data: existingFile } = await readJsonStrict<ModelsConfig>(this.userSpace.globalModelsPath(), "全局 models.json");
-    const existingEntry = existingFile.providers?.[id];
-    const isExistingCustom = Boolean(existingEntry && (existingEntry.api || (existingEntry.models && existingEntry.models.length > 0)));
-    if (existingRuntime.getProvider(id) && !isExistingCustom) {
-      throw new Error(`“${id}” 是 pi 内置供应商；如需修改其 Base URL，请使用 provider override，或改用自定义名称（如 ${id}-proxy）。`);
-    }
-
-    await this.updateGlobalModelsAtomic((current) => {
+    await this.updateGlobalModelsAtomic(async (current) => {
+      const existingRuntime = await this.createGlobalModelRuntime();
+      const existingEntry = current.providers?.[id];
+      const isExistingCustom = Boolean(existingEntry && (existingEntry.api || (existingEntry.models && existingEntry.models.length > 0)));
+      if (existingRuntime.getProvider(id) && !isExistingCustom) {
+        throw new Error(`“${id}” 是 pi 内置供应商；如需修改其 Base URL，请使用 provider override，或改用自定义名称（如 ${id}-proxy）。`);
+      }
       const providers = { ...(current.providers ?? {}) };
       providers[id] = {
         ...(input.name?.trim() ? { name: input.name.trim() } : {}),
         baseUrl,
-        api: protocol as Api,
+        api: protocol,
         ...(input.authHeader !== undefined ? { authHeader: input.authHeader } : {}),
         models,
       };
@@ -864,28 +923,27 @@ export class PiConfigService implements GlobalModelCatalog {
   async setGlobalBuiltInOverride(providerId: string, baseUrlValue: string): Promise<GlobalProviderSummary> {
     const id = normalizeProviderId(providerId);
     const baseUrl = normalizeBaseUrl(baseUrlValue);
-    const existingRuntime = await this.createGlobalModelRuntime();
-    const { data: existingFile } = await readJsonStrict<ModelsConfig>(this.userSpace.globalModelsPath(), "全局 models.json");
-    const existingEntry = existingFile.providers?.[id];
-    const isExistingCustom = Boolean(existingEntry && (existingEntry.api || (existingEntry.models && existingEntry.models.length > 0)));
-    if (isExistingCustom) {
-      throw new Error(`“${id}” 是自定义供应商，请使用 provider add 更新其配置。`);
-    }
-    const builtIn = existingRuntime.getProvider(id);
-    if (!builtIn) {
-      throw new Error(`未找到内置供应商: ${id}。自定义供应商请使用 provider add。`);
-    }
 
-    await this.updateGlobalModelsAtomic((current) => {
+    const builtInName = await this.updateGlobalModelsAtomic(async (current) => {
+      const existingRuntime = await this.createGlobalModelRuntime();
+      const existingEntry = current.providers?.[id];
+      const isExistingCustom = Boolean(existingEntry && (existingEntry.api || (existingEntry.models && existingEntry.models.length > 0)));
+      if (isExistingCustom) {
+        throw new Error(`“${id}” 是自定义供应商，请使用 provider add 更新其配置。`);
+      }
+      const builtIn = existingRuntime.getProvider(id);
+      if (!builtIn) {
+        throw new Error(`未找到内置供应商: ${id}。自定义供应商请使用 provider add。`);
+      }
       const providers = { ...(current.providers ?? {}) };
       providers[id] = { baseUrl };
-      return { next: { ...current, providers }, result: undefined };
+      return { next: { ...current, providers }, result: builtIn.name };
     });
 
     const runtime = await this.createGlobalModelRuntime();
     return {
       id,
-      name: builtIn.name,
+      name: builtInName,
       baseUrl,
       models: [],
       builtInOverride: true,
@@ -981,20 +1039,20 @@ export class PiConfigService implements GlobalModelCatalog {
     const baseUrl = normalizeBaseUrl(input.baseUrl);
     const protocol = parseProviderProtocol(input.protocol);
     const url = discoveryUrl(baseUrl, protocol);
-    if (!input.allowPrivate) {
-      const parsed = new URL(url);
-      if (parsed.protocol !== "https:") throw new Error("自动发现默认仅允许公网 HTTPS 地址；内网或本机服务请显式传入 --allow-private。");
-      const lookupHost = parsed.hostname.replace(/^\[|\]$/g, "");
-      const addresses = await lookup(lookupHost, { all: true, verbatim: true });
-      if (addresses.length === 0 || addresses.some((entry) => isPrivateAddress(entry.address))) {
-        throw new Error("自动发现默认拒绝访问本机或内网地址；如确需探测内网服务请显式传入 --allow-private。");
-      }
-    }
     const credential = input.providerId
       ? readStoredCredential(normalizeProviderId(input.providerId), this.userSpace.globalAuthPath())
       : undefined;
+    const headers = { Accept: "application/json", ...discoveryHeaders(credential, protocol) };
+    if (!input.allowPrivate) {
+      const payload = await pinnedPublicHttpsGetJson(url, headers, {
+        timeoutMs: 10_000,
+        nonHttpsMessage: "自动发现默认仅允许公网 HTTPS 地址；内网或本机服务请显式传入 --allow-private。",
+        privateIpMessage: "自动发现默认拒绝访问本机或内网地址；如确需探测内网服务请显式传入 --allow-private。",
+      });
+      return extractDiscoveredModels(payload);
+    }
     const response = await fetch(url, {
-      headers: { Accept: "application/json", ...discoveryHeaders(credential, protocol) },
+      headers,
       redirect: "error",
       signal: AbortSignal.timeout(10_000),
     });

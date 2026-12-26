@@ -278,3 +278,57 @@ test("channel instance profiles customize default model, system prompt, tools an
     await rm(dataDir, { recursive: true, force: true });
   }
 });
+
+test("PiConfigService preserves global baseUrl on non-baseUrl user entries and refreshes global OAuth in none mode", async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), "di-global-merge-"));
+  const service = new PiService({ dataDir });
+  try {
+    await service.admin.setBuiltInOverride("openai", "https://corp-gateway.internal/v1");
+    await service.admin.setApiKey("openai", "sk-corp-global");
+
+    const user = (await service.identity.resolveIdentityOrCreate("local", "cli", "u-merge")).user;
+    await service.userSpace.ensureHome(user.userId);
+    // User defines extra headers/compat for openai WITHOUT baseUrl -> must keep corporate baseUrl!
+    await writeFile(
+      service.userSpace.userModelsPath(user.userId),
+      JSON.stringify({ providers: { openai: { headers: { "x-custom": "1" } } } }, null, 2),
+      "utf-8",
+    );
+    const mergedPath = await service.config.resolveModelsPath(user.userId);
+    assert.ok(mergedPath);
+    const merged = JSON.parse(await readFile(mergedPath, "utf-8")) as {
+      providers: Record<string, { baseUrl?: string; headers?: Record<string, string> }>;
+    };
+    assert.equal(merged.providers.openai?.baseUrl, "https://corp-gateway.internal/v1");
+    assert.equal(merged.providers.openai?.headers?.["x-custom"], "1");
+
+    // Global OAuth credential refresh via user PiCredentialStore updates global auth.json and NEVER writes to user auth.json
+    await writeFile(
+      service.userSpace.globalAuthPath(),
+      JSON.stringify({
+        "oauth-demo": {
+          type: "oauth",
+          access: "old-access",
+          refresh: "old-refresh",
+          expires: Date.now() - 1000,
+        },
+      }),
+      "utf-8",
+    );
+    const store = service.config.createCredentialStore(user.userId);
+    const refreshed = await store.modify("oauth-demo", async (current) => {
+      if (!current || current.type !== "oauth") return undefined;
+      return { ...current, access: "new-access", expires: Date.now() + 60_000 };
+    });
+    assert.equal(refreshed?.type, "oauth");
+    if (refreshed?.type === "oauth") assert.equal(refreshed.access, "new-access");
+    const globalAfter = JSON.parse(await readFile(service.userSpace.globalAuthPath(), "utf-8")) as {
+      "oauth-demo"?: { access?: string };
+    };
+    assert.equal(globalAfter["oauth-demo"]?.access, "new-access");
+    await assert.rejects(readFile(service.userSpace.userAuthPath(user.userId), "utf-8"));
+  } finally {
+    await service.shutdown();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});

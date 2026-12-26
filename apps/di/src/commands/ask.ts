@@ -97,7 +97,11 @@ export function registerAskCommand(program: Command): void {
       file?: string[];
     }) {
       const globals = this.optsWithGlobals() as { dataDir?: string };
-      const dataDir = resolveEffectiveDataDir(options.dataDir ?? globals.dataDir, process.env);
+      const rawDataDir = options.dataDir ?? globals.dataDir;
+      if (options.envFile) {
+        await applyEffectiveEnvToProcess({ dataDir: rawDataDir, envFile: options.envFile });
+      }
+      const dataDir = resolveEffectiveDataDir(rawDataDir, process.env);
       const hasPipe = !stdin.isTTY;
       const shouldReadStdin = Boolean(options.stdin) || hasPipe;
       if (options.stdin && stdin.isTTY) throw new Error("--stdin 需要管道或重定向输入。");
@@ -113,7 +117,7 @@ export function registerAskCommand(program: Command): void {
       const ephemeral = options.session === false;
 
       // 1. 优先复用运行中的控制面（di daemon 本地 Unix Socket）：
-      //    普通 Linux 用户经每用户 0600 令牌认证锁定为本人角色，root 可选 --user 降权执行，
+      //    已绑定普通 Linux 用户经每用户 0400 令牌认证锁定为本人角色，root 可选 --user 降权执行，
       //    与飞书等渠道共用同一套 os-user 隔离 Worker 与零密钥代理。
       if (!options.envFile) {
         const viaControl = await tryAskViaLocalControl({

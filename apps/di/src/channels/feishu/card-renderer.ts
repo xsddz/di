@@ -16,6 +16,8 @@ export const MAX_CARD_JSON_BYTES = 28_000;
 export const MAX_CARD_MARKDOWN_TABLES = 4;
 /** 飞书渠道本地动作：将回复原文以 Markdown 文件附件发送到原卡片下方（不侵入 Core 协议）。 */
 export const FEISHU_EXPORT_REPLY_ACTION = "feishu.export_reply";
+/** 飞书单条回复导出 Markdown 原文的 UTF-8 字节上限（与 BoundedReplyExportCache 对齐）。 */
+export const MAX_EXPORT_REPLY_ITEM_BYTES = 2 * 1024 * 1024;
 const DEFAULT_DISABLED_TIP = "当前操作已结束，如需修改请重新发送命令";
 
 export interface BuildFeishuCardOptions {
@@ -228,26 +230,37 @@ function splitText(text: string, byteLimit: number): string[] {
 
 /** 判断消息是否为适合提供「导出为 Markdown 文件」纯图标的正式 AI 对话终稿回复。 */
 export function shouldOfferExportReplyButton(message: OutgoingMessage): boolean {
-  return (
-    message.title === "AI 助手" &&
-    message.status?.state === "success" &&
-    Boolean(message.status.fields?.length) &&
-    !message.interaction &&
-    message.text.trim().length > 0
-  );
+  if (
+    message.title !== "AI 助手" ||
+    message.status?.state !== "success" ||
+    !message.status.fields?.length ||
+    Boolean(message.interaction) ||
+    message.text.trim().length === 0
+  ) {
+    return false;
+  }
+  return Buffer.byteLength(message.text, "utf8") <= MAX_EXPORT_REPLY_ITEM_BYTES;
 }
 
 /** 根据回复首行 Markdown 标题或当前时间生成安全的 `.md` 文件名。 */
 export function deriveMarkdownExportFileName(markdown: string, now = new Date()): string {
   const lines = markdown.split(/\r?\n/);
-  let inFence = false;
+  let openFence: OpenFence | undefined;
   let heading: string | undefined;
   for (const line of lines) {
-    if (/^(`{3,}|~{3,})/.test(line.trim())) {
-      inFence = !inFence;
+    const trimmed = line.trim();
+    const fenceMatch = trimmed.match(/^(`{3,}|~{3,})(.*)$/);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]!;
+      const rest = fenceMatch[2]!.trim();
+      if (!openFence) {
+        openFence = { marker, lang: rest };
+      } else if (marker[0] === openFence.marker[0] && marker.length >= openFence.marker.length && rest === "") {
+        openFence = undefined;
+      }
       continue;
     }
-    if (inFence) continue;
+    if (openFence) continue;
     const match = line.match(/^#{1,6}\s+(.+?)\s*#*$/);
     if (match?.[1]) {
       heading = match[1];
@@ -262,10 +275,9 @@ export function deriveMarkdownExportFileName(markdown: string, now = new Date())
       .replace(/[<>:"/\\|?*\x00-\x1f]+/g, "-")
       .replace(/\s+/g, "-")
       .replace(/-+/g, "-")
-      .replace(/^[.-]+|[.-]+$/g, "")
-      .slice(0, 48)
-      .replace(/-+$/g, "");
-    if (cleaned) return `${cleaned}.md`;
+      .replace(/^[.-]+|[.-]+$/g, "");
+    const safeStem = Array.from(cleaned).slice(0, 48).join("").replace(/[.-]+$/g, "");
+    if (safeStem) return `${safeStem}.md`;
   }
 
   const pad = (n: number) => String(n).padStart(2, "0");
@@ -914,7 +926,11 @@ function assembleFeishuCard(
           elementId: "di_export_md",
           iconToken: "cloud-download_outlined",
           hoverTip: "导出 Markdown 文件",
-          callbackValue: { action: FEISHU_EXPORT_REPLY_ACTION, value: "markdown" },
+          callbackValue: {
+            ...revisionFields(options?.revision),
+            action: FEISHU_EXPORT_REPLY_ACTION,
+            value: "markdown",
+          },
         })
       : undefined;
 
@@ -1006,17 +1022,24 @@ export function buildFeishuCard(
   elapsedMs?: number,
   options?: BuildFeishuCardOptions,
 ): object {
-  let limit = MAX_CARD_MARKDOWN_BYTES;
-  let content = message.text.trim().length > 0 ? truncateMarkdown(message.text, limit) : "";
+  let content = message.text.trim().length > 0 ? truncateMarkdown(message.text, MAX_CARD_MARKDOWN_BYTES) : "";
   let card = assembleFeishuCard(message, content, elapsedMs, options);
   if (content.length === 0) return card;
 
-  for (let pass = 0; pass < 5; pass++) {
+  let limit = Math.min(MAX_CARD_MARKDOWN_BYTES, Buffer.byteLength(content, "utf8"));
+  const overheadBytes = cardJsonBytes(assembleFeishuCard(message, "", elapsedMs, options));
+  const jsonTextBudget = Math.max(256, MAX_CARD_JSON_BYTES - overheadBytes - 128);
+
+  for (let pass = 0; pass < 8; pass++) {
     const bytes = cardJsonBytes(card);
     if (bytes <= MAX_CARD_JSON_BYTES) return card;
+    const rawBytes = Buffer.byteLength(content, "utf8");
+    const jsonTextBytes = Math.max(1, bytes - overheadBytes);
+    const scaled = Math.floor(rawBytes * (jsonTextBudget / jsonTextBytes) * 0.9);
     const excess = bytes - MAX_CARD_JSON_BYTES;
-    const nextLimit = Math.max(256, Math.min(limit - 512, limit - Math.ceil(excess * 1.1)));
-    if (nextLimit >= limit) break;
+    const candidate = Math.min(limit - 256, Math.min(rawBytes - 256, Math.min(scaled, rawBytes - Math.ceil(excess * 1.1))));
+    const nextLimit = Math.max(256, candidate);
+    if (nextLimit >= limit && rawBytes <= 256) break;
     limit = nextLimit;
     content = truncateMarkdown(message.text, limit);
     card = assembleFeishuCard(message, content, elapsedMs, options);

@@ -30,21 +30,26 @@ function resolveScopeOption(options: CommonServiceOptions): ServiceScope | undef
 
 async function resolveTargetFromCommand(
   command: Command,
-  options: CommonServiceOptions & { runAs?: string; exec?: string },
+  options: CommonServiceOptions & { runAs?: string; exec?: string; readIsolationFromConfig?: boolean },
 ) {
   const globals = command.optsWithGlobals() as { dataDir?: string };
   const dataDir = resolveEffectiveDataDir(options.dataDir ?? globals.dataDir, process.env);
   let osUserIsolation = false;
-  try {
-    const config = await loadServiceConfig({ dataDir }, process.env);
-    osUserIsolation = config.isolation.mode === "os-user";
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException | undefined)?.code;
-    const msg = error instanceof Error ? error.message : String(error);
-    if (code === "EACCES" || code === "EPERM" || /\b(?:EACCES|EPERM)\b|permission denied/i.test(msg)) {
-      throw new Error(`无权限读取服务配置 (${dataDir}/config/service.json)。若启用了 os-user 隔离模式，请使用 sudo di service ... 执行。`);
+  if (options.readIsolationFromConfig) {
+    try {
+      const config = await loadServiceConfig({ dataDir }, process.env);
+      osUserIsolation = config.isolation.mode === "os-user";
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code;
+      const msg = error instanceof Error ? error.message : String(error);
+      if (code === "EACCES" || code === "EPERM" || /\b(?:EACCES|EPERM)\b|permission denied/i.test(msg)) {
+        throw new Error(`无权限读取服务配置 (${dataDir}/config/service.json)。若启用了 os-user 隔离模式，请使用 sudo di service install 执行。`);
+      }
+      if (code !== "ENOENT") {
+        throw error;
+      }
+      // 仅在 service.json 尚未初始化 (ENOENT) 时保持默认 none
     }
-    // service.json 尚未初始化时保持默认
   }
   return resolveServiceTarget({
     dataDir,
@@ -85,7 +90,11 @@ export function registerServiceCommand(program: Command): void {
       print?: boolean;
     }) {
       const parentOpts = this.optsWithGlobals() as CommonServiceOptions;
-      const target = await resolveTargetFromCommand(this, { ...parentOpts, ...options });
+      const target = await resolveTargetFromCommand(this, {
+        ...parentOpts,
+        ...options,
+        readIsolationFromConfig: true,
+      });
       if (options.print) {
         console.log(renderServiceDefinition(target));
         return;

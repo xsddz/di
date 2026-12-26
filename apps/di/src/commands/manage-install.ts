@@ -72,6 +72,7 @@ export interface InstallInventory {
   cliConfigs: InventoryCliConfigItem[];
   services: InventoryServiceItem[];
   dataFiles: InventoryPathItem[];
+  cacheDir?: InventoryPathItem;
   osUsers: InventoryOsUserItem[];
 }
 
@@ -276,6 +277,7 @@ export async function collectInstallInventory(options: CollectInventoryOptions =
     { label: "飞书凭据", rel: "config/daemon.env", kind: "file" },
     { label: "全局模型", rel: "config/models.json", kind: "file" },
     { label: "全局密钥", rel: "config/auth.json", kind: "file" },
+    { label: "模板目录", rel: "config/templates", kind: "dir" },
     { label: "用户映射", rel: "users.json", kind: "file" },
     { label: "单目录用户家目录", rel: "homes", kind: "dir" },
   ];
@@ -291,6 +293,17 @@ export async function collectInstallInventory(options: CollectInventoryOptions =
       ...(info.mode ? { mode: info.mode } : {}),
     });
   }
+
+  const userHome = env.HOME?.trim() || homedir();
+  const cachePath = join(resolve(userHome), ".cache", "di");
+  const cacheInfo = await inspectPath(cachePath);
+  const cacheDir: InventoryPathItem = {
+    label: "运行时与内置指南缓存",
+    path: cachePath,
+    kind: "dir",
+    exists: cacheInfo.exists,
+    ...(cacheInfo.mode ? { mode: cacheInfo.mode } : {}),
+  };
 
   const osUsersResult = await readOsUsers(dataDir);
   if (osUsersResult.permissionDenied) permissionDenied = true;
@@ -311,6 +324,7 @@ export async function collectInstallInventory(options: CollectInventoryOptions =
     cliConfigs,
     services,
     dataFiles,
+    cacheDir,
     osUsers: osUsersResult.users,
   };
 }
@@ -356,6 +370,13 @@ export function formatInstallInventory(inv: InstallInventory): string {
   }
   if (inv.dataDirExists && !inv.dataFiles.some((f) => f.exists)) {
     lines.push("  (目录为空或尚未初始化)");
+  }
+
+  if (inv.cacheDir?.exists) {
+    const modeTag = inv.cacheDir.mode ? ` ${inv.cacheDir.mode}` : "";
+    lines.push("");
+    lines.push("本地缓存目录:");
+    lines.push(`  - ${inv.cacheDir.label}: ${inv.cacheDir.path}  [dir${modeTag}]`);
   }
 
   if (inv.osUsers.length > 0) {
@@ -430,6 +451,11 @@ export async function runUninstall(
   for (const cfg of existingCliConfigs) {
     nothingToRemove = false;
     log(`    - CLI 默认配置: ${cfg.path}`);
+  }
+  const hasCacheDir = Boolean(inv.cacheDir?.exists);
+  if (hasCacheDir && inv.cacheDir) {
+    nothingToRemove = false;
+    log(`    - 本地缓存目录: ${inv.cacheDir.path}`);
   }
   if (willPurgeData) {
     nothingToRemove = false;
@@ -558,6 +584,18 @@ export async function runUninstall(
       log(`✓ 已删除 CLI 默认配置: ${cfg.path}`);
     } catch (error) {
       const msg = `无法删除 ${cfg.path}（可手动执行 sudo rm -f ${cfg.path}）: ${error instanceof Error ? error.message : String(error)}`;
+      warnings.push(msg);
+      log(`! ${msg}`);
+    }
+  }
+
+  if (hasCacheDir && inv.cacheDir) {
+    try {
+      await rm(inv.cacheDir.path, { recursive: true, force: true });
+      removedFiles.push(inv.cacheDir.path);
+      log(`✓ 已删除本地缓存目录: ${inv.cacheDir.path}`);
+    } catch (error) {
+      const msg = `无法删除缓存目录 ${inv.cacheDir.path}: ${error instanceof Error ? error.message : String(error)}`;
       warnings.push(msg);
       log(`! ${msg}`);
     }

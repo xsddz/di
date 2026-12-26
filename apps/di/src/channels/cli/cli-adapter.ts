@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { stderr, stdin, stdout } from "node:process";
 import { createInterface } from "node:readline/promises";
 import { readSecretFromTty } from "./secret-prompt.js";
@@ -59,6 +60,7 @@ export class CliAdapter implements PlatformAdapter {
       channelInstanceId: "cli",
       platformUserId: this.options.platformUserId ?? "local",
       displayName: this.options.displayName ?? "Local User",
+      conversationScope: { kind: "direct" as const, id: `cli:${randomUUID()}` },
     };
     const incoming: IncomingMessage = this.options.attachments?.length
       ? { ...base, type: "attachment", text: this.options.message || undefined, attachments: this.options.attachments }
@@ -83,10 +85,22 @@ export class CliAdapter implements PlatformAdapter {
     }
   }
 
+  private clampedTimeoutMs(timeoutMs?: number): number {
+    return Math.min(Math.max(timeoutMs ?? 600_000, 30_000), 600_000);
+  }
+
   private async readInput(request: RequestInputRequest): Promise<string> {
     if (!stdin.isTTY || !stderr.isTTY) {
       throw new Error("当前 CLI 输入不是交互终端，不能继续需要选择或文本输入的认证流程。");
     }
+    const timeoutMs = this.clampedTimeoutMs(request.timeoutMs);
+    const timeoutController = new AbortController();
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      timeoutController.abort();
+    }, timeoutMs);
+    timer.unref?.();
     // 交互提示统一写到 stderr，保证 stdout 仅输出最终结果或纯净 --json 负载
     stderr.write(`${request.title}\n${request.message}\n`);
     const readline = createInterface({ input: stdin, output: stderr });
@@ -98,7 +112,7 @@ export class CliAdapter implements PlatformAdapter {
           stderr.write(`${index + 1}. ${option.label}${option.description ? ` — ${option.description}` : ""}\n`);
         }
         for (;;) {
-          const answer = (await readline.question("> ")).trim();
+          const answer = (await readline.question("> ", { signal: timeoutController.signal })).trim();
           const index = Number.parseInt(answer, 10);
           if (String(index) === answer && index >= 1 && index <= options.length) return options[index - 1]!.value;
           const direct = options.find((option) => option.value === answer);
@@ -106,17 +120,21 @@ export class CliAdapter implements PlatformAdapter {
           stderr.write(`请输入 1-${options.length} 的序号。\n`);
         }
       }
-      const value = (await readline.question(`${request.placeholder ?? "> "}: `)).trim();
+      const value = (await readline.question(`${request.placeholder ?? "> "}: `, { signal: timeoutController.signal })).trim();
       if (!value) throw new Error("认证输入不能为空。");
       const maxLength = Math.min(Math.max(request.maxLength ?? 1000, 1), 1000);
       if (value.length > maxLength) throw new Error(`认证输入超过 ${maxLength} 字符限制。`);
       return value;
     } catch (error) {
+      if (timedOut) {
+        throw new Error("认证输入已超时，请重新发起认证。");
+      }
       if (error instanceof Error && (error.name === "AbortError" || ("code" in error && error.code === "ERR_USE_AFTER_CLOSE"))) {
         throw new Error("已取消认证。");
       }
       throw error;
     } finally {
+      clearTimeout(timer);
       readline.close();
     }
   }
@@ -128,9 +146,11 @@ export class CliAdapter implements PlatformAdapter {
     try {
       return await readSecretFromTty(`${request.title}\n${request.message}`, request.maxLength ?? 1000, {
         output: stderr,
+        timeoutMs: this.clampedTimeoutMs(request.timeoutMs),
       });
     } catch (error) {
       if (error instanceof Error && error.message === "已取消输入。") throw new Error("已取消认证。");
+      if (error instanceof Error && error.message === "输入已超时。") throw new Error("认证输入已超时，请重新发起认证。");
       if (error instanceof Error && error.message === "输入内容不能为空。") throw new Error("认证信息不能为空。");
       throw error;
     }

@@ -395,10 +395,18 @@ export class AdminService {
     ].join("\n");
   }
 
+  /** 原子中止并销毁指定用户的活动 runtime/Worker（确保 abort 异常也不跳过 invalidate）。 */
+  async terminateUserRuntime(userId: string): Promise<void> {
+    try {
+      await this.runtimes?.abortUser(userId);
+    } finally {
+      await this.runtimes?.invalidateUser(userId);
+    }
+  }
+
   private async userMerge(from: string, to: string): Promise<string> {
     await this.identity.mergeUsers(from, to);
-    await this.runtimes?.abortUser(from);
-    await this.runtimes?.invalidateUser(from);
+    await this.terminateUserRuntime(from);
     return `已将 ${from} 的身份绑定合并到 ${to}（家目录跟随 ${to}）。`;
   }
 
@@ -410,8 +418,7 @@ export class AdminService {
 
   private async userUnbind(userId: string, channelSpec?: string): Promise<string> {
     const result = await this.identity.unbindIdentities(userId, parseChannelFilter(channelSpec));
-    await this.runtimes?.abortUser(userId);
-    await this.runtimes?.invalidateUser(userId);
+    await this.terminateUserRuntime(userId);
     const scopes = result.removedIdentities.map((item) => `${item.platform}:${item.channelInstanceId}`).join(", ");
     return `已解绑 ${userId} 的渠道身份（${scopes}）。原家目录保留在磁盘上；该渠道用户下次发送消息时可重新执行 /init 初始化新账号。`;
   }
@@ -419,8 +426,7 @@ export class AdminService {
   private async userStatus(userId: string, status: "active" | "disabled"): Promise<string> {
     await this.identity.setStatus(userId, status);
     if (status === "disabled") {
-      await this.runtimes?.abortUser(userId);
-      await this.runtimes?.invalidateUser(userId);
+      await this.terminateUserRuntime(userId);
     }
     return status === "active" ? `已启用用户 ${userId}。` : `已禁用用户 ${userId}，并终止其活动 runtime。`;
   }

@@ -132,7 +132,7 @@ const noProviders: ProviderManagement = {
   async prepareAuto() { throw new Error("unsupported"); },
   async chooseProtocol() { throw new Error("unsupported"); },
   async commit() { throw new Error("unsupported"); },
-  cancel() { return false; },
+  async cancel() { return false; },
   async remove() { return false; },
   async reset() { return false; },
 };
@@ -958,6 +958,39 @@ test("v0.1.13 command hardening: filtered /scoped-models merge, global /provider
     assert.equal(corruptImport.title, "命令执行失败");
     assert.match(corruptImport.text, /不是有效的会话 JSONL 文件/);
     assert.equal(corruptImport.text.includes(dataDir), false);
+
+    // 6. Structured interaction rejects whitespace/flag injection and /import suffix filter ignores 100+ non-JSONL files
+    const injectedModel = await service.handleChannelMessage({
+      type: "interaction",
+      platform: "local",
+      channelInstanceId: "test",
+      platformUserId: "backend-test",
+      action: "model.select",
+      value: "gw/gpt-6-luna --default",
+    });
+    assert.equal(injectedModel.title, "操作失败");
+    assert.match(injectedModel.text, /参数无效/);
+
+    const injectedLogout = await service.handleChannelMessage({
+      type: "interaction",
+      platform: "local",
+      channelInstanceId: "test",
+      platformUserId: "backend-test",
+      action: "provider.logout.select",
+      value: "gw --confirm",
+    });
+    assert.equal(injectedLogout.title, "操作失败");
+    assert.match(injectedLogout.text, /参数无效/);
+
+    // Even with >105 newer non-JSONL files in workspace, /import still finds exports/broken.jsonl
+    const noiseDir = join(service.userSpace.workspace(user.userId), "noise");
+    await mkdir(noiseDir, { recursive: true });
+    await Promise.all(
+      Array.from({ length: 105 }, (_, i) => writeFile(join(noiseDir, `f-${i}.txt`), "x", "utf-8")),
+    );
+    const importAfterNoise = await service.handleChannelMessage(message("imp-noise", "/import"));
+    assert.equal(importAfterNoise.interaction?.type, "picker");
+    assert.ok(importAfterNoise.interaction.options.some((opt) => opt.value === "exports/broken.jsonl"));
   } finally {
     await service.shutdown();
     await rm(dataDir, { recursive: true, force: true });

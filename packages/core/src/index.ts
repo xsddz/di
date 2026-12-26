@@ -89,6 +89,7 @@ export type {
 } from "./ports/administration/model-catalog.js";
 export {
   UserSpace,
+  type ListWorkspaceFilesOptions,
   type TemplateFilePayload,
   type UserSpaceDriver,
   type UserSpaceOptions,
@@ -127,19 +128,30 @@ export type {
 } from "./ports/provider/provider-management.js";
 export { extractAssistantText, treeEntryLabel } from "./infrastructure/pi/agent/pi-agent-backend.js";
 export type {
+  AbortResult,
   ChatProgressMeta,
   ChatReply,
+  CompactResultInfo,
   ContextUsageInfo,
   DirectShellResult,
+  ExportResultInfo,
+  ForkPointInfo,
+  ForkResultInfo,
   LoginMethodInfo,
   ModelInfo,
   ModelScopeInfo,
   PiSlashCommandInfo,
   SafeSettingKey,
   SafeSettingsInfo,
+  SavedSessionInfo,
+  SessionStatsInfo,
   SessionStatusInfo,
   SessionUsageBreakdownInfo,
   StoredCredentialInfo,
+  ThinkingInfo,
+  ThinkingLevel,
+  TreeNavigateResultInfo,
+  TreePointInfo,
 } from "./ports/agent/types.js";
 export { requestAuthenticationInput } from "./application/auth-input.js";
 export { CommandService, type CommandContext, type CommandResult } from "./application/command-service.js";

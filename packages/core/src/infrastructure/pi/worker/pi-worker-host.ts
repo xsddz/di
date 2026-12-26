@@ -87,8 +87,14 @@ export async function runPiWorker(options: RunPiWorkerOptions = {}): Promise<voi
     process.exit(77);
   }
 
-  // 独占原始 stdout 写函数，并将 console.* 重定向至 stderr，防止任意库/Extension 污染 NDJSON 帧
+  // 独占原始 stdout 写函数，接管 process.stdout.write 与 console.* 到 stderr，防止任意库/Extension 污染 NDJSON 帧
   const rawStdoutWrite = process.stdout.write.bind(process.stdout);
+  process.stdout.write = ((chunk: string | Uint8Array, encoding?: BufferEncoding | ((err?: Error | null) => void), cb?: (err?: Error | null) => void) => {
+    if (typeof encoding === "function") {
+      return process.stderr.write(chunk, encoding);
+    }
+    return process.stderr.write(chunk, encoding, cb);
+  }) as typeof process.stdout.write;
   const formatArg = (item: unknown): string => {
     if (typeof item === "string") return item;
     if (item instanceof Error) return item.stack || item.message;
@@ -106,8 +112,14 @@ export async function runPiWorker(options: RunPiWorkerOptions = {}): Promise<voi
   console.debug = logToStderr;
   console.warn = logToStderr;
 
+  let stdoutClosed = false;
   const send = (message: WorkerWireMessage): void => {
-    rawStdoutWrite(`${JSON.stringify(message)}\n`);
+    if (stdoutClosed) return;
+    try {
+      rawStdoutWrite(`${JSON.stringify(message)}\n`);
+    } catch {
+      stdoutClosed = true;
+    }
   };
 
   let initialized = false;
@@ -259,7 +271,8 @@ export async function runPiWorker(options: RunPiWorkerOptions = {}): Promise<voi
       return { path: savedPath };
     }
     if (method === "userSpace.listWorkspaceFiles") {
-      const files = await userSpace.listWorkspaceFiles(userId);
+      const suffix = typeof p.suffix === "string" && p.suffix ? p.suffix : undefined;
+      const files = await userSpace.listWorkspaceFiles(userId, suffix ? { suffix } : undefined);
       return files.map((item) => ({
         relativePath: item.relativePath,
         size: item.size,
@@ -465,6 +478,10 @@ export async function runPiWorker(options: RunPiWorkerOptions = {}): Promise<voi
     },
   );
 
+  process.stdout.on("error", () => {
+    stdoutClosed = true;
+    void shutdownAndExit(true);
+  });
   process.stdin.on("data", parser);
   process.stdin.on("end", () => {
     void shutdownAndExit();

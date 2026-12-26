@@ -22,6 +22,8 @@ export interface ChannelInstanceProfile {
   defaultTools?: string[];
   /** 可选：该接入实例的新用户资源模板目录（如 AGENTS.md、skills、prompts）；仅复制目标尚不存在的普通文件。 */
   templateDir?: string;
+  /** 可选：首次对话前是否要求用户执行 `/init <账号名>` 完成初始化。 */
+  requireAccountInit?: boolean;
 }
 
 interface IncomingBase {
@@ -35,6 +37,8 @@ interface IncomingBase {
   displayName?: string;
   /** 可选会话范围；省略时使用兼容的用户默认范围。 */
   conversationScope?: ConversationScope;
+  /** 可选：渠道声明该接入实例是否要求首次 `/init <账号名>` 初始化（低于实例 profile 显式配置）。 */
+  requireAccountInit?: boolean;
 }
 
 /** 用户直接发送的文本 */

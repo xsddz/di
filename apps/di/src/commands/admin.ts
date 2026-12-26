@@ -16,10 +16,20 @@ function resolveAdminOptions(command: Command): { dataDir?: string; envFile?: st
   return { dataDir: opts.dataDir, envFile: opts.envFile };
 }
 
-async function withService<T>(command: Command, fn: (service: PiService) => Promise<T>): Promise<T> {
+async function resolveAdminEnvAndDataDir(command: Command): Promise<string> {
   const { dataDir: rawDataDir, envFile } = resolveAdminOptions(command);
+  if (envFile) {
+    await applyEffectiveEnvToProcess({ dataDir: rawDataDir, envFile });
+  }
   const dataDir = resolveEffectiveDataDir(rawDataDir, process.env);
-  await applyEffectiveEnvToProcess({ dataDir, envFile });
+  if (!envFile) {
+    await applyEffectiveEnvToProcess({ dataDir });
+  }
+  return dataDir;
+}
+
+async function withService<T>(command: Command, fn: (service: PiService) => Promise<T>): Promise<T> {
+  const dataDir = await resolveAdminEnvAndDataDir(command);
   const service = new PiService({ dataDir });
   try {
     return await fn(service);
@@ -233,9 +243,7 @@ export function registerAdminCommand(program: Command): void {
       }
       let apiKey: string;
       if (options.fromEnv) {
-        const { dataDir: rawDataDir, envFile } = resolveAdminOptions(this);
-        const dataDir = resolveEffectiveDataDir(rawDataDir, process.env);
-        await applyEffectiveEnvToProcess({ dataDir, envFile });
+        await resolveAdminEnvAndDataDir(this);
         const envName = options.fromEnv.trim();
         if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(envName)) {
           throw new Error(`环境变量名称无效: ${envName}`);
@@ -319,9 +327,7 @@ export function registerAdminCommand(program: Command): void {
     .argument("<linuxUser>", "宿主机已存在的普通 Linux 用户名")
     .option("--allow-system-uid", "允许绑定 UID < 1000 的非 root 系统账号")
     .action(async function (this: Command, userId: string, linuxUser: string, options: { allowSystemUid?: boolean }) {
-      const { dataDir: rawDataDir, envFile } = resolveAdminOptions(this);
-      const dataDir = resolveEffectiveDataDir(rawDataDir, process.env);
-      await applyEffectiveEnvToProcess({ dataDir, envFile });
+      const dataDir = await resolveAdminEnvAndDataDir(this);
       const serviceConfig = await loadServiceConfig({ dataDir }, process.env);
       const provisioner = new LinuxUserProvisioner({ settings: serviceConfig.isolation });
       await withService(this, async (service) => {
@@ -337,9 +343,7 @@ export function registerAdminCommand(program: Command): void {
     .option("--name <displayName>", "显示名称（默认使用 Linux 用户名）")
     .option("--allow-system-uid", "允许绑定 UID < 1000 的非 root 系统账号")
     .action(async function (this: Command, linuxUser: string, options: { name?: string; allowSystemUid?: boolean }) {
-      const { dataDir: rawDataDir, envFile } = resolveAdminOptions(this);
-      const dataDir = resolveEffectiveDataDir(rawDataDir, process.env);
-      await applyEffectiveEnvToProcess({ dataDir, envFile });
+      const dataDir = await resolveAdminEnvAndDataDir(this);
       const serviceConfig = await loadServiceConfig({ dataDir }, process.env);
       const provisioner = new LinuxUserProvisioner({ settings: serviceConfig.isolation });
       await withService(this, async (service) => {

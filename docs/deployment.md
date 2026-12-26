@@ -19,7 +19,7 @@ curl -fsSL https://raw.githubusercontent.com/xsddz/di/main/scripts/install.sh | 
 3. 首次安装进入 `di setup` 五步向导：
    - **1/5 部署方式**：选择 `os-user`（Linux 推荐）或 `none`，初始化数据目录并记住为本机默认；
    - **2/5 大模型**：配置内置 Provider 或自定义网关/本地模型（支持自动拉取 `/models` 并搜索选择默认模型）；
-   - **3/5 飞书机器人**：录入 `App ID` / `App Secret`（无回显）并当场联网校验；
+   - **3/5 飞书机器人**：录入 `App ID` / `App Secret`（无回显）并当场联网校验，可选一键启用内置 `personal-assistant` 人格与长期记忆模板（落盘至 `{DATA_DIR}/config/templates/personal-assistant`）；
    - **4/5 连通检查**：执行 `di doctor --probe` 与真实模型对话试跑；
    - **5/5 后台服务**：安装并启动开机自启服务（Linux 默认 `/etc/systemd/system/di.service`，macOS 默认 `launchd`），随后验证服务真实存活。
 
@@ -80,12 +80,13 @@ di admin provider add ollama http://127.0.0.1:11434/v1 \
 ### 3. 配置一个或多个飞书机器人
 
 ```bash
-# 添加并校验机器人（凭据自动写入 0600 权限 daemon.env）
+# 添加并校验机器人（凭据自动写入 0600 权限 daemon.env；可选 --preset personal-assistant 启用内置人格与长期记忆）
 printf '%s' "$FEISHU_SECRET" | di channel feishu add default \
   --group-mode mention \
+  --preset personal-assistant \
   --app-id cli_xxxxxxxxxxxxxxxx --secret-stdin --verify
 
-# 添加带专属角色设定的第二个机器人（不同 App ID）
+# 添加带专属角色设定的第二个机器人（不同 App ID；也可传入 --template-dir 指定自定义资源目录）
 di channel feishu add reviewer \
   --description "代码评审助手" \
   --group-mode mention \
@@ -133,6 +134,7 @@ di uninstall --dry-run     # 预览卸载清单（默认保留数据目录，加
 di channel feishu list
 di channel feishu test
 di channel feishu update <name> --group-mode open --default-model <provider/model>
+di channel feishu update <name> --preset personal-assistant   # 为已有机器人补齐内置人格与长期记忆模板（不覆盖用户已有文件）
 di channel feishu disable <name>
 di channel feishu enable <name>
 di channel feishu remove <name> --purge-env

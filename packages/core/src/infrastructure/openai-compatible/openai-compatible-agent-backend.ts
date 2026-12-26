@@ -218,7 +218,7 @@ export class OpenAICompatibleAgentBackend implements AgentBackend, AgentDataMigr
     return total;
   }
 
-  private enqueue<T>(key: string, operation: () => Promise<T>): Promise<T> {
+  private enqueue<T>(key: string, operation: (state: RuntimeState) => Promise<T>): Promise<T> {
     const state = this.state(key);
     if (this.userPending(state.input.userId) >= this.maxPending) {
       return Promise.reject(backendError("operation.busy", `当前用户等待中的操作过多（上限 ${this.maxPending}）。`));
@@ -226,8 +226,10 @@ export class OpenAICompatibleAgentBackend implements AgentBackend, AgentDataMigr
     state.pending += 1;
     const generation = state.generation;
     const result = state.queue.catch(() => undefined).then(async () => {
-      if (state.generation !== generation) throw backendError("operation.aborted", "请求已由 /abort 取消。");
-      return operation();
+      if (state.generation !== generation || this.closed) {
+        throw backendError("operation.aborted", "请求已由 /abort 取消。");
+      }
+      return operation(state);
     });
     state.queue = result.then(() => undefined, () => undefined);
     void state.queue.then(() => { state.pending = Math.max(0, state.pending - 1); });
@@ -263,11 +265,11 @@ export class OpenAICompatibleAgentBackend implements AgentBackend, AgentDataMigr
     await atomicJson(activePointerPath(input), { id: sessionId });
   }
 
-  private async loadSessions(state: RuntimeState): Promise<StoredSession[]> {
-    if (state.input.ephemeral) {
-      return state.session ? [state.session] : [];
+  private async loadSessionsFromInput(input: OpenUserRuntimeInput, inMemorySession?: StoredSession): Promise<StoredSession[]> {
+    if (input.ephemeral) {
+      return inMemorySession ? [inMemorySession] : [];
     }
-    const directory = scopeDirectory(state.input.agentDir, state.input.conversationScope);
+    const directory = scopeDirectory(input.agentDir, input.conversationScope);
     try {
       const entries = await readdir(directory, { withFileTypes: true });
       const sessions = await Promise.all(
@@ -278,11 +280,18 @@ export class OpenAICompatibleAgentBackend implements AgentBackend, AgentDataMigr
             catch { return undefined; }
           }),
       );
-      return sessions.filter((session): session is StoredSession => session !== undefined);
+      return sessions
+        .filter((session): session is StoredSession => session !== undefined)
+        .sort((a, b) => b.modified - a.modified)
+        .slice(0, 100);
     } catch (error) {
       if (error instanceof Error && "code" in error && error.code === "ENOENT") return [];
       throw error;
     }
+  }
+
+  private async loadSessions(state: RuntimeState): Promise<StoredSession[]> {
+    return this.loadSessionsFromInput(state.input, state.session);
   }
 
   private async currentSession(state: RuntimeState): Promise<StoredSession> {
@@ -338,9 +347,14 @@ export class OpenAICompatibleAgentBackend implements AgentBackend, AgentDataMigr
     return { provider: this.id, id: model.id, name: model.name ?? model.id, current };
   }
 
-  async chat(key: string, text: string, onProgress?: (text: string) => Promise<void>, images?: BackendImageInput[]): Promise<ChatReply> {
-    return this.enqueue(key, async () => {
-      const state = this.state(key);
+  async chat(
+    key: string,
+    text: string,
+    onProgress?: (text: string, meta?: import("../../ports/agent/types.js").ChatProgressMeta) => Promise<void>,
+    images?: BackendImageInput[],
+    _expandPromptTemplates = false,
+  ): Promise<ChatReply> {
+    return this.enqueue(key, async (state) => {
       const startGeneration = state.generation;
       state.active = true;
       let session: StoredSession;
@@ -351,7 +365,14 @@ export class OpenAICompatibleAgentBackend implements AgentBackend, AgentDataMigr
         model = this.resolveSessionModel(session.modelId);
         apiKey = await this.options.resolveApiKey?.(state.input.userId) ?? this.options.apiKey;
         if (state.generation !== startGeneration) {
-          throw backendError("operation.aborted", "请求已中止。");
+          state.active = false;
+          return {
+            text: "",
+            aborted: true,
+            generatedAssistant: false,
+            model: { provider: this.id, id: model.id },
+            context: { tokens: null, contextWindow: model.contextWindow ?? 128_000, percent: null },
+          };
         }
         if (!apiKey) throw backendError("auth.required", "当前操作缺少有效认证。");
       } catch (error) {
@@ -377,11 +398,12 @@ export class OpenAICompatibleAgentBackend implements AgentBackend, AgentDataMigr
         const response = await this.fetchImpl(`${this.options.baseUrl.replace(/\/+$/, "")}/chat/completions`, {
           method: "POST",
           headers: {
+            ...this.options.headers,
             "content-type": "application/json",
             authorization: `Bearer ${apiKey}`,
-            ...this.options.headers,
           },
           body: JSON.stringify({ model: model.id, stream: true, messages: [...prior, { role: "user", content }] }),
+          redirect: "error",
           signal: combinedSignal,
         });
         if (!response.ok) {
@@ -389,9 +411,6 @@ export class OpenAICompatibleAgentBackend implements AgentBackend, AgentDataMigr
           throw normalizeHttpError(response.status, detail);
         }
         if (!response.body) throw backendError("backend.unavailable", "底层 Agent 未返回流式正文。");
-        session.messages.push(userMessage);
-        session.modified = Date.now();
-        await this.save(state);
 
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
@@ -409,7 +428,12 @@ export class OpenAICompatibleAgentBackend implements AgentBackend, AgentDataMigr
             const delta = parsed.choices?.[0]?.delta?.content;
             if (!delta) continue;
             answer += delta;
-            if (onProgress) progress = progress.then(() => onProgress(answer)).catch(() => undefined);
+            if (onProgress) {
+              const snapshot = answer;
+              progress = progress
+                .then(() => onProgress(snapshot, { stage: "responding", label: "生成中" }))
+                .catch(() => undefined);
+            }
           }
         };
         try {
@@ -430,7 +454,7 @@ export class OpenAICompatibleAgentBackend implements AgentBackend, AgentDataMigr
           reader.releaseLock();
         }
         await progress;
-        session.messages.push({ role: "assistant", content: answer, timestamp: Date.now() });
+        session.messages.push(userMessage, { role: "assistant", content: answer, timestamp: Date.now() });
         session.modified = Date.now();
         await this.save(state);
         return {
@@ -448,10 +472,7 @@ export class OpenAICompatibleAgentBackend implements AgentBackend, AgentDataMigr
         const normalized = normalizeFetchError(error, controller.signal.aborted);
         if (normalized.code === "operation.aborted") {
           if (answer) {
-            if (session.messages[session.messages.length - 1] !== userMessage) {
-              session.messages.push(userMessage);
-            }
-            session.messages.push({ role: "assistant", content: answer, timestamp: Date.now() });
+            session.messages.push(userMessage, { role: "assistant", content: answer, timestamp: Date.now() });
             session.modified = Date.now();
             await this.save(state);
           }
@@ -467,6 +488,10 @@ export class OpenAICompatibleAgentBackend implements AgentBackend, AgentDataMigr
       } finally {
         if (state.activeController === controller) state.activeController = undefined;
         state.active = false;
+        if (state.dirty) {
+          state.session = undefined;
+          state.dirty = false;
+        }
       }
     });
   }
@@ -480,17 +505,15 @@ export class OpenAICompatibleAgentBackend implements AgentBackend, AgentDataMigr
   }
 
   async listModels(key: string): Promise<ModelInfo[]> {
-    return this.enqueue(key, async () => {
-      const state = this.state(key);
+    return this.enqueue(key, async (state) => {
       const current = (await this.currentSession(state)).modelId;
       return this.models.map((model) => this.modelInfo(model.id, model.id === current));
     });
   }
 
-  async switchModel(key: string, provider: string, modelId: string): Promise<ModelInfo> {
-    return this.enqueue(key, async () => {
+  async switchModel(key: string, provider: string, modelId: string, _persist = false): Promise<ModelInfo> {
+    return this.enqueue(key, async (state) => {
       if (provider !== this.id) throw backendError("model.not_found", `供应商不存在：${provider}`);
-      const state = this.state(key);
       this.model(modelId);
       const session = await this.currentSession(state);
       session.modelId = modelId;
@@ -501,13 +524,12 @@ export class OpenAICompatibleAgentBackend implements AgentBackend, AgentDataMigr
   }
 
   async stats(key: string): Promise<SessionStatsInfo> {
-    return this.enqueue(key, async () => {
-      const state = this.state(key);
+    return this.enqueue(key, async (state) => {
       const session = await this.currentSession(state);
       const userMessages = session.messages.filter((message) => message.role === "user").length;
       const assistantMessages = session.messages.length - userMessages;
       return {
-        sessionFile: sessionPath(state.input, session.id),
+        sessionFile: state.input.ephemeral ? undefined : sessionPath(state.input, session.id),
         sessionId: session.id,
         sessionName: session.name,
         userMessages,
@@ -523,12 +545,11 @@ export class OpenAICompatibleAgentBackend implements AgentBackend, AgentDataMigr
   }
 
   async listSessions(key: string): Promise<SavedSessionInfo[]> {
-    return this.enqueue(key, async () => {
-      const state = this.state(key);
+    return this.enqueue(key, async (state) => {
       const current = (await this.currentSession(state)).id;
       return (await this.loadSessions(state)).sort((a, b) => b.modified - a.modified).map((session) => ({
         id: session.id,
-        path: sessionPath(state.input, session.id),
+        path: state.input.ephemeral ? "" : sessionPath(state.input, session.id),
         name: session.name,
         firstMessage: session.messages.find((message) => message.role === "user")?.content ?? "",
         messageCount: session.messages.length,
@@ -540,8 +561,7 @@ export class OpenAICompatibleAgentBackend implements AgentBackend, AgentDataMigr
   }
 
   async setName(key: string, name: string): Promise<string> {
-    return this.enqueue(key, async () => {
-      const state = this.state(key);
+    return this.enqueue(key, async (state) => {
       const session = await this.currentSession(state);
       session.name = name;
       session.modified = Date.now();
@@ -551,12 +571,11 @@ export class OpenAICompatibleAgentBackend implements AgentBackend, AgentDataMigr
   }
 
   async getName(key: string): Promise<string | undefined> {
-    return this.enqueue(key, async () => (await this.currentSession(this.state(key))).name);
+    return this.enqueue(key, async (state) => (await this.currentSession(state)).name);
   }
 
   async reset(key: string): Promise<void> {
-    await this.enqueue(key, async () => {
-      const state = this.state(key);
+    await this.enqueue(key, async (state) => {
       const current = await this.currentSession(state);
       state.session = {
         version: 1,
@@ -571,8 +590,7 @@ export class OpenAICompatibleAgentBackend implements AgentBackend, AgentDataMigr
   }
 
   async resume(key: string, sessionId: string): Promise<SessionStatusInfo> {
-    return this.enqueue(key, async () => {
-      const state = this.state(key);
+    return this.enqueue(key, async (state) => {
       const selected = (await this.loadSessions(state)).find((session) => session.id === sessionId);
       if (!selected) throw backendError("session.not_found", "会话不存在或不属于当前范围。");
       const resolvedModel = this.resolveSessionModel(selected.modelId);
@@ -583,7 +601,7 @@ export class OpenAICompatibleAgentBackend implements AgentBackend, AgentDataMigr
       await this.writeActivePointer(state.input, selected.id);
       return {
         id: selected.id,
-        file: sessionPath(state.input, selected.id),
+        file: state.input.ephemeral ? undefined : sessionPath(state.input, selected.id),
         name: selected.name,
         model: this.modelInfo(resolvedModel.id, true),
         context: { tokens: null, contextWindow: resolvedModel.contextWindow ?? 128_000, percent: null },
@@ -604,21 +622,15 @@ export class OpenAICompatibleAgentBackend implements AgentBackend, AgentDataMigr
   async release(key: string, runtime: OpenAICompatibleUserRuntime): Promise<void> {
     const state = this.states.get(key);
     if (state?.runtime !== runtime) return;
+    state.generation += 1;
     state.activeController?.abort();
     this.states.delete(key);
+    await state.queue.catch(() => undefined);
   }
 
   async exportSessions(input: OpenUserRuntimeInput): Promise<AgentMigrationBundle> {
-    const state = this.states.get(scopeKey(input.userId, input.conversationScope)) ?? {
-      input,
-      runtime: undefined as never,
-      active: false,
-      dirty: false,
-      queue: Promise.resolve(),
-      generation: 0,
-      pending: 0,
-    };
-    const sessions = await this.loadSessions(state);
+    const existing = this.states.get(scopeKey(input.userId, input.conversationScope));
+    const sessions = await this.loadSessionsFromInput(input, existing?.session);
     return sealMigrationBundle({
       format: "di.agent-migration",
       version: 1,
@@ -707,11 +719,14 @@ export class OpenAICompatibleAgentBackend implements AgentBackend, AgentDataMigr
   async shutdown(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
-    for (const state of this.states.values()) {
+    const states = [...this.states.values()];
+    this.states.clear();
+    for (const state of states) {
+      state.generation += 1;
       state.activeController?.abort();
       state.runtime.invalidateFromBackend();
     }
-    this.states.clear();
+    await Promise.allSettled(states.map((state) => state.queue));
   }
 }
 
@@ -729,11 +744,22 @@ class OpenAICompatibleUserRuntime extends BaseUserAgentRuntime {
   }
 
   invalidateFromBackend(): void { this.markDisposed(); }
-  chat(text: string, onProgress?: (text: string) => Promise<void>, images?: BackendImageInput[]): Promise<ChatReply> { this.active(); return this.backend.chat(this.key, text, onProgress, images); }
+  chat(
+    text: string,
+    onProgress?: (text: string, meta?: import("../../ports/agent/types.js").ChatProgressMeta) => Promise<void>,
+    images?: BackendImageInput[],
+    expandPromptTemplates = false,
+  ): Promise<ChatReply> {
+    this.active();
+    return this.backend.chat(this.key, text, onProgress, images, expandPromptTemplates);
+  }
   abort(): Promise<AbortResult> { this.active(); return this.backend.abort(this.key); }
   compact(): ReturnType<BaseUserAgentRuntime["compact"]> { this.active(); return super.compact(); }
   listModels(): Promise<ModelInfo[]> { this.active(); return this.backend.listModels(this.key); }
-  switchModel(provider: string, modelId: string): Promise<ModelInfo> { this.active(); return this.backend.switchModel(this.key, provider, modelId); }
+  switchModel(provider: string, modelId: string, persist = false): Promise<ModelInfo> {
+    this.active();
+    return this.backend.switchModel(this.key, provider, modelId, persist);
+  }
   getSessionStats(): Promise<SessionStatsInfo> { this.active(); return this.backend.stats(this.key); }
   listSessions(): Promise<SavedSessionInfo[]> { this.active(); return this.backend.listSessions(this.key); }
   getSessionName(): Promise<string | undefined> { this.active(); return this.backend.getName(this.key); }

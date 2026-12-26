@@ -28,6 +28,10 @@ test("user-home-scoped pi definitions access workspace and agent state", async (
     const secretResult = await read.execute("read-2", { path: "..\/.pi/agent/auth.json" }, undefined, undefined, undefined);
     assert.match(JSON.stringify(secretResult), /credential/);
     await write.execute("write-1", { path: "../notes/created.txt", content: "created" }, undefined, undefined, undefined);
+    // Tilde paths (~/) expand to per-user homeDir rather than host os.homedir() (critical in none isolation mode)
+    await write.execute("write-2", { path: "~/.pi/agent/SOUL.md", content: "I am XiaoDi" }, undefined, undefined, undefined);
+    const tildeRead = await read.execute("read-3", { path: "~/.pi/agent/SOUL.md" }, undefined, undefined, undefined);
+    assert.match(JSON.stringify(tildeRead), /I am XiaoDi/);
     // Files starting with ASCII "BM" (e.g. BM25) must NOT be misclassified as BMP images
     await writeFile(join(workspace, "bm25.md"), "BM25 ranking algorithm\nscore = idf * tf\n", "utf8");
     const bmResult = await read.execute("read-3", { path: "bm25.md" }, undefined, undefined, undefined);

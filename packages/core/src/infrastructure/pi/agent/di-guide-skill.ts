@@ -8,7 +8,7 @@
  * - 若用户在 `~/.pi/agent/skills/di-guide/SKILL.md` 创建同名技能，按 pi 优先级自动覆盖内置版。
  */
 import { randomUUID } from "node:crypto";
-import { chmod, lstat, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
 export const DI_GUIDE_SKILL_NAME = "di-guide";
@@ -72,6 +72,12 @@ description: DI 助手使用与定制指南（命令、人格与记忆）。当�
 
 async function ensureSafeCacheDir(baseDir: string, segments: string[]): Promise<string | undefined> {
   let current = resolve(baseDir);
+  try {
+    const baseInfo = await lstat(current);
+    if (baseInfo.isSymbolicLink() || !baseInfo.isDirectory()) return undefined;
+  } catch {
+    return undefined;
+  }
   for (const segment of segments) {
     current = resolve(current, segment);
     try {
@@ -79,7 +85,17 @@ async function ensureSafeCacheDir(baseDir: string, segments: string[]): Promise<
       if (info.isSymbolicLink() || !info.isDirectory()) return undefined;
     } catch (error) {
       if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) return undefined;
-      await mkdir(current, { mode: 0o700 });
+      try {
+        await mkdir(current, { mode: 0o700 });
+      } catch (mkdirErr) {
+        if (!(mkdirErr instanceof Error && "code" in mkdirErr && mkdirErr.code === "EEXIST")) return undefined;
+        try {
+          const info = await lstat(current);
+          if (info.isSymbolicLink() || !info.isDirectory()) return undefined;
+        } catch {
+          return undefined;
+        }
+      }
     }
   }
   return current;
@@ -106,8 +122,13 @@ export async function ensureBuiltinDiGuideSkill(userHomeDir: string): Promise<st
   }
 
   const tmp = `${skillFile}.${randomUUID().slice(0, 8)}.tmp`;
-  await writeFile(tmp, DI_GUIDE_SKILL_MARKDOWN, { encoding: "utf8", mode: 0o600 });
-  await chmod(tmp, 0o600).catch(() => undefined);
-  await rename(tmp, skillFile);
+  try {
+    await writeFile(tmp, DI_GUIDE_SKILL_MARKDOWN, { encoding: "utf8", mode: 0o600 });
+    await chmod(tmp, 0o600).catch(() => undefined);
+    await rename(tmp, skillFile);
+  } catch (error) {
+    await unlink(tmp).catch(() => undefined);
+    throw error;
+  }
   return skillsRoot;
 }

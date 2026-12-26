@@ -4,7 +4,7 @@ import { stdin, stdout } from "node:process";
 export async function readSecretFromTty(
   header: string,
   maxLength = 1000,
-  options: { allowEmpty?: boolean; inline?: boolean; output?: NodeJS.WriteStream } = {},
+  options: { allowEmpty?: boolean; inline?: boolean; output?: NodeJS.WriteStream; timeoutMs?: number } = {},
 ): Promise<string> {
   const out = options.output ?? stdout;
   if (!stdin.isTTY || !out.isTTY || typeof stdin.setRawMode !== "function") {
@@ -76,8 +76,14 @@ export async function readSecretFromTty(
       const onEnd = () => finish(new Error("已取消输入。"));
       const onError = (error: Error) => finish(error);
       const onSignal = () => finish(new Error("已取消输入。"));
+      const timeoutTimer =
+        options.timeoutMs && options.timeoutMs > 0
+          ? setTimeout(() => finish(new Error("输入已超时。")), options.timeoutMs)
+          : undefined;
+      timeoutTimer?.unref?.();
 
       const cleanup = () => {
+        if (timeoutTimer) clearTimeout(timeoutTimer);
         stdin.off("data", onData);
         stdin.off("end", onEnd);
         stdin.off("close", onEnd);

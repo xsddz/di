@@ -59,12 +59,20 @@
 packages/core/src/ports/platform/types.ts
 ```
 
-### 3.1 入站文本
+### 3.1 接入实例画像与入站文本
 
 ```ts
 interface ConversationScope {
   kind: "direct" | "group" | "thread";
   id: string;
+}
+
+interface ChannelInstanceProfile {
+  defaultModel?: string;
+  systemPrompt?: string;
+  defaultTools?: string[];
+  templateDir?: string;
+  requireAccountInit?: boolean;
 }
 
 interface IncomingTextMessage {
@@ -74,6 +82,7 @@ interface IncomingTextMessage {
   platformUserId: string;
   displayName?: string;
   conversationScope?: ConversationScope;
+  requireAccountInit?: boolean;
   text: string;
 }
 ```

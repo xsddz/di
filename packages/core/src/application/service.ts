@@ -33,6 +33,8 @@ export interface DirectAskInput {
   thinking?: string;
   /** true 时仅使用内存 Session，不落盘 JSONL。 */
   ephemeral?: boolean;
+  /** 是否允许执行 `/admin` 管理命令（默认 true；本地控制面普通用户必须显式设为 false）。 */
+  allowAdmin?: boolean;
   /** 可选覆盖隔离作用域；默认使用独立 CLI 作用域，不干扰飞书等渠道会话。 */
   conversationScope?: ConversationScope;
   context?: PlatformRequestContext;
@@ -48,16 +50,36 @@ export interface CoreServiceOptions {
   runtimeAdministration?: RuntimeAdministration;
   /** 可选：按接入平台与实例 ID 解析角色模板（默认模型、提示词、工具集、初始资源目录）。 */
   resolveInstanceProfile?: (platform: string, channelInstanceId: string) => ChannelInstanceProfile | undefined;
+  /** 可选：自定义某渠道实例是否要求首次 `/init <账号名>` 初始化。 */
+  requireAccountInit?: (platform: string, channelInstanceId: string) => boolean;
 }
 
 const MAX_ATTACHMENTS = 5;
 const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
+const MAX_ATTACHMENT_BASE64_CHARS = Math.ceil(MAX_ATTACHMENT_BYTES / 3) * 4 + 4;
 const MAX_TOTAL_ATTACHMENT_BYTES = 30 * 1024 * 1024;
+const MAX_SHELL_PROGRESS_BYTES = 64 * 1024;
 const SUPPORTED_IMAGE_MIME_TYPES = new Set([
   "image/png",
   "image/jpeg",
   "image/webp",
 ]);
+
+function assertSingleTokenParam(raw: string, label: string): string {
+  const value = raw.trim();
+  if (!value || /\s/.test(value) || value.startsWith("-")) {
+    throw new Error(`${label}参数无效。`);
+  }
+  return value;
+}
+
+function appendBoundedShellSnapshot(current: string, chunk: string): string {
+  const combined = current + chunk;
+  if (Buffer.byteLength(combined, "utf8") <= MAX_SHELL_PROGRESS_BYTES) return combined;
+  const tail = combined.slice(-MAX_SHELL_PROGRESS_BYTES);
+  const firstNewline = tail.indexOf("\n");
+  return `…（前置输出已折叠）\n${firstNewline >= 0 ? tail.slice(firstNewline + 1) : tail}`;
+}
 
 function detectImageMime(data: Buffer): string | undefined {
   if (data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) {
@@ -134,6 +156,7 @@ export class CoreService {
   readonly command: CommandService;
   readonly admin: AdminService;
   private readonly resolveInstanceProfile?: (platform: string, channelInstanceId: string) => ChannelInstanceProfile | undefined;
+  private readonly requireAccountInit?: (platform: string, channelInstanceId: string) => boolean;
 
   constructor(options: CoreServiceOptions) {
     this.userSpace = options.userSpace;
@@ -150,6 +173,7 @@ export class CoreService {
     );
     this.admin = new AdminService(this.identity, options.globalModels, options.runtimeAdministration);
     this.resolveInstanceProfile = options.resolveInstanceProfile;
+    this.requireAccountInit = options.requireAccountInit;
   }
 
   /**
@@ -172,13 +196,19 @@ export class CoreService {
       return { title: "账号已禁用", text: "当前账号已被管理员禁用。如有疑问，请联系服务管理员。" };
     }
     const profile = this.resolveInstanceProfile?.(message.platform, instanceId);
-    if (message.platform === "feishu" && !resolved.identity.accountName) {
+    const requiresAccountInit =
+      profile?.requireAccountInit ??
+      message.requireAccountInit ??
+      (this.requireAccountInit
+        ? this.requireAccountInit(message.platform, instanceId)
+        : message.platform === "feishu");
+    if (requiresAccountInit && !resolved.identity.accountName) {
       const text = message.type === "text" ? message.text.trim() : "";
       const match = text.match(/^\/init\s+(.+)$/iu);
       if (!match) {
         return {
           title: "初始化账号",
-          text: "首次使用，请发送 `/init 账号名称` 完成初始化。账号名称在当前飞书应用内唯一，例如：`/init alice`。",
+          text: "首次使用，请发送 `/init 账号名称` 完成初始化。账号名称在当前接入应用内唯一，例如：`/init alice`。",
         };
       }
       try {
@@ -192,7 +222,9 @@ export class CoreService {
         if (profile) await this.userSpace.applyInstanceProfile(initialized.user.userId, profile);
         let defaultModelText: string | undefined;
         let hasSoulCommand = false;
-        if (this.chat.capabilities.models.selection) {
+        const canQueryModels = this.chat.capabilities.models.selection;
+        const canQueryPrompts = this.chat.capabilities.resources.promptTemplates;
+        if (canQueryModels || canQueryPrompts) {
           try {
             const runtime = await this.chat.openUserRuntime({
               userId: initialized.user.userId,
@@ -201,19 +233,28 @@ export class CoreService {
               conversationScope: message.conversationScope,
               preferredDefaultModel: profile?.defaultModel,
             });
-            const models = await runtime.listModels();
-            const active = models.find((m) => m.current) ?? models[0];
-            if (active) defaultModelText = `${active.provider}/${active.id}`;
-            if (this.chat.capabilities.resources.promptTemplates) {
+            if (canQueryModels) {
+              try {
+                const models = await runtime.listModels();
+                const active = models.find((m) => m.current) ?? models[0];
+                if (active) defaultModelText = `${active.provider}/${active.id}`;
+              } catch {
+                // 尚未配置全局模型时忽略，不阻断 /soul 检测与初始化
+              }
+            }
+            if (canQueryPrompts) {
               hasSoulCommand = await runtime.hasResourceCommand("soul").catch(() => false);
             }
           } catch {
-            // 尚未配置全局模型时忽略，不阻断初始化
+            // runtime 初始化异常不阻断账号开通
           }
         }
         const guideHint = hasSoulCommand
           ? "发送 `/help` 查看命令，发送 `/soul` 定制助手人格与记忆；不清楚怎么用时直接问我即可。"
           : "发送 `/help` 查看命令；不清楚怎么用时直接问我即可。";
+        const plainGuideHint = hasSoulCommand
+          ? "发送 /help 查看命令，发送 /soul 定制助手人格与记忆；不清楚怎么用时直接问我即可。"
+          : "发送 /help 查看命令；不清楚怎么用时直接问我即可。";
         return {
           title: "初始化完成",
           text: [
@@ -226,7 +267,13 @@ export class CoreService {
             "",
             guideHint,
           ].join("\n"),
-          fallbackText: `账号 ${initialized.identity.accountName} 已创建，可以开始使用。发送 /help 查看命令，或直接向我提问。`,
+          fallbackText: [
+            `账号 ${initialized.identity.accountName} 已创建，可以开始使用。`,
+            defaultModelText
+              ? `默认模型：${defaultModelText}`
+              : "尚未配置默认模型，可联系管理员配置或发送 /provider 自行接入。",
+            plainGuideHint,
+          ].join("\n"),
         };
       } catch (error) {
         return {
@@ -236,7 +283,7 @@ export class CoreService {
       }
     }
     if (
-      message.platform === "feishu" &&
+      requiresAccountInit &&
       resolved.identity.accountName &&
       message.type === "text" &&
       /^\/init(?:\s|$)/iu.test(message.text.trim())
@@ -271,6 +318,7 @@ export class CoreService {
     preferredDefaultModel?: string,
     ephemeral?: boolean,
     freshSession?: boolean,
+    onRuntimeWillOpen?: () => void,
   ): Promise<OutgoingMessage> {
     if (attachments.length === 0) return { title: "附件处理失败", text: "消息中没有可用附件。" };
     if (attachments.length > MAX_ATTACHMENTS) {
@@ -280,7 +328,12 @@ export class CoreService {
     const validated: Array<{ attachment: IncomingAttachment; data: Buffer }> = [];
     let totalBytes = 0;
     for (const attachment of attachments) {
-      if (attachment.size > MAX_ATTACHMENT_BYTES) {
+      if (
+        !Number.isInteger(attachment.size) ||
+        attachment.size < 0 ||
+        attachment.size > MAX_ATTACHMENT_BYTES ||
+        attachment.data.length > MAX_ATTACHMENT_BASE64_CHARS
+      ) {
         return { title: "附件处理失败", text: `附件 ${attachment.name} 超过 20 MiB 限制。` };
       }
       if (attachment.type === "image" && !SUPPORTED_IMAGE_MIME_TYPES.has(attachment.mimeType)) {
@@ -319,22 +372,30 @@ export class CoreService {
       };
     }
 
+    const supportsNativeImages = this.chat.capabilities.conversation.images;
+    const hasImages = saved.some((item) => item.attachment.type === "image");
     const paths = saved.map((item) => `- ${item.attachment.name}: ${item.path}`).join("\n");
     const prompt = [
       text?.trim() || "请分析我发送的附件，并给出简洁结论。",
       "",
       "附件已保存到当前用户工作区：",
       paths,
+      ...(hasImages && !supportsNativeImages
+        ? ["（当前 Agent Backend 不支持原生图片输入，图片仅保存在上述路径中。）"]
+        : []),
       "请仅在需要时使用工具读取这些路径。",
     ].join("\n");
-    const images = saved
-      .filter((item) => item.attachment.type === "image")
-      .map((item) => ({
-        type: "image" as const,
-        data: item.attachment.data,
-        mimeType: item.attachment.mimeType,
-      }));
+    const images = supportsNativeImages
+      ? saved
+          .filter((item) => item.attachment.type === "image")
+          .map((item) => ({
+            type: "image" as const,
+            data: item.attachment.data,
+            mimeType: item.attachment.mimeType,
+          }))
+      : undefined;
 
+    onRuntimeWillOpen?.();
     return this.handleChat(user, prompt, context, images, false, conversationScope, preferredDefaultModel, ephemeral, freshSession);
   }
 
@@ -362,199 +423,315 @@ export class CoreService {
   ): Promise<OutgoingMessage> {
     const execute = (command: string, commandContext?: PlatformRequestContext) =>
       this.command.execute(user, command, commandContext, conversationScope, preferredDefaultModel);
-    switch (action) {
-      case "chat.abort": {
-        if (!this.chat.capabilities.conversation.abort) {
-          return { title: "能力不支持", text: `当前 Agent Backend（${this.chat.id}）不支持中止请求。` };
-        }
-        const runtime = await this.chat.openUserRuntime({
-          userId: user.userId,
-          workspaceDir: this.userSpace.workspace(user.userId),
-          agentDir: this.userSpace.agentDir(user.userId),
-          conversationScope,
-          preferredDefaultModel,
-        });
-        const aborted = await runtime.abort();
-        if (aborted.aborted) {
+    try {
+      switch (action) {
+        case "chat.abort": {
+          if (!this.chat.capabilities.conversation.abort) {
+            return { title: "能力不支持", text: `当前 Agent Backend（${this.chat.id}）不支持中止请求。` };
+          }
+          const runtime = await this.chat.openUserRuntime({
+            userId: user.userId,
+            workspaceDir: this.userSpace.workspace(user.userId),
+            agentDir: this.userSpace.agentDir(user.userId),
+            conversationScope,
+            preferredDefaultModel,
+          });
+          const aborted = await runtime.abort();
+          if (aborted.aborted) {
+            return {
+              title: "中止请求",
+              text: "已发送停止信号。",
+              suppressUpdate: true,
+            };
+          }
           return {
             title: "中止请求",
-            text: "已发送停止信号。",
-            suppressUpdate: true,
+            text: aborted.clearedQueuedRequests
+              ? "当前没有生成中的请求；已取消尚未开始的等待请求。"
+              : "当前没有正在生成或等待中的请求。",
           };
         }
-        return {
-          title: "中止请求",
-          text: aborted.clearedQueuedRequests
-            ? "当前没有生成中的请求；已取消尚未开始的等待请求。"
-            : "当前没有正在生成或等待中的请求。",
-        };
-      }
-      case "command.help":
-        return execute("/help");
-      case "session.info":
-        return execute("/session");
-      case "session.resume.picker":
-        return execute("/resume");
-      case "settings.open":
-        return execute("/settings");
-      case "model.picker":
-        return execute("/model");
-      case "model.select":
-        return execute(`/model ${value}`);
-      case "model.select.default":
-        return execute(`/model ${value} --default`);
-      case "session.select":
-        return execute(`/resume ${value}`);
-      case "session.fork":
-        return execute(`/fork ${value}`);
-      case "session.tree":
-        return execute(`/tree ${value}`);
-      case "session.tree.confirm": {
-        const separator = value.lastIndexOf("|");
-        if (separator <= 0) return { title: "不支持的操作", text: "会话树选择参数无效。" };
-        const entryId = value.slice(0, separator);
-        const mode = value.slice(separator + 1);
-        return execute(`/tree ${entryId} ${mode}`, context);
-      }
-      case "session.import.select":
-        return execute(`/import ${value}`);
-      case "session.import.confirm":
-        return this.command.confirmPendingImport(user, value, conversationScope, preferredDefaultModel);
-      case "session.import.cancel": {
-        const cancelledPath = this.command.cancelPendingImport(user.userId, value);
-        if (!cancelledPath) {
-          return { title: "导入会话", text: "导入确认请求不存在或已过期。" };
+        case "command.help":
+          return await execute("/help");
+        case "session.info":
+          return await execute("/session");
+        case "session.resume.picker":
+          return await execute("/resume");
+        case "settings.open":
+          return await execute("/settings");
+        case "model.picker":
+          return await execute("/model");
+        case "model.select": {
+          const ref = assertSingleTokenParam(value, "模型");
+          return await execute(`/model ${ref}`);
         }
-        return {
-          title: "导入会话 · 已取消",
-          text: `\`${cancelledPath}\``,
-          fallbackText: "已取消导入。",
-          interaction: {
-            type: "confirmation",
-            confirmAction: "session.import.confirm",
-            cancelAction: "session.import.cancel",
-            token: value,
-            confirmLabel: "确认导入",
-            cancelLabel: "已取消",
-            disabled: true,
-          },
-        };
-      }
-      case "file.delivery.confirm": {
-        try {
-          await context?.onProgress?.({
-            text: "正在校验并发送文件…",
-            status: { state: "processing", label: "发送中" },
-          }).catch(() => undefined);
-          const attachment = await this.fileDelivery.confirm(user.userId, value);
+        case "model.select.default": {
+          const ref = assertSingleTokenParam(value, "模型");
+          return await execute(`/model ${ref} --default`);
+        }
+        case "session.select": {
+          const sessionId = assertSingleTokenParam(value, "会话 ID");
+          return await execute(`/resume ${sessionId}`);
+        }
+        case "session.fork": {
+          const entryId = assertSingleTokenParam(value, "分叉节点");
+          return await execute(`/fork ${entryId}`);
+        }
+        case "session.tree": {
+          const entryId = assertSingleTokenParam(value, "会话树节点");
+          return await execute(`/tree ${entryId}`);
+        }
+        case "session.tree.confirm": {
+          const separator = value.lastIndexOf("|");
+          if (separator <= 0) return { title: "不支持的操作", text: "会话树选择参数无效。" };
+          const entryId = assertSingleTokenParam(value.slice(0, separator), "会话树节点");
+          const mode = value.slice(separator + 1).trim();
+          if (mode !== "summarize" && mode !== "no-summary") {
+            return { title: "不支持的操作", text: "会话树切换模式无效。" };
+          }
+          return await execute(`/tree ${entryId} ${mode}`, context);
+        }
+        case "session.import.select":
+          return await this.command.promptImportSelection(user, value, conversationScope, preferredDefaultModel);
+        case "session.import.confirm":
+          return await this.command.confirmPendingImport(user, value, conversationScope, preferredDefaultModel);
+        case "session.import.cancel": {
+          const cancelledPath = this.command.cancelPendingImport(user.userId, value);
+          if (!cancelledPath) {
+            return { title: "导入会话", text: "导入确认请求不存在或已过期。" };
+          }
           return {
-            title: "发送文件 · 已发送",
-            text: `\`${attachment.name}\``,
-            fallbackText: `已发送：${attachment.name}`,
-            attachments: [attachment],
+            title: "导入会话 · 已取消",
+            text: `\`${cancelledPath}\``,
+            fallbackText: "已取消导入。",
+            interaction: {
+              type: "confirmation",
+              confirmAction: "session.import.confirm",
+              cancelAction: "session.import.cancel",
+              token: value,
+              confirmLabel: "确认导入",
+              cancelLabel: "已取消",
+              disabled: true,
+            },
+          };
+        }
+        case "file.delivery.confirm": {
+          try {
+            await context?.onProgress?.({
+              text: "正在校验并发送文件…",
+              status: { state: "processing", label: "发送中" },
+            }).catch(() => undefined);
+            const attachment = await this.fileDelivery.confirm(user.userId, value);
+            return {
+              title: "发送文件 · 已发送",
+              text: `\`${attachment.name}\``,
+              fallbackText: `已发送：${attachment.name}`,
+              attachments: [attachment],
+              interaction: {
+                type: "confirmation",
+                confirmAction: "file.delivery.confirm",
+                cancelAction: "file.delivery.cancel",
+                token: value,
+                confirmLabel: "已发送",
+                cancelLabel: "取消",
+                disabled: true,
+              },
+            };
+          } catch (error) {
+            return {
+              title: "文件发送失败",
+              text: error instanceof Error ? error.message : String(error),
+              status: { state: "error", label: "发送失败" },
+            };
+          }
+        }
+        case "file.delivery.cancel": {
+          const cancelled = this.fileDelivery.cancel(user.userId, value);
+          if (!cancelled) {
+            return { title: "发送文件", text: "文件发送请求不存在或已过期。" };
+          }
+          return {
+            title: "发送文件 · 已取消",
+            text: "已取消发送。",
             interaction: {
               type: "confirmation",
               confirmAction: "file.delivery.confirm",
               cancelAction: "file.delivery.cancel",
               token: value,
-              confirmLabel: "已发送",
-              cancelLabel: "取消",
+              confirmLabel: "发送文件",
+              cancelLabel: "已取消",
               disabled: true,
             },
           };
-        } catch (error) {
+        }
+        case "thinking.picker":
+          return await execute("/thinking");
+        case "thinking.select": {
+          const level = assertSingleTokenParam(value, "思考等级");
+          return await execute(`/thinking ${level}`);
+        }
+        case "thinking.select.default": {
+          const level = assertSingleTokenParam(value, "思考等级");
+          return await execute(`/thinking ${level} --default`);
+        }
+        case "settings.toggle": {
+          const separator = value.lastIndexOf("|");
+          if (separator <= 0) return { title: "不支持的操作", text: "设置参数无效。" };
+          const key = assertSingleTokenParam(value.slice(0, separator), "设置项");
+          const state = value.slice(separator + 1).trim().toLowerCase();
+          if (state !== "on" && state !== "off") {
+            return { title: "不支持的操作", text: "设置状态参数无效。" };
+          }
+          return await execute(`/settings ${key} ${state}`);
+        }
+        case "models.scope.save": {
+          let selected: string[];
+          try {
+            const parsed = JSON.parse(value) as unknown;
+            if (!Array.isArray(parsed)) throw new Error("not array");
+            selected = parsed.map((item) => String(item));
+          } catch {
+            return { title: "参数无效", text: "常用模型列表参数无效。" };
+          }
+          return await this.command.applyScopedModelsBatch(user, selected, conversationScope, preferredDefaultModel);
+        }
+        case "models.scope.toggle": {
+          if (value.startsWith("__page__:")) {
+            const page = value.slice(9).trim();
+            if (!/^\d+$/.test(page)) return { title: "参数无效", text: "分页页码无效。" };
+            return await execute(`/scoped-models page ${page}`);
+          }
+          if (value === "__save__") return await execute("/scoped-models save");
+          if (value === "__reset_save__") return await execute("/scoped-models reset --save");
+          const ref = assertSingleTokenParam(value, "模型标识");
+          return await execute(`/scoped-models toggle ${ref}`);
+        }
+        case "provider.auth.picker":
+          return await execute("/provider auth", context);
+        case "provider.logout.picker":
+          return await execute("/provider logout");
+        case "provider.auth.select": {
+          const providerId = assertSingleTokenParam(value, "供应商");
+          return await execute(`/provider auth ${providerId}`, context);
+        }
+        case "provider.logout.inline":
+          return await this.command.handleProviderInlineLogout(
+            user,
+            assertSingleTokenParam(value, "供应商"),
+            conversationScope,
+            preferredDefaultModel,
+          );
+        case "provider.remove.inline":
+          return await this.command.handleProviderInlineRemove(
+            user,
+            assertSingleTokenParam(value, "供应商"),
+            conversationScope,
+            preferredDefaultModel,
+          );
+        case "provider.reset.inline":
+          return await this.command.handleProviderInlineReset(
+            user,
+            assertSingleTokenParam(value, "供应商"),
+            conversationScope,
+            preferredDefaultModel,
+          );
+        case "provider.logout.select": {
+          const providerId = assertSingleTokenParam(value, "供应商");
+          return await execute(`/provider logout ${providerId}`);
+        }
+        case "provider.logout.confirm": {
+          const providerId = assertSingleTokenParam(value, "供应商");
+          return await execute(`/provider logout ${providerId} --confirm`);
+        }
+        case "provider.logout.cancel":
           return {
-            title: "文件发送失败",
-            text: error instanceof Error ? error.message : String(error),
+            title: "退出登录 · 已取消",
+            text: "已取消退出登录。",
+            interaction: {
+              type: "confirmation",
+              confirmAction: "provider.logout.confirm",
+              cancelAction: "provider.logout.cancel",
+              token: value,
+              confirmLabel: "确认退出",
+              cancelLabel: "已取消",
+              disabled: true,
+            },
           };
+        case "provider.remove.confirm": {
+          const providerId = assertSingleTokenParam(value, "供应商");
+          return await execute(`/provider remove ${providerId} --confirm`);
         }
+        case "provider.remove.cancel":
+          return {
+            title: "删除供应商 · 已取消",
+            text: "已取消删除供应商。",
+            interaction: {
+              type: "confirmation",
+              confirmAction: "provider.remove.confirm",
+              cancelAction: "provider.remove.cancel",
+              token: value,
+              confirmLabel: "确认删除",
+              cancelLabel: "已取消",
+              disabled: true,
+            },
+          };
+        case "provider.reset.confirm": {
+          const providerId = assertSingleTokenParam(value, "供应商");
+          return await execute(`/provider reset ${providerId} --confirm`);
+        }
+        case "provider.reset.cancel":
+          return {
+            title: "重置供应商 · 已取消",
+            text: "已取消重置供应商。",
+            interaction: {
+              type: "confirmation",
+              confirmAction: "provider.reset.confirm",
+              cancelAction: "provider.reset.cancel",
+              token: value,
+              confirmLabel: "确认重置",
+              cancelLabel: "已取消",
+              disabled: true,
+            },
+          };
+        case "provider.protocol": {
+          const separator = value.lastIndexOf("|");
+          if (separator <= 0) return { title: "不支持的操作", text: "供应商协议选择参数无效。" };
+          const token = assertSingleTokenParam(value.slice(0, separator), "草案 token");
+          const protocol = assertSingleTokenParam(value.slice(separator + 1), "协议");
+          return await execute(`/provider protocol ${token} ${protocol}`);
+        }
+        case "provider.save": {
+          const token = assertSingleTokenParam(value, "草案 token");
+          return await execute(`/provider save ${token}`, context);
+        }
+        case "provider.cancel": {
+          const token = assertSingleTokenParam(value, "草案 token");
+          return await execute(`/provider cancel ${token}`);
+        }
+        default:
+          return {
+            title: "不支持的操作",
+            text: `无法处理交互动作：${action}`,
+          };
       }
-      case "file.delivery.cancel": {
-        const cancelled = this.fileDelivery.cancel(user.userId, value);
-        if (!cancelled) {
-          return { title: "发送文件", text: "文件发送请求不存在或已过期。" };
-        }
+    } catch (error) {
+      const errMsg = error instanceof Error ? error.message : String(error);
+      if (
+        (error instanceof BackendError && error.code === "operation.aborted") ||
+        /已取消认证/.test(errMsg)
+      ) {
         return {
-          title: "发送文件 · 已取消",
-          text: "已取消发送。",
-          interaction: {
-            type: "confirmation",
-            confirmAction: "file.delivery.confirm",
-            cancelAction: "file.delivery.cancel",
-            token: value,
-            confirmLabel: "发送文件",
-            cancelLabel: "已取消",
-            disabled: true,
-          },
+          title: "已取消认证",
+          text: errMsg || "已取消本次认证流程。",
+          status: { state: "info", label: "已取消" },
         };
       }
-      case "thinking.picker":
-        return execute("/thinking");
-      case "thinking.select":
-        return execute(`/thinking ${value}`);
-      case "thinking.select.default":
-        return execute(`/thinking ${value} --default`);
-      case "settings.toggle": {
-        const separator = value.lastIndexOf("|");
-        if (separator <= 0) return { title: "不支持的操作", text: "设置参数无效。" };
-        return execute(`/settings ${value.slice(0, separator)} ${value.slice(separator + 1)}`);
-      }
-      case "models.scope.save": {
-        let selected: string[];
-        try {
-          const parsed = JSON.parse(value) as unknown;
-          if (!Array.isArray(parsed)) throw new Error("not array");
-          selected = parsed.map((item) => String(item));
-        } catch {
-          return { title: "参数无效", text: "常用模型列表参数无效。" };
-        }
-        return this.command.applyScopedModelsBatch(user, selected, conversationScope, preferredDefaultModel);
-      }
-      case "models.scope.toggle":
-        if (value.startsWith("__page__:")) return execute(`/scoped-models page ${value.slice(9)}`);
-        if (value === "__save__") return execute("/scoped-models save");
-        if (value === "__reset_save__") return execute("/scoped-models reset --save");
-        return execute(`/scoped-models toggle ${value}`);
-      case "provider.auth.picker":
-        return execute("/provider auth", context);
-      case "provider.logout.picker":
-        return execute("/provider logout");
-      case "provider.auth.select":
-        return execute(`/provider auth ${value}`, context);
-      case "provider.logout.inline":
-        return this.command.handleProviderInlineLogout(user, value, conversationScope, preferredDefaultModel);
-      case "provider.remove.inline":
-        return this.command.handleProviderInlineRemove(user, value, conversationScope, preferredDefaultModel);
-      case "provider.reset.inline":
-        return this.command.handleProviderInlineReset(user, value, conversationScope, preferredDefaultModel);
-      case "provider.logout.select":
-        return execute(`/provider logout ${value}`);
-      case "provider.logout.confirm":
-        return execute(`/provider logout ${value} --confirm`);
-      case "provider.logout.cancel":
-        return { title: "供应商认证", text: "已取消。" };
-      case "provider.remove.confirm":
-        return execute(`/provider remove ${value} --confirm`);
-      case "provider.remove.cancel":
-        return { title: "删除供应商", text: "已取消。" };
-      case "provider.reset.confirm":
-        return execute(`/provider reset ${value} --confirm`);
-      case "provider.reset.cancel":
-        return { title: "重置供应商", text: "已取消。" };
-      case "provider.protocol": {
-        const separator = value.lastIndexOf("|");
-        if (separator <= 0) return { title: "不支持的操作", text: "供应商协议选择参数无效。" };
-        return execute(`/provider protocol ${value.slice(0, separator)} ${value.slice(separator + 1)}`);
-      }
-      case "provider.save":
-        return execute(`/provider save ${value}`, context);
-      case "provider.cancel":
-        return execute(`/provider cancel ${value}`);
-      default:
-        return {
-          title: "不支持的操作",
-          text: `无法处理交互动作：${action}`,
-        };
+      logOperationError("interaction", user.userId, error);
+      return {
+        title: "操作失败",
+        text: errMsg,
+        status: { state: "error", label: "操作失败" },
+      };
     }
   }
 
@@ -567,19 +744,27 @@ export class CoreService {
     preferredDefaultModel?: string,
     ephemeral?: boolean,
     freshSession?: boolean,
+    allowAdmin = true,
   ): Promise<OutgoingMessage> {
     const trimmed = text.trim();
     if (!trimmed) {
       return { text: "（空消息）" };
     }
 
-    // pi 直接 Shell：! 把结果加入后续模型上下文，!! 记录但从模型上下文排除。
+    // 直接 Shell：! 把结果加入后续模型上下文，!! 记录但从模型上下文排除。
     if (trimmed.startsWith("!") && (trimmed.startsWith("!!") ? trimmed.slice(2) : trimmed.slice(1)).trim()) {
       return this.handleDirectShell(user, trimmed, context, conversationScope, preferredDefaultModel, ephemeral, freshSession);
     }
 
-    // 管理命令：需要管理员身份（严格词边界，避免误截 /admin-* 扩展命令）
+    // 管理命令：需要管理员身份且当前入口允许执行管理命令（严格词边界，避免误截 /admin-* 扩展命令）
     if (/^\/admin(?:\s|$)/i.test(trimmed)) {
+      if (!allowAdmin) {
+        return {
+          title: "无权限",
+          text: "安全限制：当前本地控制面会话不允许执行 `/admin` 管理命令，请使用受信任管理员入口或 `sudo di admin`。",
+          status: { state: "error", label: "无权限" },
+        };
+      }
       if (!user.isAdmin) {
         return {
           title: "无权限",
@@ -706,8 +891,19 @@ export class CoreService {
       }
 
       if (input.attachments && input.attachments.length > 0) {
-        openedScope = true;
-        return await this.handleAttachments(user, input.attachments, input.text, input.context, scope, undefined, input.ephemeral, freshSession);
+        return await this.handleAttachments(
+          user,
+          input.attachments,
+          input.text,
+          input.context,
+          scope,
+          undefined,
+          input.ephemeral,
+          freshSession,
+          () => {
+            openedScope = true;
+          },
+        );
       }
 
       const trimmed = input.text.trim();
@@ -719,7 +915,16 @@ export class CoreService {
       if (willOpenRuntime) {
         openedScope = true;
       }
-      return await this.handleUserMessage(user, input.text, input.context, scope, undefined, input.ephemeral, freshSession);
+      return await this.handleUserMessage(
+        user,
+        input.text,
+        input.context,
+        scope,
+        undefined,
+        input.ephemeral,
+        freshSession,
+        input.allowAdmin ?? true,
+      );
     } finally {
       if (ownsScope && openedScope) {
         try {
@@ -751,6 +956,9 @@ export class CoreService {
     const excludeFromContext = input.startsWith("!!");
     const command = input.slice(excludeFromContext ? 2 : 1).trim();
     try {
+      if (!this.chat.capabilities.conversation.directShell) {
+        return { title: "能力不支持", text: `当前 Agent Backend（${this.chat.id}）不支持直接 Shell。` };
+      }
       const runtime = await this.chat.openUserRuntime({
         userId: user.userId,
         workspaceDir: this.userSpace.workspace(user.userId),
@@ -760,9 +968,6 @@ export class CoreService {
         ephemeral,
         freshSession,
       });
-      if (!runtime.capabilities.conversation.directShell) {
-        return { title: "能力不支持", text: `当前 Agent Backend（${runtime.backendId}）不支持直接 Shell。` };
-      }
       let snapshot = "";
       const stopInteraction = runtime.capabilities.conversation.abort
         ? {
@@ -772,28 +977,30 @@ export class CoreService {
         : undefined;
       const result = await runtime.executeShell(command, excludeFromContext, context?.onProgress
         ? async (chunk) => {
-            snapshot += chunk;
+            snapshot = appendBoundedShellSnapshot(snapshot, chunk);
             await context.onProgress?.({
               text: formatTerminalBlock(command, snapshot.trimEnd() || "（等待输出…）"),
               status: { state: "processing", label: "执行中" },
               ...(stopInteraction ? { interaction: stopInteraction } : {}),
-            });
+            }).catch(() => undefined);
           }
         : undefined);
       const rawOutput = [
         result.output.trimEnd() || "（无输出）",
         result.truncated ? "[输出已截断]" : "",
       ].filter(Boolean).join("\n");
-      const exitCode = result.exitCode ?? 0;
+      const status = result.cancelled
+        ? { state: "info" as const, label: "已取消", ...(excludeFromContext ? { detail: "仅展示" } : {}) }
+        : result.exitCode === undefined
+          ? { state: "error" as const, label: "异常终止", ...(excludeFromContext ? { detail: "仅展示" } : {}) }
+          : result.exitCode === 0
+            ? { state: "success" as const, label: "已完成", ...(excludeFromContext ? { detail: "仅展示" } : {}) }
+            : { state: "error" as const, label: `退出 ${result.exitCode}`, ...(excludeFromContext ? { detail: "仅展示" } : {}) };
       return {
         title: excludeFromContext ? "Shell（不进入模型上下文）" : "Shell",
         text: formatTerminalBlock(command, rawOutput),
         fallbackText: rawOutput,
-        status: result.cancelled
-          ? { state: "info", label: "已取消", ...(excludeFromContext ? { detail: "仅展示" } : {}) }
-          : exitCode === 0
-            ? { state: "success", label: "已完成", ...(excludeFromContext ? { detail: "仅展示" } : {}) }
-            : { state: "error", label: `退出 ${exitCode}`, ...(excludeFromContext ? { detail: "仅展示" } : {}) },
+        status,
       };
     } catch (error) {
       logOperationError("shell", user.userId, error);
@@ -845,17 +1052,17 @@ export class CoreService {
         images,
         expandPromptTemplates,
       );
-      if (!reply.generatedAssistant && expandPromptTemplates) {
-        return {
-          title: "命令已执行",
-          text: "pi 命令已完成，没有产生新的模型回复。",
-        };
-      }
       if (reply.aborted) {
         return {
           title: "请求已中止",
           text: reply.text || "已停止生成。",
           status: { state: "info", label: "已中止" },
+        };
+      }
+      if (!reply.generatedAssistant && expandPromptTemplates) {
+        return {
+          title: "命令已执行",
+          text: "命令已完成，没有产生新的模型回复。",
         };
       }
       return {

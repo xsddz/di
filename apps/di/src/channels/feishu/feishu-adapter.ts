@@ -30,6 +30,7 @@ import {
   deriveMarkdownExportFileName,
   FEISHU_EXPORT_REPLY_ACTION,
   hasActiveInteractiveControls,
+  MAX_EXPORT_REPLY_ITEM_BYTES,
   shouldOfferExportReplyButton,
   splitOutgoingMessage,
 } from "./card-renderer.js";
@@ -59,17 +60,103 @@ const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 const MAX_TOTAL_ATTACHMENT_BYTES = 30 * 1024 * 1024;
 const MAX_FEISHU_IMAGE_UPLOAD_BYTES = 10 * 1024 * 1024;
 const MAX_MESSAGE_SCOPES = 10_000;
+const MAX_ACTIVE_INTERACTIVE_CARDS = 2_000;
+const ACTIVE_INTERACTIVE_CARD_TTL_MS = 24 * 60 * 60 * 1000;
+const MAX_LARK_CACHE_ENTRIES = 12_000;
 const MAX_EXPORT_REPLY_ENTRIES = 200;
 const MAX_EXPORT_REPLY_TOTAL_BYTES = 10 * 1024 * 1024;
-const MAX_EXPORT_REPLY_ITEM_BYTES = 2 * 1024 * 1024;
 const EXPORT_REPLY_TTL_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * 每实例隔离的 Lark SDK 有界缓存：
+ * - 彻底隔离多机器人实例之间的 `channel:seen` 去重命名空间，避免同群多机器人互相吞消息；
+ * - 对字符串键实施 TTL + LRU 上限驱逐，杜绝 SDK 默认 `DefaultCache` 无限增长内存泄漏；
+ * - 独立保留 Symbol 键（如 `CTenantAccessToken`），避免被消息去重突发驱逐。
+ */
+export class BoundedLarkCache {
+  private readonly stringEntries = new Map<string, { value: unknown; expiredTime?: number }>();
+  private readonly symbolEntries = new Map<symbol, { value: unknown; expiredTime?: number }>();
+
+  constructor(private readonly maxEntries = MAX_LARK_CACHE_ENTRIES) {}
+
+  private resolveKey(key: string | Symbol, namespace?: string): string | symbol {
+    if (namespace) return `${namespace}/${String(key)}`;
+    return typeof key === "symbol" ? key : String(key);
+  }
+
+  async get(key: string | Symbol, options?: { namespace?: string }): Promise<any> {
+    const resolved = this.resolveKey(key, options?.namespace);
+    const now = Date.now();
+    if (typeof resolved === "symbol") {
+      const entry = this.symbolEntries.get(resolved);
+      if (!entry) return undefined;
+      if (entry.expiredTime && entry.expiredTime <= now) {
+        this.symbolEntries.delete(resolved);
+        return undefined;
+      }
+      return entry.value;
+    }
+    const entry = this.stringEntries.get(resolved);
+    if (!entry) return undefined;
+    if (entry.expiredTime && entry.expiredTime <= now) {
+      this.stringEntries.delete(resolved);
+      return undefined;
+    }
+    this.stringEntries.delete(resolved);
+    this.stringEntries.set(resolved, entry);
+    return entry.value;
+  }
+
+  async set(
+    key: string | Symbol,
+    value: any,
+    expiredTime?: number,
+    options?: { namespace?: string },
+  ): Promise<boolean> {
+    const resolved = this.resolveKey(key, options?.namespace);
+    if (typeof resolved === "symbol") {
+      this.symbolEntries.set(resolved, { value, expiredTime });
+      return true;
+    }
+    const now = Date.now();
+    this.stringEntries.delete(resolved);
+    if (this.stringEntries.size >= this.maxEntries) {
+      for (const [k, item] of this.stringEntries) {
+        if (item.expiredTime && item.expiredTime <= now) {
+          this.stringEntries.delete(k);
+        }
+      }
+      while (this.stringEntries.size >= this.maxEntries) {
+        const oldest = this.stringEntries.keys().next().value;
+        if (oldest === undefined) break;
+        this.stringEntries.delete(oldest);
+      }
+    }
+    this.stringEntries.set(resolved, { value, expiredTime });
+    return true;
+  }
+
+  get size(): number {
+    return this.stringEntries.size;
+  }
+}
+
+export interface ReplyExportMeta {
+  chatId?: string;
+  ownerOpenId?: string;
+  scopeKind?: ConversationScope["kind"];
+}
+
+export interface ReplyExportRecord extends ReplyExportMeta {
+  text: string;
+}
 
 /**
  * 回复原文有界 LRU 缓存：仅供飞书卡片底部「导出 Markdown 文件」图标按需上传，
  * 同时约束条数、总字节数与 TTL，防止长运行进程内存膨胀。
  */
 export class BoundedReplyExportCache {
-  private readonly entries = new Map<string, { text: string; bytes: number; expiresAt: number }>();
+  private readonly entries = new Map<string, { text: string; bytes: number; expiresAt: number; meta?: ReplyExportMeta }>();
   private totalBytes = 0;
 
   constructor(
@@ -79,7 +166,9 @@ export class BoundedReplyExportCache {
     private readonly ttlMs = EXPORT_REPLY_TTL_MS,
   ) {}
 
-  set(messageId: string, text: string, now = Date.now()): void {
+  set(messageId: string, text: string, nowOrMeta?: number | ReplyExportMeta, nowArg?: number): void {
+    const meta = typeof nowOrMeta === "object" ? nowOrMeta : undefined;
+    const now = typeof nowOrMeta === "number" ? nowOrMeta : (nowArg ?? Date.now());
     const bytes = Buffer.byteLength(text, "utf8");
     if (bytes === 0 || bytes > this.maxItemBytes || bytes > this.maxTotalBytes) return;
     this.delete(messageId);
@@ -89,11 +178,11 @@ export class BoundedReplyExportCache {
       if (oldestKey === undefined) break;
       this.delete(oldestKey);
     }
-    this.entries.set(messageId, { text, bytes, expiresAt: now + this.ttlMs });
+    this.entries.set(messageId, { text, bytes, expiresAt: now + this.ttlMs, ...(meta ? { meta } : {}) });
     this.totalBytes += bytes;
   }
 
-  get(messageId: string, now = Date.now()): string | undefined {
+  getEntry(messageId: string, now = Date.now()): ReplyExportRecord | undefined {
     const entry = this.entries.get(messageId);
     if (!entry) return undefined;
     if (entry.expiresAt <= now) {
@@ -103,7 +192,11 @@ export class BoundedReplyExportCache {
     // 刷新 LRU 顺序
     this.entries.delete(messageId);
     this.entries.set(messageId, entry);
-    return entry.text;
+    return { text: entry.text, ...entry.meta };
+  }
+
+  get(messageId: string, now = Date.now()): string | undefined {
+    return this.getEntry(messageId, now)?.text;
   }
 
   private delete(messageId: string): void {
@@ -230,7 +323,7 @@ const NON_RETRYABLE_FEISHU_CODES = new Set([
   230099, // 卡片 JSON 校验/渲染失败
 ]);
 
-const CARD_FALLBACK_FEISHU_CODES = new Set([230001, 230025, 230099]);
+const CARD_FALLBACK_FEISHU_CODES = new Set([230001, 230002, 230025, 230099]);
 
 export class FeishuPatchError extends Error {
   readonly feishuCode?: number;
@@ -297,9 +390,9 @@ export function isRetryableFeishuPatchError(info: FeishuErrorInfo): boolean {
 
 function isCardPayloadRejection(info: FeishuErrorInfo): boolean {
   if (info.code !== undefined && CARD_FALLBACK_FEISHU_CODES.has(info.code)) return true;
-  if (info.stringCode === "format") return true;
+  if (info.stringCode === "format_error" || info.stringCode === "format") return true;
   if (info.status === 400) return true;
-  return /message_id missing|230099|230025|card content/i.test(info.message);
+  return /message_id missing|230099|230025|230002|card content/i.test(info.message);
 }
 
 function sleepMs(ms: number): Promise<void> {
@@ -442,9 +535,10 @@ export class FeishuAdapter implements PlatformAdapter {
   private readonly pendingAuthInputs = new Map<string, PendingAuthInput>();
   private readonly authSessionGenerations = new Map<string, number>();
   private readonly messageScopes = new Map<string, RememberedCard>();
-  private readonly activeInteractiveCards = new Map<string, { messageId: string; message: OutgoingMessage; elapsedMs?: number }>();
+  private readonly activeInteractiveCards = new Map<string, { messageId: string; message: OutgoingMessage; elapsedMs?: number; expiresAt: number }>();
   private readonly inflightCards = new Map<string, AbortController>();
   private readonly replyExports = new BoundedReplyExportCache();
+  private readonly exportingReplies = new Set<string>();
 
   constructor(private readonly options: FeishuAdapterOptions) {
     this.channel = lark.createLarkChannel({
@@ -453,6 +547,7 @@ export class FeishuAdapter implements PlatformAdapter {
       transport: "websocket",
       domain: options.domain === "lark" ? lark.Domain.Lark : lark.Domain.Feishu,
       source: "di-assistant",
+      cache: new BoundedLarkCache(),
       safety: {
         dedup: { ttl: 10 * 60 * 1000, maxEntries: 10_000 },
         // 核心层已经按用户串行；关闭渠道锁，避免快速连续消息被静默丢弃
@@ -629,10 +724,25 @@ export class FeishuAdapter implements PlatformAdapter {
   ): Promise<void> {
     this.rememberScope(messageId, scope, ownerOpenId, { message, elapsedMs });
     if (!ownerOpenId) return;
+    const now = Date.now();
+    for (const [k, item] of this.activeInteractiveCards) {
+      if (item.expiresAt <= now) this.activeInteractiveCards.delete(k);
+    }
     const key = activeCardKey(scope, ownerOpenId);
     if (hasActiveInteractiveControls(message)) {
       await this.freezeActiveInteractiveCard(scope, ownerOpenId, messageId);
-      this.activeInteractiveCards.set(key, { messageId, message, elapsedMs });
+      this.activeInteractiveCards.delete(key);
+      while (this.activeInteractiveCards.size >= MAX_ACTIVE_INTERACTIVE_CARDS) {
+        const oldest = this.activeInteractiveCards.keys().next().value;
+        if (oldest === undefined) break;
+        this.activeInteractiveCards.delete(oldest);
+      }
+      this.activeInteractiveCards.set(key, {
+        messageId,
+        message,
+        elapsedMs,
+        expiresAt: now + ACTIVE_INTERACTIVE_CARD_TTL_MS,
+      });
     } else if (this.activeInteractiveCards.get(key)?.messageId === messageId) {
       this.activeInteractiveCards.delete(key);
     }
@@ -748,6 +858,7 @@ export class FeishuAdapter implements PlatformAdapter {
             platformUserId: message.senderId,
             displayName: message.senderName,
             conversationScope,
+            requireAccountInit: true,
             text: text || undefined,
             attachments: await this.downloadAttachments(message.messageId, mediaResources, inflightController.signal),
           }
@@ -758,6 +869,7 @@ export class FeishuAdapter implements PlatformAdapter {
             platformUserId: message.senderId,
             displayName: message.senderName,
             conversationScope,
+            requireAccountInit: true,
             text,
           };
       result = await handler(incoming, {
@@ -839,16 +951,33 @@ export class FeishuAdapter implements PlatformAdapter {
       }
     }
     if (exportableReply && lastCardMessageId) {
-      this.replyExports.set(lastCardMessageId, result.text);
+      this.replyExports.set(lastCardMessageId, result.text, {
+        chatId: message.chatId,
+        ownerOpenId: message.senderId,
+        scopeKind: conversationScope.kind,
+      });
     }
     if (fellBackFromStreamingCard && cardMessageId) {
       await this.finalizeZombieStreamingCard(cardMessageId);
     }
   }
 
+  private async bumpExportCardRevision(messageId: string): Promise<void> {
+    const entry = this.messageScopes.get(messageId);
+    if (!entry?.lastMessage) return;
+    const revision = this.nextCardRevision(messageId);
+    await this.patchCard(
+      messageId,
+      buildFeishuCard(entry.lastMessage, entry.lastElapsedMs, {
+        revision,
+        showExportReplyButton: true,
+      }),
+    ).catch(() => undefined);
+  }
+
   private async handleExportReplyAction(event: CardActionEvent): Promise<void> {
-    const rawMarkdown = this.replyExports.get(event.messageId);
-    if (!rawMarkdown) {
+    const record = this.replyExports.getEntry(event.messageId);
+    if (!record) {
       await this.channel.send(
         event.chatId,
         {
@@ -861,11 +990,35 @@ export class FeishuAdapter implements PlatformAdapter {
       ).catch(() => undefined);
       return;
     }
-    const fileName = deriveMarkdownExportFileName(rawMarkdown);
+    if (record.chatId && record.chatId !== event.chatId) {
+      return;
+    }
+    const scopeEntry = this.messageScopes.get(event.messageId);
+    const scopeKind = record.scopeKind ?? scopeEntry?.scope.kind;
+    const ownerOpenId = record.ownerOpenId ?? scopeEntry?.ownerOpenId;
+    if (scopeKind && scopeKind !== "direct" && ownerOpenId && event.operator.openId !== ownerOpenId) {
+      await this.channel.send(
+        event.chatId,
+        {
+          card: buildFeishuCard({
+            title: "仅限原发起人操作",
+            text: "该回复归属原发起人，仅原发起人可导出为文件。",
+          }),
+        },
+        { replyTo: event.messageId },
+      ).catch(() => undefined);
+      await this.bumpExportCardRevision(event.messageId);
+      return;
+    }
+    if (this.exportingReplies.has(event.messageId)) {
+      return;
+    }
+    this.exportingReplies.add(event.messageId);
+    const fileName = deriveMarkdownExportFileName(record.text);
     try {
       await this.channel.send(
         event.chatId,
-        { file: { source: Buffer.from(rawMarkdown, "utf8"), fileName } },
+        { file: { source: Buffer.from(record.text, "utf8"), fileName } },
         { replyTo: event.messageId },
       );
     } catch (error) {
@@ -881,6 +1034,10 @@ export class FeishuAdapter implements PlatformAdapter {
         },
         { replyTo: event.messageId },
       ).catch(() => undefined);
+    } finally {
+      this.exportingReplies.delete(event.messageId);
+      // 刷新卡片 revision，避免失败重试或再次导出命中 SDK 10 分钟去重缓存
+      await this.bumpExportCardRevision(event.messageId);
     }
   }
 
@@ -1062,6 +1219,7 @@ export class FeishuAdapter implements PlatformAdapter {
         platformUserId: event.operator.openId,
         displayName: event.operator.name,
         conversationScope,
+        requireAccountInit: true,
         action,
         value: interactionValue,
       }, {
@@ -1079,6 +1237,12 @@ export class FeishuAdapter implements PlatformAdapter {
             }
           : undefined,
       });
+      if (result.status?.state === "error") {
+        failed = true;
+      } else if (parentFrozenForAuth && result.status?.state === "info" && result.title === "已取消认证") {
+        failed = true;
+        authCancelled = true;
+      }
     } catch (error) {
       failed = true;
       const errMsg = error instanceof Error ? error.message : String(error);
@@ -1447,6 +1611,7 @@ export class FeishuAdapter implements PlatformAdapter {
   private createProgressUpdater(messageId: string, startedAt: number): ProgressUpdater {
     let latest: OutgoingProgress | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let inFlight = false;
     let updateTail = Promise.resolve();
     let lastUpdatedAt = 0;
     let updateCount = 0;
@@ -1461,17 +1626,18 @@ export class FeishuAdapter implements PlatformAdapter {
           : STREAM_UPDATE_INTERVAL_MS;
 
     const schedule = () => {
-      if (timer || disabled || !latest) return;
+      if (timer || inFlight || disabled || !latest) return;
       const delay = Math.max(0, currentIntervalMs() - (Date.now() - lastUpdatedAt));
       timer = setTimeout(() => {
         timer = undefined;
         const progress = latest;
         latest = undefined;
         if (!progress || disabled) return;
+        inFlight = true;
         updateTail = updateTail
           .then(async () => {
             if (disabled) return;
-            const payloadKey = `${progress.text}\u0000${progress.status?.label ?? ""}\u0000${progress.status?.detail ?? ""}`;
+            const payloadKey = `${progress.text}\u0000${progress.status?.state ?? ""}\u0000${progress.status?.label ?? ""}\u0000${progress.status?.detail ?? ""}\u0000${progress.interaction ? "1" : "0"}`;
             if (payloadKey === lastPayloadKey) return;
             const card = buildFeishuCard(progress, Date.now() - startedAt);
             await this.patchCard(messageId, card, { retries: 0 });
@@ -1483,8 +1649,12 @@ export class FeishuAdapter implements PlatformAdapter {
             disabled = true;
             console.error(`${this.logTag} 流式更新失败 message=${messageId}，停止中间更新:`, error);
           })
-          .finally(schedule);
+          .finally(() => {
+            inFlight = false;
+            schedule();
+          });
       }, delay);
+      timer.unref?.();
     };
 
     return {

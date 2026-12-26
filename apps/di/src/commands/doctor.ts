@@ -1,4 +1,4 @@
-import { access, constants, stat } from "node:fs/promises";
+import { access, constants, lstat, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { Command } from "commander";
 import { LinuxUserProvisioner, PiService } from "@di/core";
@@ -336,8 +336,11 @@ export async function runDoctor(input: DoctorInput = {}): Promise<DoctorReport> 
         const profile = resolveFeishuInstanceProfile(dataDir, instance);
         if (profile?.templateDir) {
           try {
-            const info = await stat(profile.templateDir);
-            if (!info.isDirectory()) {
+            const info = await lstat(profile.templateDir);
+            if (info.isSymbolicLink()) {
+              status = "warn";
+              notes.push(`模板路径是符号链接（将被忽略）: ${profile.templateDir}`);
+            } else if (!info.isDirectory()) {
               status = "warn";
               notes.push(`模板路径不是目录: ${profile.templateDir}`);
             }

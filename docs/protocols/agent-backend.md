@@ -172,7 +172,7 @@ interface ConversationPort {
 
 ### 4.2 进度
 
-`onProgress(text, meta?)` 中的 `text` 是截至当前的完整正文快照（非单个 token），`meta` 可携带当前工具活动或阶段说明。进度失败不得使最终模型结果失败；最终结果必须覆盖中间快照。
+`chat()` 的 `onProgress(text, meta?)` 中 `text` 是截至当前的完整正文快照（非单个 token），`meta` 可携带当前工具活动或阶段说明；`executeShell()` 的 `onProgress(chunk)` 上报流式增量输出片段（Core 侧维护有界尾部滑窗）。进度失败不得使最终模型或命令结果失败；最终结果必须覆盖中间快照。
 
 ### 4.3 结果
 

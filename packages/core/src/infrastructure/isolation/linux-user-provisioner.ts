@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { accessSync, constants, existsSync, lstatSync, mkdirSync } from "node:fs";
-import { delimiter, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { IdentityService, OsUserBinding, UserRecord } from "../../domain/identity/identity-service.js";
 
 export interface LinuxIsolationSettings {
@@ -32,9 +32,35 @@ export interface LinuxUserProvisionerOptions {
 const POSIX_USERNAME_PATTERN = /^[a-z_][a-z0-9_-]{0,31}$/;
 const NOBODY_UID = 65534;
 
-function isInsideDir(baseDir: string, targetPath: string): boolean {
-  const rel = relative(resolve(baseDir), resolve(targetPath));
+function isInsideDir(baseDir: string, targetPath: string, verifyRealpath = false): boolean {
+  let resolvedBase = resolve(baseDir);
+  let resolvedTarget = resolve(targetPath);
+  if (verifyRealpath) {
+    try {
+      resolvedBase = realpathSync(resolvedBase);
+      if (existsSync(resolvedTarget)) {
+        resolvedTarget = realpathSync(resolvedTarget);
+      } else {
+        const parent = dirname(resolvedTarget);
+        if (existsSync(parent)) {
+          resolvedTarget = join(realpathSync(parent), resolvedTarget.slice(parent.length + (parent.endsWith(sep) ? 0 : 1)));
+        }
+      }
+    } catch {
+      return false;
+    }
+  }
+  const rel = relative(resolvedBase, resolvedTarget);
   return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
+function parseGroupGid(line: string): number | undefined {
+  const parts = line.trim().split(":");
+  if (parts.length < 3) return undefined;
+  const gidStr = parts[2]!.trim();
+  if (!/^\d+$/.test(gidStr)) return undefined;
+  const gid = Number(gidStr);
+  return Number.isSafeInteger(gid) && gid >= 0 ? gid : undefined;
 }
 
 function resolveCommandPath(command: string): string | undefined {
@@ -199,10 +225,21 @@ export class LinuxUserProvisioner {
     return firstLine ? parsePasswdLine(firstLine) : undefined;
   }
 
-  private ensureGroup(): void {
-    const check = this.runCommand("getent", ["group", this.settings.group]);
-    if (check.status === 0) return;
-    this.mustSucceed("groupadd", ["--system", this.settings.group], `创建系统用户组 ${this.settings.group}`);
+  private ensureGroup(): number {
+    let check = this.runCommand("getent", ["group", this.settings.group]);
+    if (check.status !== 0) {
+      this.mustSucceed("groupadd", ["--system", this.settings.group], `创建系统用户组 ${this.settings.group}`);
+      check = this.runCommand("getent", ["group", this.settings.group]);
+      if (check.status !== 0) {
+        throw new Error(`已创建系统用户组 ${this.settings.group}，但无法通过 getent 查询其 GID。`);
+      }
+    }
+    const firstLine = check.stdout.split(/\r?\n/).find((line) => line.trim().length > 0);
+    const gid = firstLine ? parseGroupGid(firstLine) : undefined;
+    if (gid === undefined || gid <= 0) {
+      throw new Error(`安全拒绝：受管用户组 ${this.settings.group} 的 GID 非法 (${gid ?? "unknown"})。`);
+    }
+    return gid;
   }
 
   /**
@@ -232,6 +269,23 @@ export class LinuxUserProvisioner {
       if (current.uid <= 0 || current.gid <= 0) {
         throw new Error(`安全拒绝：不允许以 root (uid=${current.uid}, gid=${current.gid}) 运行用户 ${userId}。`);
       }
+      if (current.uid === NOBODY_UID) {
+        throw new Error(`安全拒绝：不允许以共享低权限账号 ${current.username} (uid=${NOBODY_UID}) 运行用户 ${userId}。`);
+      }
+      if (record.osUser.managed && !isInsideDir(this.settings.homeBaseDir, current.homeDir, !this.usingMockRunner)) {
+        throw new Error(`安全拒绝：受管用户 ${current.username} 的家目录 (${current.homeDir}) 超出受管目录 ${this.settings.homeBaseDir}。`);
+      }
+      if (this.lstatFn) {
+        let info;
+        try {
+          info = this.lstatFn(current.homeDir);
+        } catch (error) {
+          throw new Error(`已绑定用户 ${current.username} 的家目录不可访问 (${current.homeDir}): ${error instanceof Error ? error.message : String(error)}`);
+        }
+        if (info.isSymbolicLink() || !info.isDirectory()) {
+          throw new Error(`安全拒绝：已绑定用户 ${current.username} 的家目录 ${current.homeDir} 不是普通目录。`);
+        }
+      }
       if (current.uid !== record.osUser.uid || current.gid !== record.osUser.gid || current.homeDir !== record.osUser.homeDir) {
         const refreshed: OsUserBinding = { ...current, managed: record.osUser.managed };
         await identity.setOsUser(userId, refreshed);
@@ -250,8 +304,8 @@ export class LinuxUserProvisioner {
     const username = deriveLinuxUsername(userId, this.settings.userPrefix);
     let systemUser = this.lookupUser(username);
     const existedBefore = Boolean(systemUser);
+    const groupGid = this.ensureGroup();
     if (!systemUser) {
-      this.ensureGroup();
       if (!this.usingMockRunner && !this.fileExists(this.settings.homeBaseDir)) {
         mkdirSync(this.settings.homeBaseDir, { recursive: true, mode: 0o755 });
       }
@@ -259,6 +313,8 @@ export class LinuxUserProvisioner {
         "useradd",
         [
           "--create-home",
+          "-K",
+          "UMASK=077",
           "--base-dir",
           this.settings.homeBaseDir,
           "--shell",
@@ -286,7 +342,12 @@ export class LinuxUserProvisioner {
       if (systemUser.uid < 1000 || systemUser.uid === NOBODY_UID) {
         throw new Error(`安全拒绝：派生用户名 ${username} 与系统账号 (uid=${systemUser.uid}) 冲突，拒绝自动接管。`);
       }
-      if (!isInsideDir(this.settings.homeBaseDir, systemUser.homeDir)) {
+      if (systemUser.gid !== groupGid) {
+        throw new Error(
+          `安全拒绝：宿主机已存在用户 ${username}，其主 GID (${systemUser.gid}) 与受管用户组 ${this.settings.group} (${groupGid}) 不一致，拒绝自动接管。`,
+        );
+      }
+      if (!isInsideDir(this.settings.homeBaseDir, systemUser.homeDir, !this.usingMockRunner)) {
         throw new Error(
           `安全拒绝：宿主机已存在用户 ${username}，其家目录 (${systemUser.homeDir}) 不在受管目录 ${this.settings.homeBaseDir} 下，拒绝自动接管。`,
         );
@@ -298,17 +359,16 @@ export class LinuxUserProvisioner {
       }
     }
 
-    // 在执行 root chown/chmod 前校验家目录不是符号链接，防止符号链接指向宿主机敏感路径
+    // 在执行 root chown/chmod 前严格校验家目录存在且非符号链接，防止指向宿主机敏感路径
     if (this.lstatFn) {
+      let info;
       try {
-        const info = this.lstatFn(systemUser.homeDir);
-        if (info.isSymbolicLink() || !info.isDirectory()) {
-          throw new Error(`安全拒绝：家目录路径 ${systemUser.homeDir} 不是普通目录（可能是符号链接）。`);
-        }
+        info = this.lstatFn(systemUser.homeDir);
       } catch (error) {
-        if ((error as NodeJS.ErrnoException)?.code !== "ENOENT") {
-          throw error;
-        }
+        throw new Error(`安全拒绝：家目录路径 ${systemUser.homeDir} 不存在或无法访问: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      if (info.isSymbolicLink() || !info.isDirectory()) {
+        throw new Error(`安全拒绝：家目录路径 ${systemUser.homeDir} 不是普通目录（可能是符号链接）。`);
       }
     }
 

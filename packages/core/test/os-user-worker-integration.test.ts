@@ -310,6 +310,29 @@ test("GlobalProviderProxy rejects 3xx redirects, strips proxy tokens from all au
     assert.match(observedUrl, /\/v1\/chat\/completions/);
     assert.match(observedUrl, /api-version=2024-10-01/);
     assert.match(observedUrl, /stream=false/);
+
+    // 3. Encoded path traversal (..%2f) must be rejected with HTTP 400
+    const traversalRes = await fetch(`${proxy.baseUrl}/p/azuregw/..%2f..%2fadmin`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: "{}",
+    });
+    assert.equal(traversalRes.status, 400);
+
+    // 4. Multiple ?key= params cannot leak proxy token or overwrite admin-configured query params
+    observedUrl = "";
+    const multiKeyRes = await fetch(
+      `${proxy.baseUrl}/p/azuregw/chat/completions?key=dummy&key=${encodeURIComponent(token)}&api-version=attacker`,
+      {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: "{}",
+      },
+    );
+    assert.equal(multiKeyRes.status, 200);
+    assert.doesNotMatch(observedUrl, /di_px_/);
+    assert.match(observedUrl, /api-version=2024-10-01/);
+    assert.doesNotMatch(observedUrl, /api-version=attacker/);
   } finally {
     await proxy.stop();
     await new Promise<void>((resolve) => upstream.close(() => resolve()));

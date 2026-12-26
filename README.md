@@ -36,7 +36,7 @@ di uninstall               # 安全卸载（默认保留数据目录，可加 --
 
 ### 本地 CLI 一次性调用
 
-无需启动 daemon，直接以进程内方式调用 Core：
+`di daemon` 运行时自动经本地控制面 Unix Socket 复用隔离 Worker 与全局模型代理（`os-user` 下普通 Linux 用户需先由管理员 `bind-os` / `add-os` 授权）；守护进程未运行时按 `service.json` 隔离模式执行：
 
 ```bash
 di ask "总结当前目录结构"

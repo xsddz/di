@@ -24,6 +24,7 @@ DI 是基于 `pi coding agent` 的**多用户 AI 助手服务平台**，核心�
 di（apps/di · 唯一应用与单文件入口）
 ├── commands/   setup / service / channel / admin / ask / doctor / info / uninstall / init / daemon / _worker
 ├── channels/   CliAdapter（进程内）· FeishuAdapter（WS 多实例 + Card 2.0）· ChannelLifecycleManager
+├── templates/  内置个人助理模板预设（personal-assistant：SOUL/USER/MEMORY + /soul /remember + soul-memory.js）
 ├── config/     service.json · 0600 daemon.env · 本机默认 dataDir (~/.config/di/cli.json 或 /etc/di/cli.json)
 └── service/    Linux systemd · macOS launchd · LocalControlServer（Unix Socket）
 
@@ -35,7 +36,7 @@ di（apps/di · 唯一应用与单文件入口）
     ├── pi/
     │   ├── sdk/       唯一 @earendil-works/* 防腐蚀适配层
     │   ├── config/    PiConfigService（全局+用户合并）· PiCredentialStore · GlobalProviderProxy
-    │   ├── agent/     PiAgentBackend · PiUserAgentRuntime · UserHome 文件工具
+    │   ├── agent/     PiAgentBackend · PiUserAgentRuntime · UserHome 文件工具 · 内置 di-guide 技能
     │   └── worker/    OsUserAgentBackend · runPiWorker（NDJSON RPC）
     ├── isolation/     LinuxUserProvisioner（useradd / groupadd / setpriv）
     └── openai-compatible/   非产品化参考 Backend（用于验证 Core 解耦与迁移协议）

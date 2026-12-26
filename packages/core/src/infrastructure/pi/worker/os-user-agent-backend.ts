@@ -15,6 +15,7 @@ import type { Readable, Writable } from "node:stream";
 import type { FileDeliveryService } from "../../../domain/delivery/file-delivery-service.js";
 import type { IdentityService, OsUserBinding } from "../../../domain/identity/identity-service.js";
 import type {
+  ListWorkspaceFilesOptions,
   TemplateFilePayload,
   UserSpace,
   UserSpaceDriver,
@@ -120,6 +121,8 @@ interface WorkerProcessHandle {
 }
 
 const DEFAULT_SAFE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+const CONTROL_RPC_TIMEOUT_MS = 5_000;
+const MAX_WORKSPACE_READ_BYTES = 20 * 1024 * 1024;
 
 /**
  * 构建 Linux 生产降权执行器：通过 LinuxUserProvisioner 创建/解析目标 OS 用户，
@@ -284,27 +287,31 @@ class RemoteUserAgentRuntime implements UserAgentRuntime {
     expandPromptTemplates = false,
   ): Promise<ChatReply> {
     let progressChain = Promise.resolve();
-    const reply = await this.call<ChatReply>(
-      "runtime.chat",
-      {
-        text,
-        withProgress: Boolean(onProgress),
-        ...(images?.length ? { images } : {}),
-        expandPromptTemplates,
-      },
-      onProgress
-        ? {
-            onEvent: (event, payload) => {
-              if (event !== "progress") return;
-              const data = payload as { text?: string; meta?: ChatProgressMeta } | undefined;
-              if (data?.text) {
-                progressChain = progressChain.then(() => onProgress(data.text!, data.meta)).catch(() => undefined);
-              }
-            },
-          }
-        : undefined,
-    );
-    await progressChain;
+    let reply: ChatReply;
+    try {
+      reply = await this.call<ChatReply>(
+        "runtime.chat",
+        {
+          text,
+          withProgress: Boolean(onProgress),
+          ...(images?.length ? { images } : {}),
+          expandPromptTemplates,
+        },
+        onProgress
+          ? {
+              onEvent: (event, payload) => {
+                if (event !== "progress") return;
+                const data = payload as { text?: string; meta?: ChatProgressMeta } | undefined;
+                if (data?.text) {
+                  progressChain = progressChain.then(() => onProgress(data.text!, data.meta)).catch(() => undefined);
+                }
+              },
+            }
+          : undefined,
+      );
+    } finally {
+      await progressChain;
+    }
     if (reply.fileDelivery) {
       // 在控制面注册权威一次性确认提案（经 UserSpaceDriver 在目标用户 UID 内安全校验与读取）
       reply.fileDelivery = await this.backend.registerControlPlaneDeliveryProposal(
@@ -321,23 +328,25 @@ class RemoteUserAgentRuntime implements UserAgentRuntime {
     onProgress?: (text: string) => Promise<void>,
   ): Promise<DirectShellResult> {
     let progressChain = Promise.resolve();
-    const result = await this.call<DirectShellResult>(
-      "runtime.executeShell",
-      { command, excludeFromContext, withProgress: Boolean(onProgress) },
-      onProgress
-        ? {
-            onEvent: (event, payload) => {
-              if (event !== "progress") return;
-              const chunk = (payload as { text?: string } | undefined)?.text;
-              if (chunk !== undefined) {
-                progressChain = progressChain.then(() => onProgress(chunk)).catch(() => undefined);
-              }
-            },
-          }
-        : undefined,
-    );
-    await progressChain;
-    return result;
+    try {
+      return await this.call<DirectShellResult>(
+        "runtime.executeShell",
+        { command, excludeFromContext, withProgress: Boolean(onProgress) },
+        onProgress
+          ? {
+              onEvent: (event, payload) => {
+                if (event !== "progress") return;
+                const chunk = (payload as { text?: string } | undefined)?.text;
+                if (chunk !== undefined) {
+                  progressChain = progressChain.then(() => onProgress(chunk)).catch(() => undefined);
+                }
+              },
+            }
+          : undefined,
+      );
+    } finally {
+      await progressChain;
+    }
   }
 
   abort(): Promise<AbortResult> {
@@ -396,22 +405,24 @@ class RemoteUserAgentRuntime implements UserAgentRuntime {
     notify: (event: BackendAuthEvent) => Promise<void>,
   ): Promise<LoginMethodInfo> {
     let notifyChain = Promise.resolve();
-    const result = await this.call<LoginMethodInfo>(
-      "runtime.login",
-      { providerId, type },
-      {
-        onEvent: (event, payload) => {
-          if (event !== "auth.event") return;
-          notifyChain = notifyChain.then(() => notify(payload as BackendAuthEvent)).catch(() => undefined);
+    try {
+      return await this.call<LoginMethodInfo>(
+        "runtime.login",
+        { providerId, type },
+        {
+          onEvent: (event, payload) => {
+            if (event !== "auth.event") return;
+            notifyChain = notifyChain.then(() => notify(payload as BackendAuthEvent)).catch(() => undefined);
+          },
+          onCallback: async (callback, payload) => {
+            if (callback !== "auth.prompt") throw new Error(`未知的 Worker 回调: ${callback}`);
+            return prompt(payload as BackendAuthPrompt);
+          },
         },
-        onCallback: async (callback, payload) => {
-          if (callback !== "auth.prompt") throw new Error(`未知的 Worker 回调: ${callback}`);
-          return prompt(payload as BackendAuthPrompt);
-        },
-      },
-    );
-    await notifyChain;
-    return result;
+      );
+    } finally {
+      await notifyChain;
+    }
   }
 
   listStoredCredentials(): Promise<StoredCredentialInfo[]> {
@@ -517,7 +528,6 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
   private readonly workerGenerations = new Map<string, number>();
   private readonly runtimeHandles = new Map<string, RemoteUserAgentRuntime>();
   private readonly knownHomeDirs = new Map<string, string>();
-  private readonly providerDraftTokens = new Map<string, Set<string>>();
   private closed = false;
   private sweeper: ReturnType<typeof setInterval> | null = null;
 
@@ -693,8 +703,8 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
           const req = handle.pending.get(msg.id);
           if (!req) return;
           handle.pending.delete(msg.id);
-          if (msg.ok) req.resolve(msg.result);
-          else req.reject(deserializeError(msg.error));
+          if (msg.ok === true) req.resolve(msg.result);
+          else req.reject(deserializeError(msg.error ?? { message: "Worker 返回了格式无效的响应。" }));
           return;
         }
         if (msg.kind === "event") {
@@ -727,10 +737,15 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
       if (this.workers.get(userId) === handle) {
         this.workers.delete(userId);
         this.options.proxy.revokeUser(userId);
-        this.providerDraftTokens.delete(userId);
         this.knownHomeDirs.delete(userId);
       }
       killProcessTree(child, detached, "SIGTERM");
+      if (detached && child.pid) {
+        const killTimer = setTimeout(() => {
+          killProcessTree(child, detached, "SIGKILL");
+        }, 500);
+        killTimer.unref?.();
+      }
       const detail = stderrChunks.length > 0 ? ` (${stderrChunks.slice(-3).join(" | ")})` : "";
       const err = backendError("backend.unavailable", `用户隔离 Worker 已退出：${reason}${detail}`);
       rejectAllPending(err);
@@ -766,7 +781,6 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
       await this.terminateHandle(handle, false);
       if (!this.workers.has(userId)) {
         this.options.proxy.revokeUser(userId);
-        this.providerDraftTokens.delete(userId);
         this.knownHomeDirs.delete(userId);
       }
       throw error;
@@ -845,9 +859,13 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
     if (!handle || handle.closed) {
       return { aborted: false, clearedQueuedRequests: false };
     }
-    return this.sendRpc<AbortResult>(handle, "runtime.abort", {
-      ...(scope ? { scope } : {}),
-    });
+    return this.sendRpc<AbortResult>(
+      handle,
+      "runtime.abort",
+      { ...(scope ? { scope } : {}) },
+      undefined,
+      CONTROL_RPC_TIMEOUT_MS,
+    );
   }
 
   async callWorker<T>(
@@ -871,21 +889,24 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
     if (this.workers.get(handle.userId) === handle) {
       this.workers.delete(handle.userId);
       this.options.proxy.revokeUser(handle.userId);
-      this.providerDraftTokens.delete(handle.userId);
       this.knownHomeDirs.delete(handle.userId);
     }
 
     if (graceful && !handle.closed) {
-      let graceTimer: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([
-        this.sendRpc(handle, "shutdown").catch(() => undefined),
-        new Promise<void>((resolve) => {
-          graceTimer = setTimeout(resolve, 1_500);
-          graceTimer.unref?.();
-        }),
-      ]).finally(() => {
-        if (graceTimer) clearTimeout(graceTimer);
+      const waitExit = new Promise<void>((resolve) => {
+        if (handle.closed) {
+          resolve();
+          return;
+        }
+        const graceTimer = setTimeout(resolve, 1_500);
+        graceTimer.unref?.();
+        handle.child.once("exit", () => {
+          clearTimeout(graceTimer);
+          resolve();
+        });
       });
+      await this.sendRpc(handle, "shutdown", undefined, undefined, 1_500).catch(() => undefined);
+      await waitExit;
     }
     if (!handle.closed) {
       killProcessTree(handle.child, handle.detached, "SIGTERM");
@@ -917,7 +938,6 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
       await this.terminateHandle(handle, graceful);
     } else {
       this.options.proxy.revokeUser(userId);
-      this.providerDraftTokens.delete(userId);
       this.knownHomeDirs.delete(userId);
     }
     if (starting) {
@@ -937,11 +957,14 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
     if (conversationScope && (!conversationScope.id.trim() || conversationScope.id.length > 512)) {
       throw backendError("runtime.invalidated", "Conversation scope ID 必须是 1 到 512 个字符。");
     }
+    const preSpawnWorkspace = this.options.userSpace.workspace(userId);
+    const preSpawnAgentDir = this.options.userSpace.agentDir(userId);
     await this.ensureWorker(userId);
-    if (
-      workspaceDir !== this.options.userSpace.workspace(userId) ||
-      agentDir !== this.options.userSpace.agentDir(userId)
-    ) {
+    const postSpawnWorkspace = this.options.userSpace.workspace(userId);
+    const postSpawnAgentDir = this.options.userSpace.agentDir(userId);
+    const matchesPreSpawn = workspaceDir === preSpawnWorkspace && agentDir === preSpawnAgentDir;
+    const matchesPostSpawn = workspaceDir === postSpawnWorkspace && agentDir === postSpawnAgentDir;
+    if (!matchesPreSpawn && !matchesPostSpawn) {
       throw backendError("runtime.invalidated", "用户 runtime 目录与当前 DI 用户空间不一致。");
     }
     const key = this.runtimeKey(userId, conversationScope);
@@ -974,9 +997,13 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
     }
     const worker = this.workers.get(runtime.userId);
     if (worker && !worker.closed) {
-      await this.sendRpc(worker, "runtime.dispose", {
-        ...(runtime.conversationScope ? { scope: runtime.conversationScope } : {}),
-      }).catch(() => undefined);
+      await this.sendRpc(
+        worker,
+        "runtime.dispose",
+        { ...(runtime.conversationScope ? { scope: runtime.conversationScope } : {}) },
+        undefined,
+        CONTROL_RPC_TIMEOUT_MS,
+      ).catch(() => undefined);
     }
   }
 
@@ -1022,7 +1049,7 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
     if (!handle || handle.closed) {
       return { userId, aborted: false, clearedQueuedRequests: false };
     }
-    return this.sendRpc<RuntimeAbortInfo>(handle, "admin.abortUser").catch(() => ({
+    return this.sendRpc<RuntimeAbortInfo>(handle, "admin.abortUser", undefined, undefined, CONTROL_RPC_TIMEOUT_MS).catch(() => ({
       userId,
       aborted: false,
       clearedQueuedRequests: false,
@@ -1083,10 +1110,11 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
     return res.path;
   }
 
-  async listWorkspaceFiles(userId: string): Promise<WorkspaceFileEntry[]> {
+  async listWorkspaceFiles(userId: string, options?: ListWorkspaceFilesOptions): Promise<WorkspaceFileEntry[]> {
     const res = await this.callWorker<Array<{ relativePath: string; size: number; modified: string }>>(
       userId,
       "userSpace.listWorkspaceFiles",
+      options?.suffix ? { suffix: options.suffix } : undefined,
     );
     return res.map((item) => ({
       relativePath: item.relativePath,
@@ -1101,11 +1129,15 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
       "userSpace.readWorkspaceFile",
       { relativePath },
     );
+    const data = Buffer.from(String(res.dataBase64 ?? ""), "base64");
+    if (data.length > MAX_WORKSPACE_READ_BYTES) {
+      throw new Error("文件超过 20 MiB 发送限制。");
+    }
     return {
       path: res.path,
       relativePath: res.relativePath,
-      size: res.size,
-      data: Buffer.from(res.dataBase64, "base64"),
+      size: data.length,
+      data,
     };
   }
 
@@ -1119,50 +1151,31 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
     return this.callWorker(userId, "provider.get", { providerId });
   }
 
-  async prepareAuto(
+  prepareAuto(
     userId: string,
     operation: "add" | "edit",
     providerId: string,
     baseUrl: string,
     requestedModelIds: string[],
   ): Promise<ProviderDraft | ProviderProtocolChoice> {
-    const result = await this.callWorker<ProviderDraft | ProviderProtocolChoice>(userId, "provider.prepareAuto", {
+    return this.callWorker<ProviderDraft | ProviderProtocolChoice>(userId, "provider.prepareAuto", {
       operation,
       providerId,
       baseUrl,
       requestedModelIds,
     });
-    const set = this.providerDraftTokens.get(userId) ?? new Set<string>();
-    set.add(result.token);
-    this.providerDraftTokens.set(userId, set);
-    return result;
   }
 
-  async chooseProtocol(userId: string, token: string, protocol: string): Promise<ProviderDraft> {
-    const result = await this.callWorker<ProviderDraft>(userId, "provider.chooseProtocol", { token, protocol });
-    const set = this.providerDraftTokens.get(userId) ?? new Set<string>();
-    set.delete(token);
-    set.add(result.token);
-    this.providerDraftTokens.set(userId, set);
-    return result;
+  chooseProtocol(userId: string, token: string, protocol: string): Promise<ProviderDraft> {
+    return this.callWorker<ProviderDraft>(userId, "provider.chooseProtocol", { token, protocol });
   }
 
-  async commit(userId: string, token: string): Promise<ProviderInfo> {
-    const result = await this.callWorker<ProviderInfo>(userId, "provider.commit", { token });
-    this.providerDraftTokens.get(userId)?.delete(token);
-    return result;
+  commit(userId: string, token: string): Promise<ProviderInfo> {
+    return this.callWorker<ProviderInfo>(userId, "provider.commit", { token });
   }
 
-  cancel(userId: string, token: string): boolean {
-    const set = this.providerDraftTokens.get(userId);
-    const existed = set?.delete(token) ?? false;
-    const handle = this.workers.get(userId);
-    if (handle && !handle.closed) {
-      void this.sendRpc(handle, "provider.cancel", { token }).catch(() => undefined);
-    } else if (existed) {
-      void this.callWorker(userId, "provider.cancel", { token }).catch(() => undefined);
-    }
-    return existed;
+  cancel(userId: string, token: string): Promise<boolean> {
+    return this.callWorker<boolean>(userId, "provider.cancel", { token });
   }
 
   remove(userId: string, providerId: string): Promise<boolean> {

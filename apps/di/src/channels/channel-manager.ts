@@ -86,25 +86,29 @@ export class ChannelLifecycleManager {
       }
     }
 
-    // 2. 对比剩余实例：未变化保持不动（不实例化新 adapter），变更则重建，新增则启动
+    // 2. 先统一停掉所有发生变更的旧实例（两阶段对账，避免多实例互换 App ID 时新旧连接短暂重叠）
+    const toStart: Array<{ name: string; spec: (typeof desiredList)[number]; wasUpdate: boolean }> = [];
     for (const [name, spec] of desired) {
       const current = this.active.get(name);
       if (current && current.signature === spec.signature) {
         unchanged.push(name);
         continue;
       }
-
       if (current) {
         this.active.delete(name);
         await current.adapter.shutdown().catch(() => undefined);
       }
+      toStart.push({ name, spec, wasUpdate: Boolean(current) });
+    }
 
+    // 3. 再统一初始化新增或重建的实例
+    for (const { name, spec, wasUpdate } of toStart) {
       let next: RegisteredChannel | undefined;
       try {
         next = materializeChannel(spec);
         await next.adapter.initialize(this.handler);
         this.active.set(name, next);
-        if (current) updated.push(name);
+        if (wasUpdate) updated.push(name);
         else added.push(name);
       } catch (error) {
         if (next) {

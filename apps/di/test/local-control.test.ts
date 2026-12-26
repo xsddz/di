@@ -75,7 +75,7 @@ const noProviders: ProviderManagement = {
   async prepareAuto() { throw new Error("unsupported"); },
   async chooseProtocol() { throw new Error("unsupported"); },
   async commit() { throw new Error("unsupported"); },
-  cancel() { return false; },
+  async cancel() { return false; },
   async remove() { return false; },
   async reset() { return false; },
 };
@@ -246,6 +246,89 @@ test("LocalControlServer honors --no-session ephemeral mode and strict --model c
       () => tryAskViaLocalControl({ dataDir, text: "/session", model: "gpt", ephemeral: true }),
       /匹配到多个模型/,
     );
+  } finally {
+    await server.stop();
+    await service.shutdown();
+    await rm(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("LocalControlServer never mints tokens for managed di_* accounts, blocks /admin from non-owners, and terminates runtimes on external disable", async () => {
+  if (typeof process.getuid !== "function" || process.getuid() === 0) return;
+  const myUid = process.getuid();
+  const myGid = typeof process.getgid === "function" ? process.getgid() : myUid;
+  const dataDir = await mkdtemp(join(tmpdir(), "di-ipc-sec-"));
+  const userSpace = new UserSpace(dataDir);
+  const identity = new IdentityService(join(dataDir, "users.json"));
+  const backend = new EchoUserBackend();
+  const terminated: string[] = [];
+  const service = new CoreService({
+    userSpace,
+    identity,
+    fileDelivery: new FileDeliveryService(userSpace),
+    backend,
+    provider: noProviders,
+    globalModels: { async listGlobalModels() { return []; } },
+    runtimeAdministration: {
+      async listActiveRuntimes() { return []; },
+      async abortUser(userId) {
+        terminated.push(`abort:${userId}`);
+        return { userId, aborted: true, clearedQueuedRequests: false };
+      },
+      async invalidateUser(userId) {
+        terminated.push(`invalidate:${userId}`);
+        return true;
+      },
+    },
+  });
+  const server = new LocalControlServer({
+    dataDir,
+    service,
+    isolationMode: "os-user",
+    ownerUid: myUid + 10_000,
+    ownerGid: myGid,
+  });
+  try {
+    // 1. Managed di_* account (even if admin) MUST NOT receive a local control token
+    const managedUser = (await identity.initializeAccount("feishu", "abc", "ou_managed", "managed-admin")).user;
+    await identity.setAdmin(managedUser.userId, true);
+    await identity.setOsUser(managedUser.userId, {
+      username: "di_managed",
+      uid: myUid,
+      gid: myGid,
+      homeDir: userSpace.home(managedUser.userId),
+      managed: true,
+    });
+    await server.start();
+    await assert.rejects(
+      () => tryAskViaLocalControl({ dataDir, text: "/admin user list" }),
+      /尚未绑定到 DI 账号/,
+    );
+
+    // 2. Non-managed bound admin user gets a token for normal asks, but /admin is strictly blocked over local control
+    await identity.setOsUser(managedUser.userId, {
+      username: "real_admin_user",
+      uid: myUid,
+      gid: myGid,
+      homeDir: userSpace.home(managedUser.userId),
+      managed: false,
+    });
+    await server.syncTokens();
+
+    const normalRes = await tryAskViaLocalControl({ dataDir, text: "hello-non-admin-ask" });
+    assert.equal(normalRes.handled, true);
+    assert.equal(normalRes.message.text, `ran-as:${managedUser.userId}:hello-non-admin-ask`);
+
+    const blockedAdmin = await tryAskViaLocalControl({ dataDir, text: "/admin user list" });
+    assert.equal(blockedAdmin.handled, true);
+    assert.equal(blockedAdmin.message.title, "无权限");
+    assert.match(blockedAdmin.message.text, /不允许执行 `\/admin`/);
+
+    // 3. External disable triggers immediate abort + invalidate in daemon
+    terminated.length = 0;
+    await identity.setStatus(managedUser.userId, "disabled");
+    await server.syncTokens();
+    assert.deepEqual(terminated, [`abort:${managedUser.userId}`, `invalidate:${managedUser.userId}`]);
   } finally {
     await server.stop();
     await service.shutdown();

@@ -48,6 +48,10 @@ export class PiCredentialStore implements CredentialStore {
     private readonly globalAuthPath?: string,
     private readonly ephemeralFallback?: (providerId: string) => Credential | undefined,
     private readonly shouldSkipGlobalFallback?: (providerId: string) => boolean,
+    private readonly refreshGlobalOAuth?: (
+      providerId: string,
+      fn: (current: Credential | undefined) => Promise<Credential | undefined>,
+    ) => Promise<Credential | undefined>,
   ) {
     this.lockKey = resolve(userAuthPath);
   }
@@ -95,10 +99,24 @@ export class PiCredentialStore implements CredentialStore {
       // 绝不把全局共享凭据或临时代理 Token 复制/提升到用户 auth.json
       const current = user[providerId];
       const next = await fn(current);
-      if (next === undefined) return current; // undefined 表示保持不变
-      user[providerId] = next;
-      await writeAuthFileAtomic(this.userAuthPath, user);
-      return next;
+      if (next !== undefined) {
+        user[providerId] = next;
+        await writeAuthFileAtomic(this.userAuthPath, user);
+        return next;
+      }
+      // none 模式下若用户未配置个人凭据但回退使用了全局 OAuth，委托到受控全局 OAuth 刷新路径
+      if (
+        current === undefined &&
+        this.refreshGlobalOAuth &&
+        this.globalAuthPath &&
+        !this.shouldSkipGlobalFallback?.(providerId)
+      ) {
+        const globalCred = readStoredCredential(providerId, this.globalAuthPath);
+        if (globalCred?.type === "oauth") {
+          return this.refreshGlobalOAuth(providerId, fn);
+        }
+      }
+      return current; // undefined 表示保持不变
     });
   }
 

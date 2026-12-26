@@ -183,13 +183,38 @@ function waitForDrain(res: ServerResponse, signal: AbortSignal): Promise<boolean
   });
 }
 
+function assertSafeProxyRestPath(restPath: string): void {
+  if (/[\x00\\]/.test(restPath) || /%2f|%5c|%00/i.test(restPath)) {
+    throw new Error("Invalid proxy path.");
+  }
+  const segments = restPath.split("/");
+  for (const raw of segments) {
+    if (!raw) continue;
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(raw);
+    } catch {
+      throw new Error("Malformed proxy path.");
+    }
+    if (decoded === "." || decoded === ".." || decoded.includes("/") || decoded.includes("\\") || decoded.includes("\0")) {
+      throw new Error("Path traversal is not allowed.");
+    }
+  }
+}
+
 function joinUpstreamUrl(baseUrl: string, restPath: string, searchParams: URLSearchParams): string {
+  assertSafeProxyRestPath(restPath);
   const parsed = new URL(baseUrl);
   const basePath = parsed.pathname.replace(/\/+$/, "");
   const suffix = restPath.startsWith("/") ? restPath : `/${restPath}`;
+  const reservedQueryKeys = new Set(parsed.searchParams.keys());
   parsed.pathname = `${basePath}${suffix === "/" && basePath ? "" : suffix}`;
+  if (basePath && parsed.pathname !== basePath && !parsed.pathname.startsWith(`${basePath}/`)) {
+    throw new Error("Upstream path escapes configured base path.");
+  }
   for (const [key, value] of searchParams.entries()) {
-    parsed.searchParams.set(key, value);
+    if (reservedQueryKeys.has(key)) continue;
+    parsed.searchParams.append(key, value);
   }
   return parsed.toString();
 }
@@ -260,6 +285,7 @@ export class GlobalProviderProxy {
     this.activeRequests.clear();
     this.userByToken.clear();
     this.tokenByUser.clear();
+    const prevState = this.cachedState;
     this.cachedState = null;
     if (this.startingPromise) {
       await this.startingPromise.catch(() => undefined);
@@ -267,10 +293,13 @@ export class GlobalProviderProxy {
     const server = this.server;
     this.server = null;
     this.boundPort = 0;
-    if (!server) return;
-    await new Promise<void>((resolve) => {
-      server.close(() => resolve());
-    });
+    if (server) {
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections?.();
+      });
+    }
+    await prevState?.runtime.settleCredentialWrites?.().catch(() => undefined);
   }
 
   /** 为指定用户签发（或复用）临时代理 Token。 */
@@ -432,6 +461,12 @@ export class GlobalProviderProxy {
       return;
     }
     const restPath = pathMatch[2] || "/";
+    try {
+      assertSafeProxyRestPath(restPath);
+    } catch (error) {
+      this.sendJsonError(res, 400, error instanceof Error ? error.message : "Invalid proxy path.");
+      return;
+    }
 
     const controller = new AbortController();
     let userSet = this.activeRequests.get(userId);
@@ -456,10 +491,20 @@ export class GlobalProviderProxy {
       const realApiKey = authResult?.auth.apiKey;
       const upstreamBase = authResult?.auth.baseUrl?.trim() || route.upstreamBaseUrl;
 
-      const forwardQuery = new URLSearchParams(parsedUrl.searchParams);
-      if (forwardQuery.get("key")?.trim() === token) {
-        if (carrier === "query-key" && realApiKey) forwardQuery.set("key", realApiKey);
-        else forwardQuery.delete("key");
+      const forwardQuery = new URLSearchParams();
+      let replacedQueryKey = false;
+      for (const [k, v] of parsedUrl.searchParams.entries()) {
+        if (k === "key") {
+          const trimmed = v.trim();
+          if (trimmed === token || trimmed.startsWith("di_px_")) {
+            if (carrier === "query-key" && realApiKey && !replacedQueryKey) {
+              forwardQuery.append("key", realApiKey);
+              replacedQueryKey = true;
+            }
+            continue;
+          }
+        }
+        forwardQuery.append(k, v);
       }
 
       const reqDynamicHopByHop = parseConnectionHeaderTokens(req.headers.connection);

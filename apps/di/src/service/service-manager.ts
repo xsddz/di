@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { access, chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { access, chmod, lstat, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { homedir, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 
@@ -379,16 +379,53 @@ export interface InstallServiceResult {
   unitContent: string;
 }
 
+async function waitForLaunchdUnload(serviceId: string, timeoutMs = 2_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const check = runCommandSync("launchctl", ["print", serviceId], { allowNonZero: true });
+    if (check.status !== 0) return;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+async function ensureNoneModeDataDirOwnership(dataDir: string, runAsUser: string): Promise<void> {
+  if (!POSIX_USERNAME_PATTERN.test(runAsUser)) return;
+  let rootInfo;
+  try {
+    rootInfo = await lstat(dataDir);
+  } catch {
+    return;
+  }
+  if (rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) return;
+
+  let hasRootOwnedDiFiles = rootInfo.uid === 0;
+  if (!hasRootOwnedDiFiles) {
+    for (const rel of ["config", "config/service.json", "config/daemon.env", "config/auth.json", "config/models.json", "users.json"]) {
+      try {
+        const info = await lstat(join(dataDir, rel));
+        if (!info.isSymbolicLink() && info.uid === 0) {
+          hasRootOwnedDiFiles = true;
+          break;
+        }
+      } catch {
+        // ignore missing optional paths
+      }
+    }
+  }
+  if (hasRootOwnedDiFiles) {
+    // 仅在不跟随符号链接的前提下将 root 创建的数据目录属主移交给运行账号（兼容 sudo di setup / sudo di init 后安装 none 服务）
+    runCommandSync("chown", ["-h", "-R", `${runAsUser}:`, dataDir], { allowNonZero: true });
+  }
+}
+
 export async function installService(
   target: ServiceTarget,
   options: { start?: boolean } = {},
 ): Promise<InstallServiceResult> {
   const start = options.start ?? true;
-  const dataDirExisted = await pathExists(target.dataDir);
   await mkdir(target.dataDir, { recursive: true });
   await hardenDataDirPermissions(target.dataDir);
   if (
-    !dataDirExisted &&
     target.platform === "systemd" &&
     target.scope === "system" &&
     !target.osUserIsolation &&
@@ -396,7 +433,7 @@ export async function installService(
     target.runAsUser !== "root" &&
     isRoot()
   ) {
-    runCommandSync("chown", ["-R", `${target.runAsUser}:`, target.dataDir], { allowNonZero: true });
+    await ensureNoneModeDataDirOwnership(target.dataDir, target.runAsUser);
   }
   const unitContent = renderServiceDefinition(target);
 
@@ -406,11 +443,18 @@ export async function installService(
     await writeFile(target.unitPath, unitContent, "utf8");
     const domain = launchdDomain();
     const serviceId = `${domain}/${target.label}`;
-    // 卸载旧实例（未加载时忽略错误）
-    runCommandSync("launchctl", ["bootout", serviceId], { allowNonZero: true });
+    // 卸载旧实例并等待 launchd 异步完成卸载，避免紧随其后的 bootstrap 竞争报错
+    const prev = runCommandSync("launchctl", ["bootout", serviceId], { allowNonZero: true });
+    if (prev.status === 0) {
+      await waitForLaunchdUnload(serviceId);
+    }
     if (start) {
       runCommandSync("launchctl", ["bootstrap", domain, target.unitPath]);
-      runCommandSync("launchctl", ["kickstart", "-k", serviceId], { allowNonZero: true });
+      // plist 已配置 RunAtLoad=true，仅在尚未拉起时补发 kickstart，避免双启动
+      const printed = runCommandSync("launchctl", ["print", serviceId], { allowNonZero: true });
+      if (printed.status !== 0 || !parseLaunchdPid(printed.stdout)) {
+        runCommandSync("launchctl", ["kickstart", serviceId], { allowNonZero: true });
+      }
     }
     return { target, started: start, unitContent };
   }

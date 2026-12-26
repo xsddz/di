@@ -1,16 +1,17 @@
 /**
- * 本地控制面 IPC（Unix Domain Socket + 内核权限隔离的每用户 0600 令牌）。
+ * 本地控制面 IPC（Unix Domain Socket + 内核权限隔离的每用户 0400 令牌）。
  *
- * 目标：让 `di ask`（无论普通 Linux 用户、root 默认或 root --user）与远程渠道（飞书等）
+ * 目标：让 `di ask`（无论已绑定普通 Linux 用户、root 默认或 root --user）与远程渠道（飞书等）
  * 统一经由同一控制面与 `os-user` 降权 Worker 执行，同时保持全局 API Key 零暴露：
- * - `<dataDir>/run/` (`0711`) 与 `<dataDir>/run/tokens/` (`0711`) 允许本地用户穿越但不可列举；
- * - `<dataDir>/run/tokens/<uid>/` (`0700`, 属主 `uid:gid`) 内写入 256-bit 随机令牌 (`0600`)；
- * - Linux 内核保证仅该 UID 本人（及 root）能读取自身令牌，普通用户无法冒充他人或读取全局 auth.json；
+ * - `<dataDir>` (`0711`)、`<dataDir>/run/` (`0711`) 与 `<dataDir>/run/tokens/` (`0711`) 允许本地用户穿越但不可列举；
+ * - `<dataDir>/run/tokens/<uid>/` (`0711`, 属主 root) 内写入 256-bit 随机令牌 (`0400`, 属主 `uid:gid`)；
+ * - 仅为控制面属主与 `managed: false`（显式绑定的宿主机真实 Linux 用户）签发令牌，绝不为 `di_*` 托管 Worker 签发；
+ * - 非控制面属主经由本机控制面发起的请求严禁执行 `/admin`，杜绝降权进程向控制面提权；
  * - 复用控制面已预热的 Worker 与 GlobalProviderProxy，同时支持双向进度与 TTY 认证回调。
  */
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { watch, type FSWatcher } from "node:fs";
-import { chmod, chown, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, chown, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -25,7 +26,8 @@ import type {
   UserRecord,
 } from "@di/core";
 
-const MAX_FRAME_BYTES = 64 * 1024 * 1024;
+const MAX_FRAME_BYTES = 48 * 1024 * 1024;
+const MAX_CONCURRENT_SOCKETS = 32;
 const PROBE_TIMEOUT_MS = 300;
 
 export interface LocalControlPaths {
@@ -178,6 +180,39 @@ export interface LocalControlServerOptions {
   onLog?: (line: string) => void;
 }
 
+interface ObservedUserSnapshot {
+  status: string;
+  osKey: string;
+  identities: Set<string>;
+}
+
+async function assertSafeOwnedPath(
+  targetPath: string,
+  expectedKind: "dir" | "file",
+  expectedUid: number,
+  options: { allowMissing?: boolean } = {},
+): Promise<boolean> {
+  let info;
+  try {
+    info = await lstat(targetPath);
+  } catch (error) {
+    if (options.allowMissing && (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
+      return false;
+    }
+    throw error;
+  }
+  if (info.isSymbolicLink()) {
+    throw new Error(`安全拒绝：本地控制面路径是符号链接 (${targetPath})。`);
+  }
+  if (expectedKind === "dir" ? !info.isDirectory() : !info.isFile()) {
+    throw new Error(`安全拒绝：本地控制面路径类型无效 (${targetPath})。`);
+  }
+  if (process.platform !== "win32" && info.uid !== expectedUid) {
+    throw new Error(`安全拒绝：路径 ${targetPath} 属主 (uid=${info.uid}) 与控制面进程 (uid=${expectedUid}) 不一致。`);
+  }
+  return true;
+}
+
 export class LocalControlServer {
   readonly paths: LocalControlPaths;
   private server: Server | null = null;
@@ -185,37 +220,62 @@ export class LocalControlServer {
   private watchDebounce: ReturnType<typeof setTimeout> | null = null;
   private readonly tokensByUid = new Map<number, TokenEntry>();
   private readonly activeSockets = new Set<Socket>();
+  private readonly observedUsers = new Map<string, ObservedUserSnapshot>();
+  private hasObservedUsers = false;
   private syncChain = Promise.resolve();
   private started = false;
+  private stopping = false;
   private readonly ownerUid: number;
   private readonly ownerGid: number;
+  private readonly processUid: number;
 
   constructor(private readonly options: LocalControlServerOptions) {
     this.paths = resolveLocalControlPaths(options.dataDir);
-    this.ownerUid = options.ownerUid ?? (typeof process.getuid === "function" ? process.getuid() : 0);
+    this.processUid = typeof process.getuid === "function" ? process.getuid() : 0;
+    this.ownerUid = options.ownerUid ?? this.processUid;
     this.ownerGid = options.ownerGid ?? (typeof process.getgid === "function" ? process.getgid() : 0);
   }
 
   async start(): Promise<void> {
     if (this.started || process.platform === "win32") return;
+    this.stopping = false;
 
     if (await probeSocketAlive(this.paths.socketPath)) {
       throw new Error(`同数据目录已有另一个 di daemon 正在监听本地控制面 (${this.paths.socketPath})。`);
     }
 
-    // 启动前清空遗留 tokensDir，避免控制面操作之前被普通用户持有的目录（防止符号链接 TOCTOU）
-    await rm(this.paths.tokensDir, { recursive: true, force: true }).catch(() => undefined);
+    const baseDir = resolve(this.options.dataDir);
+    await mkdir(baseDir, { recursive: true, mode: 0o700 });
+    await assertSafeOwnedPath(baseDir, "dir", this.processUid);
+
+    if (await assertSafeOwnedPath(this.paths.runDir, "dir", this.processUid, { allowMissing: true })) {
+      // 清空遗留 tokensDir，避免控制面操作之前被普通用户持有的目录（防止符号链接 TOCTOU）
+      await rm(this.paths.tokensDir, { recursive: true, force: true });
+    }
     await mkdir(this.paths.tokensDir, { recursive: true, mode: 0o711 });
+    await assertSafeOwnedPath(this.paths.runDir, "dir", this.processUid);
+    await assertSafeOwnedPath(this.paths.tokensDir, "dir", this.processUid);
+
     if (this.options.isolationMode === "os-user") {
-      // 确保 dataDir 可被本地用户穿越到 run/，同时锁定 config/ (0700) 与 users.json (0600)
-      await chmod(resolve(this.options.dataDir), 0o755).catch(() => undefined);
-      await chmod(join(resolve(this.options.dataDir), "config"), 0o700).catch(() => undefined);
-      await chmod(join(resolve(this.options.dataDir), "users.json"), 0o600).catch(() => undefined);
-      await chmod(this.paths.runDir, 0o711).catch(() => undefined);
-      await chmod(this.paths.tokensDir, 0o711).catch(() => undefined);
+      // 先锁定敏感子路径再开放 dataDir 仅穿越权限 (0711)，任何权限收紧失败均 fail-closed
+      const configDir = join(baseDir, "config");
+      if (await assertSafeOwnedPath(configDir, "dir", this.processUid, { allowMissing: true })) {
+        await chmod(configDir, 0o700);
+      }
+      const usersFile = join(baseDir, "users.json");
+      if (await assertSafeOwnedPath(usersFile, "file", this.processUid, { allowMissing: true })) {
+        await chmod(usersFile, 0o600);
+      }
+      const legacyHomesDir = join(baseDir, "homes");
+      if (await assertSafeOwnedPath(legacyHomesDir, "dir", this.processUid, { allowMissing: true })) {
+        await chmod(legacyHomesDir, 0o700);
+      }
+      await chmod(this.paths.runDir, 0o711);
+      await chmod(this.paths.tokensDir, 0o711);
+      await chmod(baseDir, 0o711);
     } else {
-      await chmod(this.paths.runDir, 0o700).catch(() => undefined);
-      await chmod(this.paths.tokensDir, 0o700).catch(() => undefined);
+      await chmod(this.paths.runDir, 0o700);
+      await chmod(this.paths.tokensDir, 0o700);
     }
 
     await rm(this.paths.socketPath, { force: true }).catch(() => undefined);
@@ -244,30 +304,32 @@ export class LocalControlServer {
     await chmod(
       this.paths.socketPath,
       this.options.isolationMode === "os-user" ? 0o666 : 0o600,
-    ).catch(() => undefined);
+    );
 
-    if (this.options.isolationMode === "os-user") {
-      try {
-        this.watcher = watch(resolve(this.options.dataDir), (_event, filename) => {
-          if (filename && filename !== "users.json" && !String(filename).startsWith("users.json")) return;
-          if (this.watchDebounce) clearTimeout(this.watchDebounce);
-          this.watchDebounce = setTimeout(() => {
-            this.watchDebounce = null;
-            void this.syncTokens().catch(() => undefined);
-          }, 150);
-          this.watchDebounce.unref?.();
-        });
-        this.watcher.unref?.();
-      } catch {
-        // 某些只读或特殊文件系统不支持 fs.watch，仍可通过 onProvisioned / SIGHUP 刷新
-      }
+    // 在 none 与 os-user 模式下均监听 users.json：
+    // 1) os-user 下自动签发/吊销每用户令牌；
+    // 2) 两种模式下均感知外部 CLI 执行的 user disable/unbind/merge/bind-os 并即时终止在跑 runtime/Worker。
+    try {
+      this.watcher = watch(baseDir, (_event, filename) => {
+        if (filename && filename !== "users.json" && !String(filename).startsWith("users.json")) return;
+        if (this.watchDebounce) clearTimeout(this.watchDebounce);
+        this.watchDebounce = setTimeout(() => {
+          this.watchDebounce = null;
+          void this.syncTokens().catch(() => undefined);
+        }, 150);
+        this.watchDebounce.unref?.();
+      });
+      this.watcher.unref?.();
+    } catch {
+      // 某些只读或特殊文件系统不支持 fs.watch，仍可通过 onProvisioned / SIGHUP 刷新
     }
 
     this.started = true;
   }
 
-  /** 按当前 users.json 幂等同步每用户 0600 令牌（新增签发、禁用或解绑立即吊销）。 */
+  /** 按当前 users.json 幂等同步每用户 0400 令牌并感知外部管理变更（禁用/解绑/合并即时终止 runtime）。 */
   async syncTokens(): Promise<void> {
+    if (this.stopping) return;
     this.syncChain = this.syncChain.then(() => this.syncTokensInternal()).catch((error) => {
       this.options.onLog?.(`同步本地令牌失败: ${error instanceof Error ? error.message : String(error)}`);
     });
@@ -275,6 +337,64 @@ export class LocalControlServer {
   }
 
   private async syncTokensInternal(): Promise<void> {
+    if (this.stopping) return;
+    const users = await this.options.service.identity.listUsers();
+    const identities = await this.options.service.identity.listIdentities();
+
+    const identitiesByUser = new Map<string, Set<string>>();
+    for (const item of identities) {
+      const set = identitiesByUser.get(item.userId) ?? new Set<string>();
+      set.add(`${item.platform}:${item.channelInstanceId}:${item.platformUserId}`);
+      identitiesByUser.set(item.userId, set);
+    }
+
+    const nextObserved = new Map<string, ObservedUserSnapshot>();
+    for (const user of users) {
+      const osKey = user.osUser
+        ? `${user.osUser.uid}:${user.osUser.gid}:${user.osUser.username}:${user.osUser.homeDir}:${user.osUser.managed}`
+        : "";
+      nextObserved.set(user.userId, {
+        status: user.status,
+        osKey,
+        identities: identitiesByUser.get(user.userId) ?? new Set(),
+      });
+    }
+
+    if (this.hasObservedUsers) {
+      const toTerminate = new Set<string>();
+      for (const [userId, prev] of this.observedUsers) {
+        const next = nextObserved.get(userId);
+        if (!next) {
+          toTerminate.add(userId);
+          continue;
+        }
+        if (prev.status !== "disabled" && next.status === "disabled") {
+          toTerminate.add(userId);
+          continue;
+        }
+        if (prev.osKey && prev.osKey !== next.osKey) {
+          toTerminate.add(userId);
+          continue;
+        }
+        for (const idKey of prev.identities) {
+          if (!next.identities.has(idKey)) {
+            toTerminate.add(userId);
+            break;
+          }
+        }
+      }
+      for (const userId of toTerminate) {
+        await this.options.service.admin.terminateUserRuntime(userId).catch((error) => {
+          this.options.onLog?.(`终止已变更用户 ${userId} runtime 失败: ${error instanceof Error ? error.message : String(error)}`);
+        });
+      }
+    }
+    this.observedUsers.clear();
+    for (const [userId, snap] of nextObserved) {
+      this.observedUsers.set(userId, snap);
+    }
+    this.hasObservedUsers = true;
+
     const desired = new Map<number, { uid: number; gid: number; isControlOwner: boolean; userId?: string }>();
     desired.set(this.ownerUid, {
       uid: this.ownerUid,
@@ -283,9 +403,10 @@ export class LocalControlServer {
     });
 
     if (this.options.isolationMode === "os-user") {
-      const users = await this.options.service.identity.listUsers();
       for (const user of users) {
-        if (user.status !== "active" || !user.osUser) continue;
+        // 仅为已显式绑定的真实宿主机用户 (managed: false) 签发令牌；
+        // 绝不为 di_* 托管 Worker 账号 (managed: true) 签发，彻底封堵降权 Worker 回调控制面路径。
+        if (user.status !== "active" || !user.osUser || user.osUser.managed) continue;
         if (user.osUser.uid <= 0 || user.osUser.uid === this.ownerUid) continue;
         desired.set(user.osUser.uid, {
           uid: user.osUser.uid,
@@ -391,6 +512,11 @@ export class LocalControlServer {
   }
 
   private handleConnection(socket: Socket): void {
+    if (this.activeSockets.size >= MAX_CONCURRENT_SOCKETS) {
+      sendFrame(socket, { kind: "result", ok: false, error: "本地控制面并发连接数已达上限，请稍后重试。" });
+      socket.end();
+      return;
+    }
     this.activeSockets.add(socket);
     const pendingCallbacks = new Map<string, { resolve: (value: string) => void; reject: (error: Error) => void }>();
     let handledAsk = false;
@@ -470,6 +596,7 @@ export class LocalControlServer {
               model: typeof frame.model === "string" ? frame.model : undefined,
               thinking: typeof frame.thinking === "string" ? frame.thinking : undefined,
               ephemeral: Boolean(frame.ephemeral),
+              allowAdmin: caller.isControlOwner,
               context,
             });
             sendFrame(socket, { kind: "result", ok: true, message });
@@ -492,6 +619,7 @@ export class LocalControlServer {
   }
 
   async stop(): Promise<void> {
+    this.stopping = true;
     if (this.watchDebounce) {
       clearTimeout(this.watchDebounce);
       this.watchDebounce = null;
@@ -500,6 +628,7 @@ export class LocalControlServer {
       this.watcher.close();
       this.watcher = null;
     }
+    await this.syncChain.catch(() => undefined);
     if (this.server) {
       const server = this.server;
       this.server = null;
@@ -510,6 +639,8 @@ export class LocalControlServer {
       await new Promise<void>((resolveClose) => server.close(() => resolveClose()));
     }
     this.tokensByUid.clear();
+    this.observedUsers.clear();
+    this.hasObservedUsers = false;
     await rm(this.paths.socketPath, { force: true }).catch(() => undefined);
     await rm(this.paths.tokensDir, { recursive: true, force: true }).catch(() => undefined);
     this.started = false;

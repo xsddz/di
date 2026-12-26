@@ -36,8 +36,8 @@
 ```text
 di ask [prompt]
   ├─ daemon 正在运行（检测到 {DATA_DIR}/run/control.sock）
-  │    └─ 读取本 UID 0600 令牌 → LocalControl IPC → di daemon → CoreService.executeAsk()
-  │         └─ os-user 模式下自动路由至目标 UID 的降权 di _worker + GlobalProviderProxy
+  │    └─ 读取本 UID 0400 令牌（位于 0711 控制面属主目录内）→ LocalControl IPC → di daemon → CoreService.executeAsk()
+  │         └─ os-user 模式下自动路由至目标 UID 的降权 di _worker + GlobalProviderProxy（非控制面属主禁止 /admin）
   └─ daemon 未运行
        ├─ isolation.mode = "none" → 进程内组装 PiService → CoreService.executeAsk()
        └─ isolation.mode = "os-user" → 非 root 提示先启动 daemon（禁止绕过隔离直接读取全局 auth.json）

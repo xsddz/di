@@ -275,9 +275,18 @@ case ":${PATH}:" in
 esac
 
 if [ "$WAS_INSTALLED" = "1" ] && [ "$RUN_SETUP" = "auto" ]; then
-  if [ -f "/etc/systemd/system/di.service" ] || { [ -n "${HOME:-}" ] && { [ -f "${HOME}/.config/systemd/user/di.service" ] || [ -f "${HOME}/Library/LaunchAgents/local.di.daemon.plist" ]; }; }; then
+  USER_SYSTEMD_UNIT="${XDG_CONFIG_HOME:-${HOME:-}/.config}/systemd/user/di.service"
+  HAS_SYSTEM_UNIT=0
+  [ -f "/etc/systemd/system/di.service" ] && HAS_SYSTEM_UNIT=1
+  if [ "$HAS_SYSTEM_UNIT" = "1" ] || { [ -n "${HOME:-}" ] && { [ -f "$USER_SYSTEMD_UNIT" ] || [ -f "${HOME}/Library/LaunchAgents/local.di.daemon.plist" ]; }; }; then
     log "检测到已安装的 DI 后台服务，正在自动重启以加载新版本…"
-    if RESTART_ERR="$("$FINAL_BIN" service restart 2>&1)"; then
+    if [ "$HAS_SYSTEM_UNIT" = "1" ] && [ "$(id -u)" != "0" ] && command -v sudo >/dev/null 2>&1 && [ -r "/dev/tty" ]; then
+      if sudo "$FINAL_BIN" service restart </dev/tty; then
+        log "后台服务已重启完成。"
+      else
+        warn "自动重启后台服务失败，请手动执行：sudo ${FINAL_BIN} service restart"
+      fi
+    elif RESTART_ERR="$("$FINAL_BIN" service restart 2>&1)"; then
       log "后台服务已重启完成。"
     else
       warn "自动重启后台服务失败：${RESTART_ERR}"

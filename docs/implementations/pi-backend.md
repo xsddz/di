@@ -37,9 +37,11 @@ createAgentSessionRuntime()
 
 - `cwd` 为用户 `workspace/`，`agentDir` 为用户 `.pi/agent/`；
 - Session 目录按 `user + ConversationScope` 隔离（默认 Scope 兼容旧目录，`direct`/`group`/`thread` 使用哈希子目录）；
-- 同名 `read`/`edit`/`write` 用户 Home 边界工具（含仅读前 64 字节精准 MIME 探测，避免 `"BM"` 文本误判为 BMP）和 `deliver_file` 通过 `customTools` 注入；
+- 同名 `read`/`edit`/`write` 用户 Home 边界工具（自动将 `~/` 展开到当前用户 `homeDir`、仅读前 64 字节精准 MIME 探测）和 `deliver_file` 通过 `customTools` 注入；
+- 内置渐进式使用指南技能 `di-guide`（`infrastructure/pi/agent/di-guide-skill.ts`）原子同步到 `<userHome>/.cache/di/skills/di-guide/SKILL.md` 并经 `additionalSkillPaths` 注入，不污染 `~/.pi/agent/` 且允许用户同名覆盖；
+- `entryConfigVersion()` 对全局配置及 `AGENTS.md` / `SYSTEM.md` / `APPEND_SYSTEM.md` 计算 stat 指纹，文件修改后下一轮自动感知刷新（内存/ephemeral 会话原地 `reload()` 不丢上下文）；
 - 内置工具集合遵循 `pi 1.10.0`：`settingsManager.getDefaultTools()` 支持 `+name` / `-name` 增量修饰符；
-- **凭据安全边界（`PiCredentialStore`）**：用户凭据优先、全局凭据兜底；用户覆写某供应商 `baseUrl` 时严禁回落到全局凭据（防止 `none` 模式下经 `/provider edit` 外泄全局 Key）；全局 OAuth 刷新绝不写入用户 `auth.json`；每路径写链串行原子落盘。
+- **凭据安全边界（`PiCredentialStore`）**：用户凭据优先、全局凭据兜底；用户覆写某供应商 `baseUrl` 时严禁回落到全局凭据（防止 `none` 模式下经 `/provider edit` 外泄全局 Key）；用户未写 `baseUrl` 的配置合并时保留全局/代理 `baseUrl`；全局 OAuth 刷新支持 `none` 与 `os-user` 双模式且绝不写入用户 `auth.json`；每路径写链串行原子落盘。
 
 ---
 

@@ -135,8 +135,30 @@ function localDate(date: Date): string {
 }
 
 const IMPORT_CONFIRM_TTL_MS = 10 * 60 * 1000;
-const SCOPED_FILTER_TTL_MS = 30 * 60 * 1000;
+const SCOPED_FILTER_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_PENDING_ENTRIES = 1_000;
+
+function resolveByIndexOrPrefix<T>(
+  items: readonly T[],
+  reference: string,
+  getId: (item: T) => string,
+  label: string,
+): T {
+  if (/^\d+$/.test(reference)) {
+    const idx = Number(reference) - 1;
+    const item = items[idx];
+    if (!item) throw new Error(`${label}序号超出范围: ${reference}`);
+    return item;
+  }
+  const exact = items.find((item) => getId(item) === reference);
+  if (exact) return exact;
+  const prefixed = items.filter((item) => getId(item).startsWith(reference));
+  if (prefixed.length === 1) return prefixed[0]!;
+  if (prefixed.length > 1) {
+    throw new Error(`${label}前缀 “${reference}” 匹配到 ${prefixed.length} 项，请提供更完整的 ID 或使用序号。`);
+  }
+  throw new Error(`${label}不存在或序号超出范围: ${reference}`);
+}
 
 /** 为面向用户的 /help 卡片提炼单行资源简介，避免把长段 AI 触发指令整段塞进命令列表。 */
 function summarizeResourceDescription(
@@ -754,28 +776,32 @@ export class CommandService {
       let subtitle: string;
       if (entry.configured && !entry.configured.builtInOverride) {
         subtitle = `${entry.configured.models.length} 模型 · ${authed ? "已认证" : "未认证"}`;
-        actions.push({
-          label: "删除",
-          action: "provider.remove.inline",
-          value: id,
-          style: "danger",
-          confirm: {
-            title: "确认删除供应商",
-            text: `删除自定义供应商 ${id}？（个人凭据不受影响）`,
-          },
-        });
+        if (this.provider.capabilities.customProviders) {
+          actions.push({
+            label: "删除",
+            action: "provider.remove.inline",
+            value: id,
+            style: "danger",
+            confirm: {
+              title: "确认删除供应商",
+              text: `删除自定义供应商 ${id}？（个人凭据不受影响）`,
+            },
+          });
+        }
       } else if (entry.configured?.builtInOverride) {
         subtitle = `自定义地址 · ${authed ? "已认证" : "未认证"}`;
-        actions.push({
-          label: "重置",
-          action: "provider.reset.inline",
-          value: id,
-          style: "default",
-          confirm: {
-            title: "确认重置供应商",
-            text: `清除 ${id} 的自定义地址覆盖并恢复默认配置？`,
-          },
-        });
+        if (this.provider.capabilities.builtInOverrides) {
+          actions.push({
+            label: "重置",
+            action: "provider.reset.inline",
+            value: id,
+            style: "default",
+            confirm: {
+              title: "确认重置供应商",
+              text: `清除 ${id} 的自定义地址覆盖并恢复默认配置？`,
+            },
+          });
+        }
       } else {
         const authKind = entry.stored?.type === "oauth" ? "OAuth" : "API Key";
         subtitle = `${authKind} · 已认证`;
@@ -969,7 +995,24 @@ export class CommandService {
     }
     if (subcommand === "cancel") {
       const token = rest[0];
-      return { title: "供应商配置", text: token && this.provider.cancel(ctx.user.userId, token) ? "已取消。" : "请求不存在或已过期。" };
+      const cancelled = token ? await this.provider.cancel(ctx.user.userId, token) : false;
+      return {
+        title: cancelled ? "供应商配置 · 已取消" : "供应商配置",
+        text: cancelled ? "已取消。" : "请求不存在或已过期。",
+        ...(token
+          ? {
+              interaction: {
+                type: "confirmation" as const,
+                confirmAction: "provider.save",
+                cancelAction: "provider.cancel",
+                token,
+                confirmLabel: "保存配置",
+                cancelLabel: cancelled ? "已取消" : "已失效",
+                disabled: true,
+              },
+            }
+          : {}),
+      };
     }
     if (subcommand === "auth") return this.handleProviderAuth(ctx, rest.join(" "));
     if (subcommand === "logout") return this.handleProviderLogout(ctx, rest.join(" "));
@@ -981,18 +1024,35 @@ export class CommandService {
       const confirmed = rest[1] === "--confirm";
       if (!providerId) return { title: "供应商管理", text: "用法：`/provider reset <供应商 ID>`" };
       const current = await this.provider.get(ctx.user.userId, providerId);
-      if (!current) throw new Error(`供应商用户覆盖不存在: ${providerId}`);
+      if (!current) {
+        if (confirmed) {
+          return {
+            title: "供应商已重置",
+            text: `${providerId} 当前没有用户级覆盖（已恢复默认配置）。`,
+            interaction: {
+              type: "confirmation",
+              confirmAction: "provider.reset.confirm",
+              cancelAction: "provider.reset.cancel",
+              token: providerId,
+              confirmLabel: "已重置",
+              cancelLabel: "取消",
+              disabled: true,
+            },
+          };
+        }
+        throw new Error(`供应商用户覆盖不存在: ${providerId}`);
+      }
       if (!current.builtInOverride) throw new Error("自定义供应商不能 reset；请使用 /provider remove。");
       if (!confirmed) {
         return {
           title: "确认重置供应商",
           text: [
             `- Provider：\`${providerId}\``,
-            "将删除用户级 Base URL 覆盖并恢复 pi 内置配置，个人凭据不受影响。",
+            "将删除用户级 Base URL 覆盖并恢复内置默认配置，个人凭据不受影响。",
           ].join("\n"),
           fallbackText: [
             `确认重置供应商：${providerId}`,
-            "将删除用户级 Base URL 覆盖并恢复 pi 内置配置。",
+            "将删除用户级 Base URL 覆盖并恢复内置默认配置。",
             `确认后发送：/provider reset ${providerId} --confirm`,
           ].join("\n"),
           interaction: {
@@ -1003,13 +1063,25 @@ export class CommandService {
             confirmLabel: "确认重置",
             cancelLabel: "取消",
             confirmTitle: "确认重置供应商",
-            confirmText: `确认删除 ${providerId} 的用户级覆盖并恢复 pi 内置配置？`,
+            confirmText: `确认删除 ${providerId} 的用户级覆盖并恢复内置默认配置？`,
           },
         };
       }
       await this.provider.reset(ctx.user.userId, providerId);
       await ctx.chat.invalidate();
-      return { title: "供应商已重置", text: `${providerId} 已恢复 pi 内置配置；用户认证未删除。` };
+      return {
+        title: "供应商已重置",
+        text: `${providerId} 已恢复内置默认配置；用户认证未删除。`,
+        interaction: {
+          type: "confirmation",
+          confirmAction: "provider.reset.confirm",
+          cancelAction: "provider.reset.cancel",
+          token: providerId,
+          confirmLabel: "已重置",
+          cancelLabel: "取消",
+          disabled: true,
+        },
+      };
     }
     if (subcommand === "remove") {
       if (!this.provider.capabilities.customProviders) {
@@ -1019,7 +1091,24 @@ export class CommandService {
       const confirmed = rest[1] === "--confirm";
       if (!providerId) return { title: "供应商管理", text: "用法：`/provider remove <供应商 ID>`" };
       const current = await this.provider.get(ctx.user.userId, providerId);
-      if (!current) throw new Error(`供应商不存在: ${providerId}`);
+      if (!current) {
+        if (confirmed) {
+          return {
+            title: "供应商已删除",
+            text: `${providerId} 已不存在。`,
+            interaction: {
+              type: "confirmation",
+              confirmAction: "provider.remove.confirm",
+              cancelAction: "provider.remove.cancel",
+              token: providerId,
+              confirmLabel: "已删除",
+              cancelLabel: "取消",
+              disabled: true,
+            },
+          };
+        }
+        throw new Error(`供应商不存在: ${providerId}`);
+      }
       if (!confirmed) {
         return {
           title: "确认删除供应商",
@@ -1046,7 +1135,19 @@ export class CommandService {
       }
       await this.provider.remove(ctx.user.userId, providerId);
       await ctx.chat.invalidate();
-      return { title: "供应商已删除", text: providerId };
+      return {
+        title: "供应商已删除",
+        text: providerId,
+        interaction: {
+          type: "confirmation",
+          confirmAction: "provider.remove.confirm",
+          cancelAction: "provider.remove.cancel",
+          token: providerId,
+          confirmLabel: "已删除",
+          cancelLabel: "取消",
+          disabled: true,
+        },
+      };
     }
     if (subcommand === "add" || subcommand === "edit") {
       if (!this.provider.capabilities.customProviders && !this.provider.capabilities.builtInOverrides) {
@@ -1396,8 +1497,19 @@ export class CommandService {
         text: "为避免在群聊中泄露授权链接、设备码或凭据，请在机器人单聊中执行 `/provider` 或 `/login` 完成认证。",
       };
     }
+    const supportedAuth = new Set(ctx.chat.capabilities.authentication);
+    const supportsOAuth = supportedAuth.has("oauth") || supportedAuth.has("device_code");
+    const supportsApiKey = supportedAuth.has("api_key");
+    if (!supportsOAuth && !supportsApiKey) {
+      return {
+        title: "能力不支持",
+        text: `当前 Agent Backend（${ctx.chat.backendId}）不支持交互式供应商认证。`,
+      };
+    }
     const providerRef = providerValue.trim().toLowerCase();
-    const methods = await ctx.chat.listLoginMethods();
+    const methods = (await ctx.chat.listLoginMethods()).filter(
+      (item) => (item.type === "oauth" && supportsOAuth) || (item.type === "api_key" && supportsApiKey),
+    );
     if (!providerRef) {
       const providers = new Map<string, typeof methods>();
       for (const method of methods) {
@@ -1440,7 +1552,7 @@ export class CommandService {
     if (!method) {
       return {
         title: `${selected[0]!.providerName} 登录`,
-        text: "该供应商的认证由环境变量、云凭据或外部配置提供，pi 没有可交互执行的登录步骤。",
+        text: "该供应商的认证由环境变量、云凭据或外部配置提供，当前后端没有可交互执行的登录步骤。",
       };
     }
     if (method.type === "oauth" && !ctx.requestContext?.onProgress) {
@@ -1517,19 +1629,36 @@ export class CommandService {
     const selected = credentials.find((item, index) =>
       item.providerId.toLowerCase() === providerId || (/^\d+$/.test(providerId) && index === Number(providerId) - 1),
     );
-    if (!selected) throw new Error(`没有已保存的供应商用户凭据：${providerId}`);
+    if (!selected) {
+      if (confirmed) {
+        return {
+          title: "已退出登录",
+          text: `没有已保存的 ${providerId} 用户凭据（可能已退出）。`,
+          interaction: {
+            type: "confirmation",
+            confirmAction: "provider.logout.confirm",
+            cancelAction: "provider.logout.cancel",
+            token: providerId,
+            confirmLabel: "已退出",
+            cancelLabel: "取消",
+            disabled: true,
+          },
+        };
+      }
+      throw new Error(`没有已保存的供应商用户凭据：${providerId}`);
+    }
     if (!confirmed) {
       return {
         title: "确认退出登录",
         text: [
           `供应商：${selected.providerName}（${selected.providerId}）`,
           selected.type === "oauth" ? "将删除已保存的 OAuth 凭据。" : "将删除已保存的 API Key。",
-          "环境变量和 models.json 中的配置不会改变。",
+          "环境变量和供应商配置文件中的配置不会改变。",
         ].join("\n"),
         fallbackText: [
           `确认退出 ${selected.providerName}：`,
           `发送 /provider logout ${selected.providerId} --confirm`,
-          "环境变量和 models.json 中的配置不会改变。",
+          "环境变量和供应商配置文件中的配置不会改变。",
         ].join("\n"),
         interaction: {
           type: "confirmation",
@@ -1548,7 +1677,16 @@ export class CommandService {
       title: "已退出登录",
       text: removed.type === "oauth"
         ? `已删除 ${removed.providerName} 的 OAuth 凭据。`
-        : `已删除 ${removed.providerName} 保存的 API Key。环境变量和 models.json 中的配置未改变。`,
+        : `已删除 ${removed.providerName} 保存的 API Key。环境变量和供应商配置文件中的配置未改变。`,
+      interaction: {
+        type: "confirmation",
+        confirmAction: "provider.logout.confirm",
+        cancelAction: "provider.logout.cancel",
+        token: selected.providerId,
+        confirmLabel: "已退出",
+        cancelLabel: "取消",
+        disabled: true,
+      },
     };
   }
 
@@ -1669,10 +1807,7 @@ export class CommandService {
     }));
     const arg = ctx.args.trim();
     if (arg) {
-      const selected = /^\d+$/.test(arg)
-        ? points[Number(arg) - 1]
-        : points.find((point) => point.entryId === arg || point.entryId.startsWith(arg));
-      if (!selected) throw new Error(`分叉位置不存在或序号超出范围: ${arg}`);
+      const selected = resolveByIndexOrPrefix(points, arg, (point) => point.entryId, "分叉位置");
       let forked;
       try {
         forked = await ctx.chat.forkSession(selected.entryId);
@@ -1735,10 +1870,7 @@ export class CommandService {
     const arg = ctx.args.trim();
     if (arg) {
       const [reference, mode = "ask"] = arg.split(/\s+/, 2);
-      const selected = /^\d+$/.test(reference)
-        ? points[Number(reference) - 1]
-        : points.find((point) => point.entryId === reference || point.entryId.startsWith(reference));
-      if (!selected) throw new Error(`对话节点不存在或序号超出范围: ${reference}`);
+      const selected = resolveByIndexOrPrefix(points, reference!, (point) => point.entryId, "对话节点");
       if (selected.current) return { title: "对话历史节点", text: "当前已经位于该节点。" };
       if (mode === "ask") {
         const skipPrompt = await ctx.chat.getBranchSummarySkipPrompt();
@@ -1877,9 +2009,18 @@ export class CommandService {
         text: `当前 Agent Backend（${this.chat.id}）仅支持导出：${allowedFormats.map((f) => `.${f}`).join("、")}。`,
       };
     }
+    let resolvedOutput: { path: string; relativePath: string };
+    try {
+      resolvedOutput = await ctx.userSpace.resolveWorkspaceOutputPath(ctx.user.userId, outputPath);
+    } catch (error) {
+      return {
+        title: "导出会话失败",
+        text: error instanceof Error ? error.message : String(error),
+      };
+    }
     let result;
     try {
-      result = await ctx.chat.exportSession(outputPath, format);
+      result = await ctx.chat.exportSession(resolvedOutput.relativePath, format);
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       if (/还没有可导出的对话内容|尚未完成首轮对话|不支持导出 HTML/.test(msg)) {
@@ -1988,6 +2129,55 @@ export class CommandService {
     };
   }
 
+  /** 结构化交互 `session.import.select` 专用入口，避免通过字符串拼接触发 `--confirm` 标志注入。 */
+  async promptImportSelection(
+    user: UserRecord,
+    relativePath: string,
+    conversationScope?: ConversationScope,
+    preferredDefaultModel?: string,
+  ): Promise<CommandResult> {
+    if (!this.supportsCommand("import")) {
+      return { title: "能力不支持", text: `当前 Agent Backend（${this.chat.id}）不支持导入会话。` };
+    }
+    const cleanPath = relativePath.trim();
+    if (!cleanPath || /[\r\n\0]/.test(cleanPath)) {
+      return { title: "导入会话", text: "导入文件路径无效。" };
+    }
+    if (!cleanPath.toLowerCase().endsWith(".jsonl")) {
+      return { title: "导入会话", text: "只能导入 `.jsonl` 格式的会话文件。" };
+    }
+    let input;
+    try {
+      input = await this.userSpace.readWorkspaceFile(user.userId, cleanPath);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (/找不到文件/.test(msg)) {
+        return { title: "导入会话", text: msg };
+      }
+      throw error;
+    }
+    const token = this.createPendingImport(user.userId, input.relativePath);
+    return {
+      title: "确认导入会话",
+      text: `\`${input.relativePath}\` · ${fileSize(input.size)}（将替换当前活动会话）`,
+      fallbackText: [
+        `确认导入会话：${input.relativePath} (${fileSize(input.size)})`,
+        "导入会替换当前活动会话。确认后发送：",
+        `/import ${input.relativePath} --confirm`,
+      ].join("\n"),
+      interaction: {
+        type: "confirmation",
+        confirmAction: "session.import.confirm",
+        cancelAction: "session.import.cancel",
+        token,
+        confirmLabel: "确认导入",
+        cancelLabel: "取消",
+        confirmTitle: "确认导入会话",
+        confirmText: `导入 ${input.relativePath} 将替换当前活动会话，确认继续？`,
+      },
+    };
+  }
+
   private async handleImportCommand(ctx: CommandContext): Promise<CommandResult> {
     const rawArg = ctx.args.trim();
     const confirmMatch = rawArg.match(/^(.*?)\s+--confirm$/);
@@ -1996,9 +2186,7 @@ export class CommandService {
     if (!relativePath) {
       let jsonlFiles: Array<{ relativePath: string; size: number; modified: Date }> = [];
       try {
-        jsonlFiles = (await ctx.userSpace.listWorkspaceFiles(ctx.user.userId))
-          .filter((file) => file.relativePath.toLowerCase().endsWith(".jsonl"))
-          .slice(0, 100);
+        jsonlFiles = (await ctx.userSpace.listWorkspaceFiles(ctx.user.userId, { suffix: ".jsonl" })).slice(0, 100);
       } catch {
         jsonlFiles = [];
       }
@@ -2085,10 +2273,7 @@ export class CommandService {
     }));
     const arg = ctx.args.trim();
     if (arg) {
-      const selected = /^\d+$/.test(arg)
-        ? sessions[Number(arg) - 1]
-        : sessions.find((session) => session.id === arg || session.id.startsWith(arg));
-      if (!selected) throw new Error(`会话不存在或序号超出范围: ${arg}`);
+      const selected = resolveByIndexOrPrefix(sessions, arg, (session) => session.id, "会话");
       if (selected.current) {
         return { title: "历史会话", text: `当前已经位于会话「${sessionTitle(selected)}」。` };
       }

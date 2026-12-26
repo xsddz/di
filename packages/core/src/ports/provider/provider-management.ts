@@ -64,7 +64,7 @@ export interface ProviderManagement {
   prepareAuto(userId: string, operation: "add" | "edit", providerId: string, baseUrl: string, requestedModelIds: string[]): Promise<ProviderDraft | ProviderProtocolChoice>;
   chooseProtocol(userId: string, token: string, protocol: string): Promise<ProviderDraft>;
   commit(userId: string, token: string): Promise<ProviderInfo>;
-  cancel(userId: string, token: string): boolean;
+  cancel(userId: string, token: string): Promise<boolean>;
   remove(userId: string, providerId: string): Promise<boolean>;
   /** 删除 pi 内置供应商的用户级覆盖；自定义供应商必须使用 remove。 */
   reset(userId: string, providerId: string): Promise<boolean>;

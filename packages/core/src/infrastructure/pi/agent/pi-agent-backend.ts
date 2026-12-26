@@ -23,7 +23,6 @@ import {
   type Api,
   type CompactionResult,
   type CreateAgentSessionRuntimeFactory,
-  type ImageContent,
   type Model,
   type SessionEntry,
   type SessionInfo,
@@ -52,6 +51,7 @@ import type {
   AbortResult,
   BackendAuthEvent,
   BackendAuthPrompt,
+  BackendImageInput,
   ChatProgressMeta,
   ChatReply,
   CompactResultInfo,
@@ -394,7 +394,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
     if (current) {
       const existing = this.runtimeBindings.get(key);
       if (existing) {
-        if (preferredDefaultModel !== undefined) existing.preferredDefaultModel = preferredDefaultModel;
+        if ("preferredDefaultModel" in input) existing.preferredDefaultModel = preferredDefaultModel;
         if (freshSession !== undefined) existing.freshSession = freshSession;
       }
       return current;
@@ -525,8 +525,8 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
   }
 
   private runtimeFactory(runtimeKey: string): CreateAgentSessionRuntimeFactory {
-    const { userId, preferredDefaultModel } = this.binding(runtimeKey);
     return async ({ cwd, sessionManager, sessionStartEvent }) => {
+      const { userId, preferredDefaultModel } = this.binding(runtimeKey);
       const agentDir = this.userSpace.agentDir(userId);
       const settingsManager = SettingsManager.create(cwd, agentDir);
       const modelRuntime = await this.configService.createModelRuntime(userId);
@@ -586,7 +586,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
     };
   }
 
-  private async entryConfigVersion(userId: string): Promise<string> {
+  private async entryConfigParts(userId: string): Promise<{ globalVersion: string; promptVersion: string; full: string }> {
     const globalVersion = await this.configService.getGlobalConfigVersion();
     const agentDir = this.userSpace.agentDir(userId);
     const workspaceDir = this.userSpace.workspace(userId);
@@ -606,7 +606,12 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
         }
       }),
     );
-    return `${globalVersion}|${stamps.join("|")}`;
+    const promptVersion = stamps.join("|");
+    return { globalVersion, promptVersion, full: `${globalVersion}|${promptVersion}` };
+  }
+
+  private async entryConfigVersion(userId: string): Promise<string> {
+    return (await this.entryConfigParts(userId)).full;
   }
 
   private activeSessionPointerPath(runtimeKey: string): string {
@@ -702,12 +707,20 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
     this.startSweeper();
     const cached = this.cache.get(runtimeKey);
     if (cached) {
-      const currentVersion = await this.entryConfigVersion(this.binding(runtimeKey).userId);
-      if (cached.globalConfigVersion === currentVersion || this.session(cached).isStreaming) {
+      const version = await this.entryConfigParts(this.binding(runtimeKey).userId);
+      if (cached.globalConfigVersion === version.full || this.session(cached).isStreaming) {
         cached.lastAccess = Date.now();
         return cached;
       }
       const previousSessionFile = this.session(cached).sessionFile;
+      const prevGlobalPrefix = `${version.globalVersion}|`;
+      // 内存/ephemeral 会话下仅提示词文件变更时原地 reload，避免销毁重建丢失内存对话历史
+      if (!previousSessionFile && cached.globalConfigVersion.startsWith(prevGlobalPrefix)) {
+        await this.session(cached).reload();
+        cached.globalConfigVersion = version.full;
+        cached.lastAccess = Date.now();
+        return cached;
+      }
       this.cache.delete(runtimeKey);
       await cached.runtime.dispose();
       const refreshed = await this.createEntry(runtimeKey, previousSessionFile);
@@ -774,7 +787,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
     userId: string,
     text: string,
     onProgress?: (text: string, meta?: ChatProgressMeta) => Promise<void>,
-    images?: ImageContent[],
+    images?: BackendImageInput[],
     expandPromptTemplates = false,
   ): Promise<ChatReply> {
     return this.enqueueForUser(userId, async (generation) => {
@@ -808,6 +821,10 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
             .catch(() => undefined);
         };
         unsubscribe = session.subscribe((event) => {
+          if (event.type === "message_start" && event.message.role === "assistant") {
+            latestText = "";
+            return;
+          }
           if (event.type === "tool_execution_start") {
             const hint = summarizeToolCallArgs(event.toolName, event.args);
             const body = latestText || `正在执行 \`${event.toolName}\`${hint ? `（${hint}）` : ""}…`;
@@ -1330,9 +1347,12 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
     prompt: (request: BackendAuthPrompt) => Promise<string>,
     notify: (event: BackendAuthEvent) => Promise<void>,
   ): Promise<LoginMethodInfo> {
-    return this.enqueueForUser(userId, async () => {
+    return this.enqueueForUser(userId, async (generation) => {
       await this.userSpace.ensureHome(this.actualUserId(userId));
       const runtime = await this.configService.createModelRuntime(this.actualUserId(userId));
+      if ((this.queueGenerations.get(userId) ?? 0) !== generation || this.abortedOperations.delete(userId)) {
+        throw backendError("operation.aborted", "已取消认证。");
+      }
       const provider = runtime.getProvider(providerId);
       if (!provider) throw backendError("model.not_found", `供应商不存在：${providerId}`);
       const supported = type === "oauth" ? provider.auth.oauth : provider.auth.apiKey?.login;
@@ -2036,6 +2056,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
   /** 重载当前用户的 pi 资源，不重启共享 daemon */
   async reload(userId: string): Promise<void> {
     await this.enqueueForUser(userId, async () => {
+      await ensureBuiltinDiGuideSkill(this.userSpace.home(this.actualUserId(userId))).catch(() => undefined);
       const entry = await this.getEntry(userId);
       await this.session(entry).reload();
       entry.lastAccess = Date.now();

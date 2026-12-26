@@ -80,7 +80,7 @@ export class PiService extends CoreService {
         idleWorkerTimeoutMs: iso.idleWorkerTimeoutMs,
         onWorkerLog: iso.onWorkerLog,
       });
-      userSpace.setHomeResolver((userId) => isolatedBackend.getKnownHomeDir(userId));
+      userSpace.setHomeResolver((userId) => isolatedBackend.getKnownHomeDir(userId) ?? identity.getCachedOsHomeDir(userId));
       userSpace.setDriver(isolatedBackend);
       backend = isolatedBackend;
       provider = isolatedBackend.asProviderManagement();

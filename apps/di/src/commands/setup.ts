@@ -626,12 +626,24 @@ export async function runSetupWizard(
   if (options.isolationMode === "os-user" && platform !== "linux") {
     throw new Error(`Linux 系统用户隔离模式 (os-user) 仅支持 Linux，当前系统为 ${platform}。`);
   }
-  let isolationMode: IsolationMode = options.isolationMode ?? "none";
+  const savedOrEnvDir = env.PI_SERVICE_DATA_DIR?.trim() || readSavedDefaultDataDir(env);
+  const probeConfigDir = options.dataDir ?? savedOrEnvDir;
+  let existingIsolationMode: IsolationMode | undefined;
+  if (probeConfigDir) {
+    try {
+      const existingCfg = await loadServiceConfig({ dataDir: probeConfigDir }, env);
+      existingIsolationMode = existingCfg.isolation.mode;
+    } catch {
+      // 尚未初始化或暂不可读时沿用默认推断
+    }
+  }
+  let isolationMode: IsolationMode = options.isolationMode ?? existingIsolationMode ?? "none";
   if (options.isolationMode === undefined && platform === "linux") {
     const isRootUser = typeof process.getuid === "function" && process.getuid() === 0;
+    const defaultIso: IsolationMode = existingIsolationMode ?? (isRootUser ? "os-user" : "none");
     isolationMode = (await prompter.select({
       title: "隔离模式 (isolation)",
-      defaultValue: isRootUser ? "os-user" : "none",
+      defaultValue: defaultIso,
       options: [
         {
           value: "os-user",
@@ -649,7 +661,6 @@ export async function runSetupWizard(
     })) as IsolationMode;
   }
 
-  const savedOrEnvDir = env.PI_SERVICE_DATA_DIR?.trim() || readSavedDefaultDataDir(env);
   const suggestedDir = options.dataDir
     ? options.dataDir
     : (savedOrEnvDir || (isolationMode === "os-user" && platform === "linux" ? "/var/lib/di" : recommendedDefaultDataDir(env)));
@@ -743,6 +754,17 @@ export async function runSetupWizard(
   // Step 3: Feishu bot
   prompter.log(ui.step(3, 5, "飞书机器人"));
   const feishuConfigured = await configureFeishuStep(prompter, dataDir, probeFeishu, env);
+  let hasTemplateEnabled = false;
+  if (feishuConfigured) {
+    try {
+      const cfg = await loadServiceConfig({ dataDir }, env);
+      hasTemplateEnabled = Object.values(cfg.channels.feishu.instances).some(
+        (inst) => inst.enabled && Boolean(inst.templateDir?.trim()),
+      );
+    } catch {
+      // ignore
+    }
+  }
   prompter.log("");
 
   // Step 4: Doctor + optional live model test
@@ -830,7 +852,8 @@ export async function runSetupWizard(
   prompter.log(ui.title(serviceActive === false ? "配置已保存（后台服务需排查）" : "配置完成！"));
   if (feishuConfigured && serviceActive !== false) {
     if (serviceInstalled) {
-      prompter.log(`下一步：打开飞书，私聊机器人发送 ${ui.accent("/init <账号名>")}（例如 ${ui.accent("/init alice")}）即可开始对话；发送 ${ui.accent("/soul")} 可定制人格与记忆。`);
+      const soulSuffix = hasTemplateEnabled ? `；发送 ${ui.accent("/soul")} 可定制人格与记忆` : "";
+      prompter.log(`下一步：打开飞书，私聊机器人发送 ${ui.accent("/init <账号名>")}（例如 ${ui.accent("/init alice")}）即可开始对话${soulSuffix}。`);
     } else {
       prompter.log(`下一步：运行 ${ui.accent("di daemon")}（或 ${ui.accent("di service install")}）启动服务后，再打开飞书私聊机器人发送 ${ui.accent("/init <账号名>")}。`);
     }

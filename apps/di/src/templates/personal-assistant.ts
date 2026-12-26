@@ -6,8 +6,8 @@
  * - 绝不触碰 APPEND_SYSTEM.md，与管理员实例级 systemPrompt 托管机制彻底解耦；
  * - 仅写入尚不存在的目标文件（flag: "wx"），保护管理员与用户的手工定制不被覆盖。
  */
-import { chmod, mkdir, writeFile } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { chmod, lstat, mkdir, writeFile } from "node:fs/promises";
+import { resolve, sep } from "node:path";
 
 export const PERSONAL_ASSISTANT_PRESET = "personal-assistant" as const;
 export const SUPPORTED_TEMPLATE_PRESETS = [PERSONAL_ASSISTANT_PRESET] as const;
@@ -128,7 +128,7 @@ description: 整理、去重并压缩长期记忆文件。当用户要求清理�
 4. 完成后简明汇报：删除/合并了多少条、归档了哪些内容、当前行数。
 `;
 
-const SOUL_MEMORY_EXTENSION_JS = `import { readFileSync } from "node:fs";
+const SOUL_MEMORY_EXTENSION_JS = `import { closeSync, fstatSync, openSync, readSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -142,16 +142,45 @@ const SOURCES = [
   { file: "MEMORY.md", tag: "long_term_memory", maxChars: 6000 },
 ];
 
+function safeSliceUtf16(text, maxChars) {
+  if (text.length <= maxChars) return text;
+  let end = maxChars;
+  const lastCode = text.charCodeAt(end - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    end -= 1;
+  }
+  return text.slice(0, end);
+}
+
 function readTrimmed(filePath, maxChars) {
-  let raw;
+  const maxBytes = maxChars * 4 + 4096;
+  let fd;
+  let raw = "";
+  let truncatedByBytes = false;
   try {
-    raw = readFileSync(filePath, "utf8").trim();
+    fd = openSync(filePath, "r");
+    const info = fstatSync(fd);
+    if (!info.isFile()) return "";
+    const buf = Buffer.allocUnsafe(Math.min(info.size, maxBytes + 1));
+    if (buf.length === 0) return "";
+    let total = 0;
+    while (total < buf.length) {
+      const n = readSync(fd, buf, total, buf.length - total, null);
+      if (n <= 0) break;
+      total += n;
+    }
+    truncatedByBytes = total > maxBytes || info.size > maxBytes;
+    raw = buf.subarray(0, Math.min(total, maxBytes)).toString("utf8").trim();
   } catch {
     return "";
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch { /* ignore */ }
+    }
   }
   if (!raw) return "";
-  if (raw.length <= maxChars) return raw;
-  return raw.slice(0, maxChars).trimEnd() + "\\n\\n[...truncated; read full file if needed]";
+  if (!truncatedByBytes && raw.length <= maxChars) return raw;
+  return safeSliceUtf16(raw, maxChars).trimEnd() + "\\n\\n[...truncated; read full file if needed]";
 }
 
 export default function soulMemoryExtension(pi) {
@@ -201,24 +230,60 @@ export interface MaterializedTemplatePreset {
   skipped: string[];
 }
 
+const TEMPLATE_PRESET_REGISTRY: Readonly<Record<TemplatePresetName, Readonly<Record<string, string>>>> = {
+  [PERSONAL_ASSISTANT_PRESET]: PERSONAL_ASSISTANT_TEMPLATE_FILES,
+};
+
+async function ensureSafePrivateDir(rootDir: string, segments: string[]): Promise<string> {
+  let current = resolve(rootDir);
+  await mkdir(current, { recursive: true, mode: 0o700 });
+  const rootInfo = await lstat(current);
+  if (rootInfo.isSymbolicLink() || !rootInfo.isDirectory()) {
+    throw new Error(`模板根目录无效或包含符号链接: ${current}`);
+  }
+  for (const segment of segments) {
+    const next = resolve(current, segment);
+    if (next !== current && !next.startsWith(current + sep)) {
+      throw new Error(`模板路径越界: ${segment}`);
+    }
+    try {
+      const info = await lstat(next);
+      if (info.isSymbolicLink() || !info.isDirectory()) {
+        throw new Error(`模板子目录包含符号链接或非目录: ${next}`);
+      }
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+      await mkdir(next, { mode: 0o700 });
+      await chmod(next, 0o700).catch(() => undefined);
+    }
+    current = next;
+  }
+  return current;
+}
+
 /**
- * 将内置模板预设落盘至 {dataDir}/config/templates/<preset>（透明可编辑、绝不覆盖已存在文件）。
+ * 将内置模板预设落盘至 {dataDir}/config/templates/<preset>（透明可编辑、拒绝符号链接、绝不覆盖已存在文件）。
  */
 export async function materializeTemplatePreset(
   dataDir: string,
   preset: TemplatePresetName,
 ): Promise<MaterializedTemplatePreset> {
+  if (!isTemplatePresetName(preset)) {
+    throw new Error(`未知模板预设: ${String(preset)}`);
+  }
+  const files = TEMPLATE_PRESET_REGISTRY[preset];
   const relativeDir = `templates/${preset}`;
-  const absoluteDir = resolve(dataDir, "config", "templates", preset);
-  const files = PERSONAL_ASSISTANT_TEMPLATE_FILES;
+  const configDir = resolve(dataDir, "config");
+  const absoluteDir = await ensureSafePrivateDir(configDir, ["templates", preset]);
+  await chmod(absoluteDir, 0o700).catch(() => undefined);
 
-  await mkdir(absoluteDir, { recursive: true, mode: 0o700 });
   const created: string[] = [];
   const skipped: string[] = [];
 
   for (const [relPath, content] of Object.entries(files)) {
-    const targetPath = resolve(absoluteDir, relPath);
-    await mkdir(dirname(targetPath), { recursive: true, mode: 0o700 });
+    const parts = relPath.split("/").filter(Boolean);
+    const parentDir = await ensureSafePrivateDir(absoluteDir, parts.slice(0, -1));
+    const targetPath = resolve(parentDir, parts[parts.length - 1]!);
     try {
       await writeFile(targetPath, content, { encoding: "utf8", flag: "wx", mode: 0o600 });
       await chmod(targetPath, 0o600).catch(() => undefined);

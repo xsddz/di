@@ -22,6 +22,8 @@ di ask /help
 | `--model <provider/modelId>` | 仅覆盖本次任务的模型（严格校验，模糊多匹配时直接报错），不修改用户默认模型 |
 | `--thinking <level>` | 仅覆盖本次任务的思考等级（严格校验），不修改默认值 |
 | `--file <path>` | 附加本地文件或图片（可重复指定，校验后写入用户 `workspace/inbox/`） |
+| `--stdin` | 显式要求从管道/重定向 `stdin` 读取输入并追加到消息前 |
+| `--env-file <path>` | 执行前加载的环境变量文件（其中的 `PI_SERVICE_DATA_DIR` 同步生效） |
 | `--data-dir <path>` | 显式覆盖本机默认数据目录（优先级：`--data-dir` > `PI_SERVICE_DATA_DIR` > 本机记忆配置 `~/.config/di/cli.json` / `/etc/di/cli.json` > 默认目录） |
 
 ### Session 语义

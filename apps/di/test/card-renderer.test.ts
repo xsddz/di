@@ -15,6 +15,7 @@ import {
   splitOutgoingMessage,
 } from "../src/channels/feishu/card-renderer.js";
 import {
+  BoundedLarkCache,
   BoundedReplyExportCache,
   FeishuPatchError,
   patchFeishuCard,
@@ -905,4 +906,45 @@ test("Feishu reply export button uses pure cloud-download_outlined icon, derives
   assert.equal(cache.get("m1", 40), "1234567890");
   assert.equal(cache.get("m3", 40), "ZZZZZZZZZZ");
   assert.equal(cache.get("m1", 1_001), undefined); // expired after TTL
+
+  // Nested 4-backtick code fences do not fool heading extraction, and >2 MiB replies omit export icon
+  assert.equal(
+    deriveMarkdownExportFileName("````md\n```md\n# inner\n```\n````\n\n# 真实标题 🚀\n"),
+    "真实标题-🚀.md",
+  );
+  assert.equal(
+    shouldOfferExportReplyButton({
+      title: "AI 助手",
+      text: "a".repeat(2 * 1024 * 1024 + 1),
+      status: { state: "success", label: "已完成", fields: [{ label: "模型", value: "p/m" }] },
+    }),
+    false,
+  );
+});
+
+test("buildFeishuCard shrinks JSON-escaped payloads strictly under 28 KB and BoundedLarkCache isolates bots", async () => {
+  // 1. Quotes & ANSI escapes expand heavily in JSON; buildFeishuCard must still stay <= MAX_CARD_JSON_BYTES
+  for (const text of ['"'.repeat(14_200), "\x1b".repeat(5_050)]) {
+    const card = buildFeishuCard({
+      title: "Shell",
+      text,
+      status: { state: "processing", label: "执行中" },
+    });
+    const bytes = Buffer.byteLength(JSON.stringify(card), "utf8");
+    assert.ok(bytes <= MAX_CARD_JSON_BYTES, `expected <= ${MAX_CARD_JSON_BYTES}, got ${bytes}`);
+  }
+
+  // 2. BoundedLarkCache isolates multi-bot instances, enforces maxEntries LRU, and preserves Symbol keys
+  const botA = new BoundedLarkCache(2);
+  const botB = new BoundedLarkCache(2);
+  const symToken = Symbol("CTenantAccessToken");
+  await botA.set(symToken, "t-secret-a", Date.now() + 60_000);
+  await botA.set("msg_1", true, Date.now() + 60_000, { namespace: "channel:seen" });
+  assert.equal(await botB.get("msg_1", { namespace: "channel:seen" }), undefined);
+
+  await botA.set("msg_2", true, Date.now() + 60_000, { namespace: "channel:seen" });
+  await botA.set("msg_3", true, Date.now() + 60_000, { namespace: "channel:seen" });
+  assert.equal(botA.size, 2);
+  assert.equal(await botA.get("msg_1", { namespace: "channel:seen" }), undefined);
+  assert.equal(await botA.get(symToken), "t-secret-a");
 });

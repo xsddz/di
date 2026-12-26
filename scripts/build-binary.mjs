@@ -141,7 +141,8 @@ function installPhotonWasmFallback() {
       try {
         return origReadFileSync(...args);
       } catch (error) {
-        if (error && typeof error === "object" && "code" in error && error.code && error.code !== "ENOENT") {
+        const code = error && typeof error === "object" && "code" in error ? String(error.code) : "";
+        if (code && !["ENOENT", "EACCES", "EPERM", "ENOTDIR"].includes(code)) {
           throw error;
         }
         return options === undefined
@@ -204,11 +205,21 @@ function materializeInto(targetDir) {
   return true;
 }
 
+function shouldSkipPiRuntimeBootstrap() {
+  const args = process.argv.slice(2);
+  if (args.length === 0) return true;
+  if (args.includes("--version") || args.includes("-V") || args.includes("--help") || args.includes("-h")) {
+    return true;
+  }
+  const firstPositional = args.find((arg) => !arg.startsWith("-"));
+  return firstPositional === "uninstall" || firstPositional === "info" || firstPositional === "service";
+}
+
 function ensurePiPackageDir() {
-  if (process.env.PI_PACKAGE_DIR) return;
+  if (process.env.PI_PACKAGE_DIR || shouldSkipPiRuntimeBootstrap()) return;
   try {
     const home = homedir();
-    if (home && existsSync(home)) {
+    if (home && existsSync(home) && isOwnedPrivateDir(home)) {
       const preferred = join(home, ".cache", "di", "pi-runtime", CACHE_KEY);
       if (materializeInto(preferred)) {
         process.env.PI_PACKAGE_DIR = preferred;

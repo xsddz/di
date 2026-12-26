@@ -95,6 +95,12 @@ function tokenizeTtyChunk(chunk: string): string[] {
         i = j;
         continue;
       }
+      // 消费 Alt/Option+键 双字节转义序列（如 \x1b\x7f / \x1bb），避免被误判为单独 Esc 取消
+      if (i + 1 < stripped.length && stripped[i + 1] !== "\x1b") {
+        tokens.push(stripped.slice(i, i + 2));
+        i += 2;
+        continue;
+      }
       tokens.push("\x1b");
       i += 1;
       continue;
