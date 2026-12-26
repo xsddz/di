@@ -101,5 +101,5 @@ pnpm test:binary        # 编译并运行单文件烟雾测试
 | 入口 | [架构总览](./docs/architecture.md) · [功能与安全边界矩阵](./docs/feature-status.md) | 分层原则、身份与空间模型、已实现能力与安全边界 |
 | 协议（What） | [协议总览](./docs/protocols/README.md) | `PlatformAdapter`、交互、认证输入、Conversation Scope、`AgentBackend`、Provider、管理运维与 IPC 稳定契约 |
 | 实现（How） | [Core](./docs/implementations/core.md) · [pi 后端](./docs/implementations/pi-backend.md) · [Linux `os-user`](./docs/implementations/os-user-isolation.md) · [飞书](./docs/implementations/channel-feishu.md) · [CLI](./docs/implementations/channel-cli.md) | 各模块如何实现协议、SDK 防腐蚀层与测试守护 |
-| 使用与运维 | [用户使用指南](./docs/user-guide.md) · [部署与运维指南](./docs/deployment.md) · [CLI 使用指南](./docs/cli.md) · [配置样例](./docs/service-config.example.json) | 飞书日常上手、人格 Soul 与长期记忆定制、一键安装、多机器人配置与 `di` 全量命令参考 |
+| 使用与运维 | [用户使用指南](./docs/user-guide.md) · [部署与管理员指南](./docs/deployment.md) · [CLI 使用指南](./docs/cli.md) · [配置样例](./docs/service-config.example.json) | 飞书日常上手、人格 Soul 与长期记忆定制、一键安装、多机器人与模板治理、成员权限管理与全量命令参考 |
 | 草案 | [多渠道统一用户工作台](./docs/proposals/multi-channel-workspace.md) | Gateway API、Web 与 App 多端共用同一用户空间的演进设计 |

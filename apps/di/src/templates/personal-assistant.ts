@@ -4,9 +4,13 @@
  * 设计约束：
  * - 全部文件落盘至用户 ~/.pi/agent/，绝不污染工作区 ~/workspace/；
  * - 绝不触碰 APPEND_SYSTEM.md，与管理员实例级 systemPrompt 托管机制彻底解耦；
- * - 仅写入尚不存在的目标文件（flag: "wx"），保护管理员与用户的手工定制不被覆盖。
+ * - 服务端模板目录（{dataDir}/config/templates/<preset>）保持 100% 纯净，官方哈希清单与覆盖前备份
+ *   存放于同级外部目录（.manifests/、.backups/），避免同步到用户家目录：
+ *   - 经清单确认未手工改过的官方文件在重跑时自动无感升级；
+ *   - 存在本地修改或无清单的历史差异文件默认保留不覆盖，传入 refresh: true 时先备份再更新。
  */
-import { chmod, lstat, mkdir, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { chmod, lstat, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { resolve, sep } from "node:path";
 
 export const PERSONAL_ASSISTANT_PRESET = "personal-assistant" as const;
@@ -220,19 +224,58 @@ export const PERSONAL_ASSISTANT_TEMPLATE_FILES: Readonly<Record<string, string>>
   "extensions/soul-memory.js": SOUL_MEMORY_EXTENSION_JS,
 };
 
+export interface MaterializeTemplatePresetOptions {
+  /**
+   * 当已有模板文件存在本地修改（或来自无清单的历史目录）且与当前内置版本不同时，
+   * 先备份到 `{dataDir}/config/templates/.backups/<preset>-<ts>/` 再更新为新版。
+   * 默认 false：未手工修改的官方文件仍会自动更新，存在差异的文件保留原样并记录于 `customized`。
+   */
+  refresh?: boolean;
+  /** 仅测试用：覆写内置预设文件内容以模拟版本升级。 */
+  filesOverride?: Readonly<Record<string, string>>;
+}
+
 export interface MaterializedTemplatePreset {
   preset: TemplatePresetName;
   /** 相对于 {dataDir}/config 的路径，可直接写入 service.json 的 templateDir。 */
   relativeDir: string;
   /** 磁盘绝对路径（{dataDir}/config/templates/<preset>）。 */
   absoluteDir: string;
+  /** 本次新建的文件 */
   created: string[];
+  /** 经清单确认未被手工修改、自动升级到当前内置版本的文件 */
+  updated: string[];
+  /** 通过 refresh 先备份再覆盖更新到当前内置版本的文件 */
+  refreshed: string[];
+  /** 已与当前内置版本一致的文件 */
+  unchanged: string[];
+  /** 与当前内置版本不同且疑似已手工定制（或历史无清单）、默认保留未覆盖的文件 */
+  customized: string[];
+  /** 兼容视图：所有本次未写入的已存在文件（unchanged + customized） */
   skipped: string[];
+  /** 当 refreshed.length > 0 时的旧文件备份目录绝对路径 */
+  backupDir?: string;
+}
+
+interface PresetManifest {
+  schemaVersion: 1;
+  preset: TemplatePresetName;
+  updatedAt: string;
+  files: Record<string, string>;
 }
 
 const TEMPLATE_PRESET_REGISTRY: Readonly<Record<TemplatePresetName, Readonly<Record<string, string>>>> = {
   [PERSONAL_ASSISTANT_PRESET]: PERSONAL_ASSISTANT_TEMPLATE_FILES,
 };
+
+function sha256Hex(data: string | Buffer): string {
+  return createHash("sha256").update(data).digest("hex");
+}
+
+function formatBackupTimestamp(now = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}-${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}${pad(now.getUTCSeconds())}`;
+}
 
 async function ensureSafePrivateDir(rootDir: string, segments: string[]): Promise<string> {
   let current = resolve(rootDir);
@@ -261,41 +304,210 @@ async function ensureSafePrivateDir(rootDir: string, segments: string[]): Promis
   return current;
 }
 
+async function atomicWritePrivateFile(targetPath: string, content: string | Buffer): Promise<void> {
+  const tmpPath = `${targetPath}.${randomUUID().slice(0, 8)}.tmp`;
+  try {
+    await writeFile(tmpPath, content, { flag: "wx", mode: 0o600 });
+    await chmod(tmpPath, 0o600).catch(() => undefined);
+    await rename(tmpPath, targetPath);
+  } catch (error) {
+    await unlink(tmpPath).catch(() => undefined);
+    throw error;
+  }
+}
+
+async function readPresetManifest(manifestPath: string, preset: TemplatePresetName): Promise<Record<string, string> | undefined> {
+  try {
+    const info = await lstat(manifestPath);
+    if (info.isSymbolicLink() || !info.isFile()) {
+      throw new Error(`模板清单路径无效或为符号链接: ${manifestPath}`);
+    }
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      return undefined;
+    }
+    throw error;
+  }
+  try {
+    const raw = JSON.parse(await readFile(manifestPath, "utf8")) as Partial<PresetManifest>;
+    if (raw?.schemaVersion !== 1 || raw.preset !== preset || !raw.files || typeof raw.files !== "object") {
+      return undefined;
+    }
+    const entries: Record<string, string> = {};
+    for (const [key, value] of Object.entries(raw.files)) {
+      if (typeof value === "string" && /^[a-f0-9]{64}$/i.test(value)) {
+        entries[key] = value.toLowerCase();
+      }
+    }
+    return entries;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * 将内置模板预设落盘至 {dataDir}/config/templates/<preset>（透明可编辑、拒绝符号链接、绝不覆盖已存在文件）。
+ * 将内置模板预设落盘至 {dataDir}/config/templates/<preset>：
+ * - 拒绝目录与目标文件符号链接；
+ * - 缺失文件直接新建；
+ * - 经 `.manifests/<preset>.json` 确认未被手工修改的官方文件自动原地更新；
+ * - 存在本地修改或历史无清单差异文件默认保留不覆盖；传入 `refresh: true` 时先备份至
+ *   `{dataDir}/config/templates/.backups/<preset>-<ts>/` 再原子更新。
  */
 export async function materializeTemplatePreset(
   dataDir: string,
   preset: TemplatePresetName,
+  options: MaterializeTemplatePresetOptions = {},
 ): Promise<MaterializedTemplatePreset> {
   if (!isTemplatePresetName(preset)) {
     throw new Error(`未知模板预设: ${String(preset)}`);
   }
-  const files = TEMPLATE_PRESET_REGISTRY[preset];
+  const files = options.filesOverride ?? TEMPLATE_PRESET_REGISTRY[preset];
   const relativeDir = `templates/${preset}`;
   const configDir = resolve(dataDir, "config");
-  const absoluteDir = await ensureSafePrivateDir(configDir, ["templates", preset]);
+  const templatesRoot = await ensureSafePrivateDir(configDir, ["templates"]);
+  const absoluteDir = await ensureSafePrivateDir(templatesRoot, [preset]);
   await chmod(absoluteDir, 0o700).catch(() => undefined);
 
+  const manifestsDir = await ensureSafePrivateDir(templatesRoot, [".manifests"]);
+  const manifestPath = resolve(manifestsDir, `${preset}.json`);
+  const previousManifest = await readPresetManifest(manifestPath, preset);
+  const nextManifestFiles: Record<string, string> = {};
+
   const created: string[] = [];
-  const skipped: string[] = [];
+  const updated: string[] = [];
+  const refreshed: string[] = [];
+  const unchanged: string[] = [];
+  const customized: string[] = [];
+  let backupDir: string | undefined;
+
+  const ensureBackupDir = async (): Promise<string> => {
+    if (backupDir) return backupDir;
+    const backupName = `${preset}-${formatBackupTimestamp()}-${randomUUID().slice(0, 6)}`;
+    backupDir = await ensureSafePrivateDir(templatesRoot, [".backups", backupName]);
+    await chmod(backupDir, 0o700).catch(() => undefined);
+    return backupDir;
+  };
 
   for (const [relPath, content] of Object.entries(files)) {
     const parts = relPath.split("/").filter(Boolean);
+    if (parts.length === 0 || parts.some((part) => part === "." || part === ".." || part.includes("\\"))) {
+      throw new Error(`无效的模板相对路径: ${relPath}`);
+    }
     const parentDir = await ensureSafePrivateDir(absoluteDir, parts.slice(0, -1));
-    const targetPath = resolve(parentDir, parts[parts.length - 1]!);
+    const fileName = parts[parts.length - 1]!;
+    const targetPath = resolve(parentDir, fileName);
+    const desiredHash = sha256Hex(content);
+
+    let exists = false;
     try {
-      await writeFile(targetPath, content, { encoding: "utf8", flag: "wx", mode: 0o600 });
-      await chmod(targetPath, 0o600).catch(() => undefined);
-      created.push(relPath);
-    } catch (error) {
-      if (error instanceof Error && "code" in error && error.code === "EEXIST") {
-        skipped.push(relPath);
-        continue;
+      const info = await lstat(targetPath);
+      if (info.isSymbolicLink() || !info.isFile()) {
+        throw new Error(`模板目标文件包含符号链接或非普通文件: ${targetPath}`);
       }
-      throw error;
+      exists = true;
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+    }
+
+    if (!exists) {
+      await atomicWritePrivateFile(targetPath, content);
+      created.push(relPath);
+      nextManifestFiles[relPath] = desiredHash;
+      continue;
+    }
+
+    const currentBytes = await readFile(targetPath);
+    const currentHash = sha256Hex(currentBytes);
+    const baselineHash = previousManifest?.[relPath];
+
+    if (currentHash === desiredHash) {
+      unchanged.push(relPath);
+      nextManifestFiles[relPath] = desiredHash;
+      continue;
+    }
+
+    if (baselineHash !== undefined && currentHash === baselineHash) {
+      await atomicWritePrivateFile(targetPath, content);
+      updated.push(relPath);
+      nextManifestFiles[relPath] = desiredHash;
+      continue;
+    }
+
+    if (options.refresh) {
+      const targetBackupRoot = await ensureBackupDir();
+      const backupParent = await ensureSafePrivateDir(targetBackupRoot, parts.slice(0, -1));
+      const backupTarget = resolve(backupParent, fileName);
+      await writeFile(backupTarget, currentBytes, { flag: "wx", mode: 0o600 });
+      await chmod(backupTarget, 0o600).catch(() => undefined);
+
+      await atomicWritePrivateFile(targetPath, content);
+      refreshed.push(relPath);
+      nextManifestFiles[relPath] = desiredHash;
+      continue;
+    }
+
+    customized.push(relPath);
+    if (baselineHash !== undefined) {
+      nextManifestFiles[relPath] = baselineHash;
     }
   }
 
-  return { preset, relativeDir, absoluteDir, created, skipped };
+  const nextManifest: PresetManifest = {
+    schemaVersion: 1,
+    preset,
+    updatedAt: new Date().toISOString(),
+    files: nextManifestFiles,
+  };
+  await atomicWritePrivateFile(manifestPath, `${JSON.stringify(nextManifest, null, 2)}\n`);
+
+  return {
+    preset,
+    relativeDir,
+    absoluteDir,
+    created,
+    updated,
+    refreshed,
+    unchanged,
+    customized,
+    skipped: [...unchanged, ...customized],
+    ...(backupDir ? { backupDir } : {}),
+  };
+}
+
+/** 格式化模板预设落盘/更新摘要，供 CLI 与 setup 向导复用。 */
+export function formatMaterializedTemplateLines(
+  result: MaterializedTemplatePreset,
+  options: { refreshHintCommand?: string } = {},
+): string[] {
+  const counts: string[] = [];
+  if (result.created.length > 0) counts.push(`新建 ${result.created.length} 项`);
+  if (result.updated.length > 0) counts.push(`自动更新 ${result.updated.length} 项`);
+  if (result.refreshed.length > 0) counts.push(`备份后更新 ${result.refreshed.length} 项`);
+  if (result.customized.length > 0) counts.push(`保留定制 ${result.customized.length} 项`);
+  if (result.unchanged.length > 0 && counts.length > 0) counts.push(`未变化 ${result.unchanged.length} 项`);
+
+  const lines: string[] = [];
+  if (counts.length === 0) {
+    lines.push(`模板预设 ${result.preset} 已是最新：${result.absoluteDir}`);
+  } else {
+    const verb = result.updated.length > 0 || result.refreshed.length > 0 ? "已更新" : "已准备";
+    lines.push(`${verb}模板预设 ${result.preset}：${result.absoluteDir}（${counts.join("，")}）`);
+  }
+
+  if (result.backupDir) {
+    lines.push(`  旧版模板已备份至：${result.backupDir}`);
+  }
+
+  if (result.customized.length > 0) {
+    const preview = result.customized.slice(0, 5).join("、");
+    const more = result.customized.length > 5 ? ` 等 ${result.customized.length} 项` : "";
+    lines.push(`  保留了存在本地差异的模板文件：${preview}${more}`);
+    if (options.refreshHintCommand) {
+      lines.push(`  如需备份旧文件并升级到当前内置版本，可执行：${options.refreshHintCommand}`);
+    } else {
+      lines.push("  如需备份旧文件并升级到当前内置版本，请加 --refresh-preset 重跑。");
+    }
+  }
+
+  return lines;
 }

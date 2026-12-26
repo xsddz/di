@@ -1,12 +1,14 @@
-# 部署与运维指南
+# 部署与管理员指南
 
-本文说明如何在 Linux（`x64` / `arm64`）或 macOS（`arm64`）机器上部署 DI 单文件服务、配置大模型与飞书多机器人，以及日常运维。
+本文面向 **DI 服务部署者与管理员**，覆盖单机部署、飞书多机器人配置、模板与模型治理、成员生命周期管理、备份迁移及日常排障。
+
+> 面向日常聊天用户的使用说明（对话、人格 Soul、长期记忆等）见 [用户使用指南](./user-guide.md)；全量命令行参数字典见 [CLI 使用指南](./cli.md)。
 
 ---
 
 ## 一、一键安装与交互配置（推荐）
 
-目标机器无需安装 Node.js、pnpm 或 Bun：
+目标机器无需安装 Node.js、pnpm 或 Bun（支持 Linux `x64`/`arm64` 与 macOS `arm64`）：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/xsddz/di/main/scripts/install.sh | sh
@@ -75,8 +77,6 @@ di admin provider add ollama http://127.0.0.1:11434/v1 \
 
 支持的 `--protocol`：`openai-completions`、`openai-responses`、`anthropic-messages`、`google-generative-ai`。
 
-> 运行中的 `di daemon` 会自动检测 `models.json` 与 `auth.json` 变更，在用户下一次请求时无损热刷新，无需重启服务。
-
 ### 3. 配置一个或多个飞书机器人
 
 ```bash
@@ -112,7 +112,63 @@ di service install
 
 ---
 
-## 四、日常运维速查
+## 四、管理员日常治理机制
+
+### 1. 全局模型与用户个人配置边界
+
+- **热刷新免重启**：运行中的 `di daemon` 会检测全局 `models.json` 与 `auth.json` 变更，在用户下一次请求时无损热刷新，无需重启服务。
+- **密钥零暴露（`os-user` 模式）**：全局 API Key 与全局 OAuth 凭据仅由控制面进程读取，经本机回环代理（`127.0.0.1`）在转发时流式注入，永不写入任何用户家目录。
+- **默认模型生效范围**：修改全局默认模型（`di admin model default`）或机器人默认模型（`--default-model`）**不会覆盖**已手工设定个人默认模型的用户；仅当用户此前选用的模型已从全局目录移除时，运行态才自动回退至新的默认模型。
+- **用户自有供应商**：用户可在飞书私聊通过 `/provider` 接入个人供应商与凭据，配置保存在各自 `~/.pi/agent/` 下，仅对该用户生效。
+
+### 2. 多机器人、角色提示词与模板预设治理
+
+- **`systemPrompt` 与 `SOUL.md` 的分工**：
+  - 管理员通过 `--system-prompt` / `--system-prompt-file` 设置的机器人角色提示词，由 DI 托管同步到用户 `~/.pi/agent/APPEND_SYSTEM.md`（带受管标记，随管理员修改自动更新，清空配置时自动移除）；
+  - 用户通过 `/soul` 定制的个人助手人格保存在 `~/.pi/agent/SOUL.md`，两者完全解耦、互不覆盖。
+- **模板预设（`--preset personal-assistant`）的 3 层更新语义**：
+  1. **实例配置层（`service.json`）**：`di channel feishu update <name> --preset personal-assistant` 仅更新该实例的 `templateDir` 指向，其余配置原样保留；执行 `di service reload` 后对在线守护进程生效。
+  2. **服务端模板层（`{DATA_DIR}/config/templates/<preset>/`）**：通过目录外的官方基线哈希清单（`config/templates/.manifests/<preset>.json`）区分文件状态——
+     - 缺失文件自动补齐；
+     - **经清单确认未被管理员手工改动过的官方文件**，重跑 `--preset`（或重跑 `di setup`）时会**自动无感更新**到当前 DI 内置版本，不产生冗余备份；
+     - **存在本地定制（或升级自无清单旧版本）的差异文件**，默认**保留不覆盖**并在终端列出差异文件；如需升级至当前内置版本，执行 `di channel feishu update <name> --preset personal-assistant --refresh-preset`，会先把旧文件备份到 `config/templates/.backups/<preset>-<时间戳>/`，再原子更新为新版。
+  3. **用户目录层（`~/.pi/agent/`）**：在用户下次通过该机器人发消息时懒同步，**严格“只补缺、不覆盖”**，永不覆盖用户已有的 `SOUL.md`、`USER.md`、`MEMORY.md` 或个人扩展。
+- **初始工具集（`--default-tools`）**：仅在用户 `settings.json` 尚未设置 `defaultTools` 时作为初始值写入，不强行覆盖用户已有配置。
+
+### 3. 成员生命周期、`os-user` 绑定与 `/admin` 权限
+
+- **飞书成员自助开通**：新用户私聊机器人发送 `/init <账号名>` 完成注册；在 `os-user` 模式下自动创建独立 Linux 账号 `di_<短ID>`、锁定密码并分配 `0700` 家目录 `/home/di_<短ID>`。
+- **宿主机已有 Linux 用户接入（终端与飞书共用空间）**：
+  - 若宿主机已有开发账号（例如 `alice`）希望直接在 SSH 终端使用 `di ask`，可执行 `di admin user add-os alice` 直接建号并授权；
+  - 若 `alice` 此前已在飞书 `/init` 过，可执行 `di admin user bind-os <userId> alice` 将其飞书身份绑定到该 Linux 用户，实现终端与飞书共用同一工作区与个人配置。
+- **`/admin` 权限边界**：
+  - 执行 `di admin grant <userId>` 后，该用户可在**飞书私聊**中使用 `/admin` 管理全局模型、用户与运行态（群聊默认禁止 `/admin`）；
+  - 在本机终端执行 `di ask /admin ...` 时，仅控制面属主（通常为 `root`）允许调用管理命令，普通已绑定 Linux 用户无法通过本地控制面 Socket 提权；托管 `di_*` 账号不会获发任何本地控制面 token。
+- **成员停用、解绑与合并**：
+  - 人员离职或需封禁时执行 `di admin user disable <userId>`：服务会立即中止其正在运行的会话与 Worker、撤销本地控制面 token，并**保留家目录**以便审计或归档；
+  - 需要让用户重新执行 `/init` 开新账号时执行 `di admin user unbind <userId> [--instance feishu:<name>]`；
+  - 需将两个账号的渠道身份归并到一个主体时执行 `di admin user merge <fromUserId> <toUserId>`（仅合并身份映射，不合并磁盘目录）。
+
+### 4. 升级、备份、迁移与安全卸载
+
+- **常规升级**：重新运行 `curl -fsSL https://raw.githubusercontent.com/xsddz/di/main/scripts/install.sh | sh` 即可下载校验新版本并平滑重启后台服务。如果版本更新了内置个人助理模板，再按需执行：
+  ```bash
+  di channel feishu update <name> --preset personal-assistant
+  # 若提示存在旧版/定制差异且确认要备份后升级，追加 --refresh-preset：
+  # di channel feishu update <name> --preset personal-assistant --refresh-preset
+  di service reload
+  ```
+- **备份与迁移清单**：
+  - 控制面状态：`{DATA_DIR}/config/`（`service.json`、`daemon.env`、`models.json`、`auth.json`、`templates/`）与 `{DATA_DIR}/users.json`；
+  - 用户数据：`none` 模式位于 `{DATA_DIR}/homes/`；`os-user` 模式位于各用户的 `/home/di_*`（及 `bind-os` 绑定账号的家目录）；
+  - 恢复迁移后请确认权限：`{DATA_DIR}/config` 为 `0700`，`daemon.env` / `auth.json` / `users.json` 为 `0600`，用户家目录为 `0700` 且属主 UID/GID 正确。
+- **资产盘点与安全卸载**：
+  - `di info`：列出当前二进制、CLI 记忆配置、数据目录、模板与缓存目录、后台服务及全部托管 Linux 账号；
+  - `di uninstall --dry-run`：预览将清理的对象；默认卸载仅移除服务注册、二进制与缓存并保留数据目录，如需连同数据目录一并清除再加 `--purge-data`。
+
+---
+
+## 五、日常运维命令速查
 
 ### 服务托管与热重载
 
@@ -134,32 +190,34 @@ di uninstall --dry-run     # 预览卸载清单（默认保留数据目录，加
 di channel feishu list
 di channel feishu test
 di channel feishu update <name> --group-mode open --default-model <provider/model>
-di channel feishu update <name> --preset personal-assistant   # 为已有机器人补齐内置人格与长期记忆模板（不覆盖用户已有文件）
+di channel feishu update <name> --preset personal-assistant                  # 启用预设并自动更新未改动官方文件
+di channel feishu update <name> --preset personal-assistant --refresh-preset # 备份有差异的旧模板并升级到新版
 di channel feishu disable <name>
 di channel feishu enable <name>
 di channel feishu remove <name> --purge-env
 ```
 
-### 用户与权限管理
-
-飞书用户首次私聊机器人发送 `/init <账号名>` 完成初始化。管理员可执行：
+### 用户与运行态管理
 
 ```bash
 di admin user list                                     # 查看所有用户、Linux 绑定与飞书实例
-di admin grant <userId>                                # 授予管理员权限（可在飞书发 /admin）
+di admin grant <userId>                                # 授予飞书私聊 /admin 管理权限
 di admin revoke <userId>                               # 撤销管理员权限
 di admin user rename <userId> <newName>                # 修改渠道账号名（保留家目录与会话）
 di admin user unbind <userId> [--instance feishu:abc]  # 解绑身份以便重新 /init（保留原家目录）
 di admin user bind-os <userId> <linuxUser>             # 绑定到宿主机已有 Linux 用户（os-user 模式）
-di admin user add-os <linuxUser> [--name <display>]    # 为宿主机已有 Linux 用户直接建 DI 账号并授权使用 di ask
+di admin user add-os <linuxUser> [--name <display>]    # 为宿主机已有 Linux 用户建号并授权使用 di ask
 di admin user merge <fromUserId> <toUserId>            # 合并身份绑定（不合并目录文件）
 di admin user disable <userId>                         # 禁用并立即终止活动 runtime/worker
 di admin user enable <userId>
+di admin runtime list                                  # 查看当前活动用户会话与队列
+di admin runtime abort <userId>                        # 强制中止指定用户活动请求
+di admin runtime invalidate <userId>                   # 销毁并回收指定用户运行态缓存
 ```
 
 ---
 
-## 五、常见问题排查
+## 六、常见问题排查
 
 | 现象 | 排查方式 |
 |---|---|
@@ -167,4 +225,6 @@ di admin user enable <userId>
 | `di doctor` 报 `feishu-duplicate-app-id` | 多个已启用实例共用了同一个飞书 `App ID`；用 `di channel feishu remove <旧实例> --purge-env` 清理后 `di service reload` |
 | 飞书发消息无回复 | 运行 `di service logs -n 50` 确认长连接已建立；群聊检查 `groupMode` 是否为 `disabled`（`mention` 模式需 `@机器人`） |
 | 重复发 `/init` 提示已初始化 | 该飞书账号在当前实例下已绑定用户；需改名用 `di admin user rename`，需重新开号用 `di admin user unbind` |
+| 升级后服务端模板仍为旧版 | 重跑 `di channel feishu update <name> --preset personal-assistant`；若提示存在旧版/定制差异，加 `--refresh-preset`（会先自动备份旧文件）再 `di service reload` |
+| 非 root 用户执行 `di ask` 提示未授权 | `os-user` 模式下管理员需先执行 `di admin user add-os <linuxUser>` 或 `bind-os` 授权该 Linux 用户 |
 | `os-user` 模式无法启动 | 确认运行在 Linux、具备 root 权限与 `useradd` / `groupadd` / `setpriv`，详见 `di doctor` 输出 |

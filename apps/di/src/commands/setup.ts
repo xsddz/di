@@ -37,6 +37,7 @@ import {
   type ServiceTarget,
 } from "../service/service-manager.js";
 import {
+  formatMaterializedTemplateLines,
   materializeTemplatePreset,
   PERSONAL_ASSISTANT_PRESET,
 } from "../templates/personal-assistant.js";
@@ -488,7 +489,20 @@ async function configureFeishuStep(
     if (usePersonalAssistant) {
       const materialized = await materializeTemplatePreset(dataDir, PERSONAL_ASSISTANT_PRESET);
       templateDir = materialized.relativeDir;
-      prompter.log(ui.ok(`已准备个人助理模板：${materialized.absoluteDir}（可随时自定义，不会覆盖用户修改）`));
+      for (const [idx, line] of formatMaterializedTemplateLines(materialized, {
+        refreshHintCommand: `di channel feishu update ${instanceName} --preset ${PERSONAL_ASSISTANT_PRESET} --refresh-preset`,
+      }).entries()) {
+        prompter.log(idx === 0 ? ui.ok(line) : ui.note(line.trim()));
+      }
+    }
+  } else if (templateDir === `templates/${PERSONAL_ASSISTANT_PRESET}`) {
+    const materialized = await materializeTemplatePreset(dataDir, PERSONAL_ASSISTANT_PRESET);
+    if (materialized.created.length > 0 || materialized.updated.length > 0 || materialized.customized.length > 0) {
+      for (const [idx, line] of formatMaterializedTemplateLines(materialized, {
+        refreshHintCommand: `di channel feishu update ${instanceName} --preset ${PERSONAL_ASSISTANT_PRESET} --refresh-preset`,
+      }).entries()) {
+        prompter.log(idx === 0 ? ui.ok(line) : ui.note(line.trim()));
+      }
     }
   }
 

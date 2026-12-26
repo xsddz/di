@@ -26,6 +26,7 @@ import {
   type FeishuInstanceConfig,
 } from "../config/service-config.js";
 import {
+  formatMaterializedTemplateLines,
   isTemplatePresetName,
   materializeTemplatePreset,
   PERSONAL_ASSISTANT_PRESET,
@@ -300,6 +301,7 @@ export function registerChannelCommand(program: Command): void {
     .option("--default-tools <tools>", `逗号分隔的初始默认工具（${ALLOWED_DEFAULT_TOOLS.join(",")}）`)
     .option("--template-dir <path>", "该机器人新用户初始化资源模板目录（相对 {dataDir}/config 或绝对路径）")
     .option("--preset <name>", `启用内置模板预设并自动绑定 templateDir（支持：${SUPPORTED_TEMPLATE_PRESETS.join(", ")}）`)
+    .option("--refresh-preset", "配合 --preset 使用：将存在本地差异或旧版本的模板文件备份后更新至当前内置版本")
     .option("--app-id-env <envName>", "自定义 App ID 环境变量名")
     .option("--app-secret-env <envName>", "自定义 App Secret 环境变量名")
     .option("--app-id <id>", "飞书 App ID（写入 0600 权限 daemon.env，不写入 service.json）")
@@ -322,6 +324,7 @@ export function registerChannelCommand(program: Command): void {
       defaultTools?: string;
       templateDir?: string;
       preset?: string;
+      refreshPreset?: boolean;
       appIdEnv?: string;
       appSecretEnv?: string;
       appId?: string;
@@ -362,6 +365,9 @@ export function registerChannelCommand(program: Command): void {
       }
       if (presetName && !isTemplatePresetName(presetName)) {
         throw new Error(`未知模板预设: ${presetName}（当前支持：${SUPPORTED_TEMPLATE_PRESETS.join(", ")}）`);
+      }
+      if (options.refreshPreset && !presetName && instanceName) {
+        throw new Error("--refresh-preset 必须配合 --preset 使用。");
       }
 
       // 交互式向导：仅当未提供实例名称时触发
@@ -413,6 +419,9 @@ export function registerChannelCommand(program: Command): void {
       }
 
       validateFeishuInstanceName(instanceName);
+      if (options.refreshPreset && !presetName) {
+        throw new Error("--refresh-preset 必须配合 --preset 使用。");
+      }
       if (existingConfig.channels.feishu.instances[instanceName] && !options.force) {
         throw new Error(`飞书实例已存在: ${instanceName}。如需修改请使用 di channel feishu update ${instanceName}，或加 --force 覆盖。`);
       }
@@ -480,8 +489,14 @@ export function registerChannelCommand(program: Command): void {
       }, envLoaded.env);
 
       if (presetName && isTemplatePresetName(presetName)) {
-        const materialized = await materializeTemplatePreset(dataDir, presetName);
-        console.log(`已准备模板预设 ${presetName}：${materialized.absoluteDir}`);
+        const materialized = await materializeTemplatePreset(dataDir, presetName, {
+          refresh: Boolean(options.refreshPreset),
+        });
+        for (const line of formatMaterializedTemplateLines(materialized, {
+          refreshHintCommand: `di channel feishu update ${instanceName} --preset ${presetName} --refresh-preset`,
+        })) {
+          console.log(line);
+        }
       }
 
       if (savedCreds) {
@@ -535,6 +550,7 @@ export function registerChannelCommand(program: Command): void {
     .option("--clear-default-tools", "清除机器人默认工具集覆盖")
     .option("--template-dir <path>", "设置资源模板目录")
     .option("--preset <name>", `启用内置模板预设并自动绑定 templateDir（支持：${SUPPORTED_TEMPLATE_PRESETS.join(", ")}）`)
+    .option("--refresh-preset", "配合 --preset 使用：将存在本地差异或旧版本的模板文件备份后更新至当前内置版本")
     .option("--clear-template-dir", "清除资源模板目录")
     .option("--app-id-env <envName>", "修改 App ID 环境变量名")
     .option("--app-secret-env <envName>", "修改 App Secret 环境变量名")
@@ -554,6 +570,7 @@ export function registerChannelCommand(program: Command): void {
       clearDefaultTools?: boolean;
       templateDir?: string;
       preset?: string;
+      refreshPreset?: boolean;
       clearTemplateDir?: boolean;
       appIdEnv?: string;
       appSecretEnv?: string;
@@ -571,6 +588,9 @@ export function registerChannelCommand(program: Command): void {
       }
       if (presetRaw && !isTemplatePresetName(presetRaw)) {
         throw new Error(`未知模板预设: ${presetRaw}（当前支持：${SUPPORTED_TEMPLATE_PRESETS.join(", ")}）`);
+      }
+      if (options.refreshPreset && !presetRaw) {
+        throw new Error("--refresh-preset 必须配合 --preset 使用。");
       }
 
       const existingConfig = await loadServiceConfig(paths, envLoaded.env);
@@ -620,8 +640,14 @@ export function registerChannelCommand(program: Command): void {
       }, envLoaded.env);
 
       if (presetRaw && isTemplatePresetName(presetRaw)) {
-        const materialized = await materializeTemplatePreset(dataDir, presetRaw);
-        console.log(`已准备模板预设 ${presetRaw}：${materialized.absoluteDir}`);
+        const materialized = await materializeTemplatePreset(dataDir, presetRaw, {
+          refresh: Boolean(options.refreshPreset),
+        });
+        for (const line of formatMaterializedTemplateLines(materialized, {
+          refreshHintCommand: `di channel feishu update ${name} --preset ${presetRaw} --refresh-preset`,
+        })) {
+          console.log(line);
+        }
       }
 
       console.log(`已更新飞书实例：${name}（${configPath}）`);

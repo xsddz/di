@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -305,6 +305,114 @@ test("di channel feishu add/update supports --preset personal-assistant and reje
       cliEnv,
     );
     assert.notEqual(unknownRes.exitCode, 0);
+
+    // 4. Reject --refresh-preset without --preset, and verify backup + update with --refresh-preset
+    const badRefreshRes = await runCli(
+      ["channel", "feishu", "update", "legacy", "--refresh-preset", "--data-dir", dataDir],
+      cliEnv,
+    );
+    assert.notEqual(badRefreshRes.exitCode, 0);
+
+    const soulPath = join(dataDir, "config/templates/personal-assistant/SOUL.md");
+    await writeFile(soulPath, "# Admin Customized Soul\n", "utf8");
+
+    const keepRes = await runCli(
+      ["channel", "feishu", "update", "legacy", "--preset", "personal-assistant", "--data-dir", dataDir],
+      cliEnv,
+    );
+    assert.equal(keepRes.exitCode, 0, keepRes.stderr);
+    assert.match(keepRes.stdout, /--refresh-preset/);
+    assert.equal(await readFile(soulPath, "utf8"), "# Admin Customized Soul\n");
+
+    const refreshRes = await runCli(
+      ["channel", "feishu", "update", "legacy", "--preset", "personal-assistant", "--refresh-preset", "--data-dir", dataDir],
+      cliEnv,
+    );
+    assert.equal(refreshRes.exitCode, 0, refreshRes.stderr);
+    assert.match(refreshRes.stdout, /备份后更新 1 项/);
+    assert.match(refreshRes.stdout, /旧版模板已备份至/);
+    assert.match(await readFile(soulPath, "utf8"), /身份与定位/);
+
+    const backupsDir = join(dataDir, "config/templates/.backups");
+    const backupEntries = await readdir(backupsDir);
+    assert.equal(backupEntries.length, 1);
+    assert.equal(
+      await readFile(join(backupsDir, backupEntries[0]!, "SOUL.md"), "utf8"),
+      "# Admin Customized Soul\n",
+    );
+    // Preset directory itself remains 100% pure (no manifest or backups leaked inside)
+    const presetEntries = await readdir(join(dataDir, "config/templates/personal-assistant"));
+    assert.ok(!presetEntries.includes(".manifests"));
+    assert.ok(!presetEntries.includes(".backups"));
+    assert.ok(!presetEntries.includes(".preset-manifest.json"));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("materializeTemplatePreset auto-upgrades untouched official files via manifest, preserves customized/legacy files, and backs up externally on refresh", async () => {
+  const root = await mkdtemp(join(tmpdir(), "di-preset-manifest-"));
+  const dataDir = join(root, "data");
+
+  try {
+    const v1Files = {
+      "SOUL.md": "# Soul v1\n",
+      "extensions/soul-memory.js": "// v1 runtime\n",
+    };
+    const v2Files = {
+      "SOUL.md": "# Soul v2\n",
+      "extensions/soul-memory.js": "// v2 runtime hardened\n",
+      "prompts/extra.md": "# Extra v2\n",
+    };
+
+    // 1. Seed v1
+    const r1 = await materializeTemplatePreset(dataDir, PERSONAL_ASSISTANT_PRESET, { filesOverride: v1Files });
+    assert.deepEqual(r1.created.sort(), ["SOUL.md", "extensions/soul-memory.js"]);
+    assert.equal(r1.backupDir, undefined);
+
+    // 2. Admin customizes SOUL.md, leaves extensions/soul-memory.js untouched
+    const soulPath = join(r1.absoluteDir, "SOUL.md");
+    const extPath = join(r1.absoluteDir, "extensions/soul-memory.js");
+    await writeFile(soulPath, "# Team Custom Soul\n", "utf8");
+
+    // 3. Upgrade to v2 without refresh: untouched official file upgrades silently, custom file stays protected
+    const r2 = await materializeTemplatePreset(dataDir, PERSONAL_ASSISTANT_PRESET, { filesOverride: v2Files });
+    assert.deepEqual(r2.created, ["prompts/extra.md"]);
+    assert.deepEqual(r2.updated, ["extensions/soul-memory.js"]);
+    assert.deepEqual(r2.customized, ["SOUL.md"]);
+    assert.equal(r2.refreshed.length, 0);
+    assert.equal(r2.backupDir, undefined);
+    assert.equal(await readFile(extPath, "utf8"), "// v2 runtime hardened\n");
+    assert.equal(await readFile(soulPath, "utf8"), "# Team Custom Soul\n");
+
+    // 4. Refresh to v2: backs up customized SOUL.md outside preset dir, updates it to v2
+    const r3 = await materializeTemplatePreset(dataDir, PERSONAL_ASSISTANT_PRESET, {
+      filesOverride: v2Files,
+      refresh: true,
+    });
+    assert.deepEqual(r3.refreshed, ["SOUL.md"]);
+    assert.equal(r3.customized.length, 0);
+    assert.ok(r3.backupDir && !r3.backupDir.startsWith(r1.absoluteDir));
+    assert.equal(await readFile(join(r3.backupDir, "SOUL.md"), "utf8"), "# Team Custom Soul\n");
+    assert.equal(await readFile(soulPath, "utf8"), "# Soul v2\n");
+
+    // 5. Legacy directory without manifest: treats differing files conservatively until refresh=true
+    await rm(join(dataDir, "config/templates/.manifests/personal-assistant.json"));
+    await writeFile(extPath, "// legacy v0.1.18 runtime\n", "utf8");
+
+    const r4 = await materializeTemplatePreset(dataDir, PERSONAL_ASSISTANT_PRESET, { filesOverride: v2Files });
+    assert.deepEqual(r4.customized, ["extensions/soul-memory.js"]);
+    assert.deepEqual(r4.unchanged.sort(), ["SOUL.md", "prompts/extra.md"]);
+    assert.equal(await readFile(extPath, "utf8"), "// legacy v0.1.18 runtime\n");
+
+    const r5 = await materializeTemplatePreset(dataDir, PERSONAL_ASSISTANT_PRESET, {
+      filesOverride: v2Files,
+      refresh: true,
+    });
+    assert.deepEqual(r5.refreshed, ["extensions/soul-memory.js"]);
+    assert.ok(r5.backupDir);
+    assert.equal(await readFile(join(r5.backupDir, "extensions/soul-memory.js"), "utf8"), "// legacy v0.1.18 runtime\n");
+    assert.equal(await readFile(extPath, "utf8"), "// v2 runtime hardened\n");
   } finally {
     await rm(root, { recursive: true, force: true });
   }
