@@ -3,28 +3,43 @@
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="./assets/di-icon.svg">
   <source media="(prefers-color-scheme: light)" srcset="./assets/di-icon-light.svg">
-  <img src="./assets/di-icon.svg" alt="DI Icon" width="96" height="96" />
+  <img src="./assets/di-icon.svg" alt="di" width="108" height="108" />
 </picture>
 
-# DI
+<p><strong>轻量级多用户 AI 助手服务平台</strong></p>
 
-基于 [pi coding agent 1.10.0](https://www.npmjs.com/package/@earendil-works/pi-coding-agent) 构建的轻量级多用户 AI 助手服务平台。
+<p>
+  基于 <a href="https://www.npmjs.com/package/@earendil-works/pi-coding-agent">pi coding agent</a> · 单文件独立部署 · Linux 原生用户隔离 · 飞书多机器人与本地 CLI
+</p>
 
-<sub><code>pi</code> ↻ <code>di</code> · 旋转 180°，从单用户终端 <code>pi</code> 演进为单文件独立部署、Linux 原生隔离的多用户 AI 服务</sub>
+<p>
+  <a href="https://github.com/xsddz/di/actions/workflows/ci.yml"><img src="https://github.com/xsddz/di/actions/workflows/ci.yml/badge.svg" alt="CI" /></a>
+  <a href="https://github.com/xsddz/di/releases"><img src="https://img.shields.io/github/v/release/xsddz/di?label=release&color=d97706" alt="Release" /></a>
+  <a href="https://www.npmjs.com/package/@earendil-works/pi-coding-agent"><img src="https://img.shields.io/badge/pi_coding_agent-1.10.0-2d2622" alt="pi coding agent 1.10.0" /></a>
+  <img src="https://img.shields.io/badge/platform-Linux%20x64%2Farm64%20%7C%20macOS%20arm64-6b5e54" alt="Platforms" />
+</p>
+
+<p>
+  <a href="#为什么选择-di">为什么选择 di</a> ·
+  <a href="#快速开始">快速开始</a> ·
+  <a href="#核心特性">核心特性</a> ·
+  <a href="#信任边界">信任边界</a> ·
+  <a href="#文档">文档</a>
+</p>
 
 <br />
 
-<img src="./assets/di-animation.gif" alt="DI — pi to di 180° rotational animation" width="840" />
+<img src="./assets/di-animation.gif" alt="di animation" width="760" />
 
 </div>
 
-## 为什么是 DI
+## 为什么选择 di
 
 许多开源 AI 助手默认面向「单人本地使用」，一旦需要给团队多人共用，往往不得不在 **一人起一套实例/容器（内存与运维 × N）** 和 **共享同一目录（串隐私、泄密钥）** 之间做妥协。
 
-DI 选择了一条更适合 **个人与团队自托管** 的轻量化路线——以 **单控制面 + Linux 原生用户隔离 + 按需 Worker 回收**，用极低的硬件与运维门槛拿到核心安全隔离：
+di 选择了一条更适合 **个人与团队自托管** 的轻量化路线——以 **单控制面 + Linux 原生用户隔离 + 按需 Worker 回收**，用极低的硬件与运维门槛拿到核心安全隔离：
 
-| 维度 | 单用户 Agent 多开 | 容器 / MicroVM 沙箱 | **DI** |
+| 维度 | 单用户 Agent 多开 | 容器 / MicroVM 沙箱 | **di** |
 |---|---|---|---|
 | **多用户隔离** | 一人一套实例/Profile，运维成本 × N | 每用户独立容器/沙箱 | **原生多用户**：`/init` 自动分配独立 Linux UID 与 `0700` 家目录 |
 | **密钥安全** | 通常随各实例分发 | 需额外网关或注入层 | **控制面零密钥代理**：全局 API Key 永不落盘用户目录 |
@@ -32,7 +47,7 @@ DI 选择了一条更适合 **个人与团队自托管** 的轻量化路线—�
 | **前置依赖** | Node / Python 运行时 + 路由脚本 | Docker / gVisor / KVM | **零依赖单文件二进制**（免 Node / Python / Docker / 公网域名） |
 | **宿主机融合** | 依赖手工配置 | 环境隔离，工具需镜像内重装 | 直接复用宿主机工具链；支持 `bind-os` 让 **SSH `di ask` 与飞书共享同一空间** |
 
-> **坦诚的边界**：DI 面向个人或内部团队自托管场景，用操作系统原生隔离替代重型容器；如果你需要向**公网完全不信任的陌生人**开放任意代码执行，请使用 gVisor / Firecracker MicroVM 等强沙箱方案（详见下方「信任边界」）。
+> **坦诚的边界**：di 面向个人或内部团队自托管场景，用操作系统原生隔离替代重型容器；如果你需要向**公网完全不信任的陌生人**开放任意代码执行，请使用 gVisor / Firecracker MicroVM 等强沙箱方案（详见下方 [信任边界](#信任边界)）。
 
 ## 快速开始
 
@@ -56,13 +71,21 @@ curl -fsSL https://raw.githubusercontent.com/xsddz/di/main/scripts/install.sh | 
 di service status          # 查看后台服务状态（Linux 也支持 systemctl status di）
 di service logs -f         # 实时查看日志
 di service reload          # 增删飞书机器人后 SIGHUP 增量热重载（不断线）
+di doctor --probe          # 配置自检与飞书凭据实测
+```
+
+<details>
+<summary>展开更多运维与管理命令</summary>
+
+```bash
 di channel feishu add      # 添加更多飞书机器人（支持角色提示词、专属模型与工具集）
 di admin user list         # 查看用户、Linux 账号与飞书绑定
 di info                    # 查看本机安装位置、写入文件与托管账号清单
-di doctor --probe          # 配置自检与飞书凭据实测
 di setup                   # 随时重跑向导调整配置
 di uninstall               # 安全卸载（默认保留数据目录，可加 --dry-run / --purge-data）
 ```
+
+</details>
 
 ### 本地 CLI 一次性调用
 
@@ -79,7 +102,7 @@ di ask '!pwd'
 
 - **每用户独立空间**：独立 `.pi/agent/`（模型、认证、Settings、Session、Skill、Prompt Template、Extension）与 `workspace/`；私聊、群聊与话题按 `user + ConversationScope` 隔离队列与历史。
 - **开箱即用的人格（Soul）与长期记忆**：可选内置 `personal-assistant` 模板预设（纯文件 + 轻量扩展，零额外数据库），支持 `/soul` 定制助手人格、`/remember` 沉淀跨会话记忆，并内置按需加载的 `/skill:di-guide` 使用指南。
-- **Linux 系统用户隔离（`isolation.mode = "os-user"`）**：每个 DI 用户映射独立 Linux 系统账号与 `0700` 家目录（`/home/di_<shortId>`），降权 `di _worker` 按真实 UID/GID 运行完整 pi/Shell/Extension，全局 API Key 仅由控制面本地代理流式注入，永不暴露给用户进程。
+- **Linux 系统用户隔离（`isolation.mode = "os-user"`）**：每个 di 用户映射独立 Linux 系统账号与 `0700` 家目录（`/home/di_<shortId>`），降权 `di _worker` 按真实 UID/GID 运行完整 pi/Shell/Extension，全局 API Key 仅由控制面本地代理流式注入，永不暴露给用户进程。
 - **飞书多机器人闭环**：WebSocket 长连接（免公网域名）、Card 2.0 流式回复与超长分卡、群聊 `disabled / mention / open`、角色画像、重复 `App ID` 拦截、附件收发与外发确认。
 - **低成本升级底层 `pi`**：全仓所有 `@earendil-works/*` 依赖收口至单一防腐蚀适配层 [`packages/core/src/infrastructure/pi/sdk/pi-sdk.ts`](./packages/core/src/infrastructure/pi/sdk/pi-sdk.ts)，由架构测试与 SDK 契约测试守护。
 
