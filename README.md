@@ -1,9 +1,9 @@
 <div align="center">
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="./assets/di-icon.svg">
-  <source media="(prefers-color-scheme: light)" srcset="./assets/di-icon-light.svg">
-  <img src="./assets/di-icon.svg" alt="di" width="108" height="108" />
+  <source media="(prefers-color-scheme: dark)" srcset="./assets/di-animation-dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="./assets/di-animation-light.webp">
+  <img src="./assets/di-animation-light.webp" alt="di" width="600" />
 </picture>
 
 <p><strong>轻量级多用户 AI 助手服务平台</strong></p>
@@ -26,10 +26,6 @@
   <a href="#信任边界">信任边界</a> ·
   <a href="#文档">文档</a>
 </p>
-
-<br />
-
-<img src="./assets/di-animation.gif" alt="di animation" width="760" />
 
 </div>
 
