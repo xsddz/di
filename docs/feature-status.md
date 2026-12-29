@@ -33,6 +33,7 @@
 | 模型与设置 | ✅ | `/model [--default]`、`/thinking [--default]`、`/scoped-models`、`/settings`（仅开放真实消费项） |
 | 个人 Provider 与认证 | ✅ | `/provider`（含 `/login`、`/logout` 别名）、`auth`（OAuth / Device Code / API Key 无回显）、`logout`、`add`、`edit`（🟡 暂未开放高级 headers/compat 字段）、`remove`、`reset` |
 | 动态资源、人格记忆与直接 Shell | ✅ | 内置渐进式使用指南技能 `di-guide` 与可选 `personal-assistant` 模板预设（`SOUL.md`/`USER.md`/`MEMORY.md`、`/soul`、`/remember`、`/skill:memory-curate`、`soul-memory.js`）；自动加载用户家目录 Prompt Template、`/skill:name`、Extension 命令；支持 `!command`（入上下文）与 `!!command`（记日志不入上下文） |
+| 内置可选浏览器能力 | ✅ | 默认关闭（零默认税）；纯 TS 轻 CDP 引擎（`browser_open`/`snapshot`/`act`/`screenshot`/`eval`），支持本机无头 Chromium（`os-user` 下降权独立 UID + 3 分钟空闲回收 + 工作区本地 HTML 受限预览）与远程 CDP（每用户独立 `BrowserContext`、凭据留控制面）；截图复用统一 `deliver_file` 外发确认 |
 | TUI 专属命令 | 🚫 | `/copy`、`/hotkeys`、`/quit`、`/trust` 不适用于远程服务渠道，明确不伪造 |
 
 ---
@@ -73,6 +74,7 @@ CLI 与飞书 `/admin` 共享唯一 `AdminService`（全局密钥写入限定在
 - **入站与外发**：附件数量（5）/ 单文件（20 MiB）/ 总大小（30 MiB）/ MIME 魔数双重校验；工作区文件外发必须由用户明确确认（单次有效、绑定用户与摘要校验），禁止静默外发。
 - **凭据控制面**：渠道密钥仅存 `0600` `daemon.env` 或环境变量；API Key / OAuth 走独立密码输入面，不进入聊天消息或日志；`os-user` 模式下全局 API Key 永不进入用户进程。
 - **模型发现边界**：`/provider add` 与管理端自动发现默认拒绝私网/回环地址和重定向（本地 Ollama 需管理员显式 `--allow-private`）。
+- **浏览器执行边界**：仅允许 `http://`/`https://` 与本用户受限工作区静态预览源，硬拦截 `file://`/`javascript:`/`chrome://`；默认 `allowPrivateNetwork = false` 拦截私网段与云 Metadata（含 3xx 重定向与页面内请求）；`local` 模式在 `os-user` 降权 UID 下运行并 3 分钟空闲回收，`remote` 模式经控制面代理并隔离 `BrowserContext`。
 - **多用户执行隔离**：
   - `os-user` 模式：Linux 内核级 UID/GID 与 `0700` 家目录隔离，跨用户文件与控制面凭据不可访问；仍共享宿主机内核、网络与 `/tmp`。
   - `none` 模式：仅 `read/edit/write` 受用户 Home 限制，Shell 与 Extension 共享 daemon 宿主权限（仅限个人或受信小团队）。

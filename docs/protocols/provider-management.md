@@ -39,7 +39,7 @@ interface ProviderManagement {
   prepareAuto(...): Promise<ProviderDraft | ProviderProtocolChoice>;
   chooseProtocol(...): Promise<ProviderDraft>;
   commit(userId: string, token: string): Promise<ProviderInfo>;
-  cancel(userId: string, token: string): boolean;
+  cancel(userId: string, token: string): Promise<boolean>;
   remove(userId: string, providerId: string): Promise<boolean>;
   reset(userId: string, providerId: string): Promise<boolean>;
 }

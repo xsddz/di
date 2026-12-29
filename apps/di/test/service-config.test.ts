@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import test from "node:test";
-import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { resolve } from "node:path";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   findDuplicateFeishuAppIds,
   findFeishuInstancesByAppId,
   loadServiceConfig,
+  mutateBrowserConfig,
+  mutateFeishuInstanceConfig,
+  resolveFeishuInstanceProfile,
 } from "../src/config/service-config.js";
 import { loadEnvFile, parseEnvFile } from "../src/config/env-file.js";
 import { createChannelRegistry } from "../src/channels/channel-registry.js";
@@ -217,4 +222,145 @@ test("service config validates optional Feishu domain and env-file loader preser
     }, {}),
     /默认环境变量名冲突/,
   );
+});
+
+test("service config validates browser settings, preserves browser across Feishu mutations, integrates with doctor, and supports admin/channel CLI flags", async () => {
+  const dataDir = await dataDirWithConfig({
+    browser: {
+      enabled: true,
+      mode: "remote",
+      cdpUrl: "http://127.0.0.1:9222",
+      cdpAuthEnv: "DI_BROWSER_CDP_TOKEN",
+      idleTimeoutMs: 120_000,
+      viewport: { width: 1440, height: 900 },
+    },
+    channels: {
+      feishu: {
+        instances: {
+          research: { enabled: true, browserEnabled: true },
+        },
+      },
+    },
+  });
+
+  try {
+    const cfg = await loadServiceConfig({ dataDir }, { DI_BROWSER_CDP_TOKEN: "secret-tok" });
+    assert.equal(cfg.browser.enabled, true);
+    assert.equal(cfg.browser.mode, "remote");
+    assert.equal(cfg.browser.cdpAuthToken, "secret-tok");
+    assert.equal(cfg.browser.idleTimeoutMs, 120_000);
+    assert.deepEqual(cfg.browser.viewport, { width: 1440, height: 900 });
+    assert.equal(resolveFeishuInstanceProfile(dataDir, cfg.channels.feishu.instances.research)?.browserEnabled, true);
+
+    // Mutating a Feishu instance must preserve browser block
+    await mutateFeishuInstanceConfig({ dataDir }, "research", (cur) => ({ ...cur, groupMode: "mention" }));
+    const afterFeishuMut = await loadServiceConfig({ dataDir }, { DI_BROWSER_CDP_TOKEN: "secret-tok" });
+    assert.equal(afterFeishuMut.browser.enabled, true);
+    assert.equal(afterFeishuMut.browser.cdpUrl, "http://127.0.0.1:9222");
+
+    // Validation rejections
+    await assert.rejects(
+      loadServiceConfig({ dataDir: await dataDirWithConfig({ browser: { mode: "bad" } }) }, {}),
+      /browser\.mode 无效/,
+    );
+    await assert.rejects(
+      loadServiceConfig({ dataDir: await dataDirWithConfig({ browser: { cdpUrl: "ftp://example.com" } }) }, {}),
+      /cdpUrl 协议/,
+    );
+    await assert.rejects(
+      loadServiceConfig({ dataDir: await dataDirWithConfig({ browser: { executablePath: "relative/chrome" } }) }, {}),
+      /executablePath 必须是绝对路径/,
+    );
+    await assert.rejects(
+      loadServiceConfig({ dataDir: await dataDirWithConfig({ browser: { idleTimeoutMs: 500 } }) }, {}),
+      /idleTimeoutMs/,
+    );
+    await assert.rejects(
+      loadServiceConfig({ dataDir: await dataDirWithConfig({ browser: { unknownKey: 1 } }) }, {}),
+      /未知字段/,
+    );
+
+    // Doctor reports browser status ONLY when enabled, and surfaces warnings/errors cleanly
+    const docWarn = await runDoctor({
+      dataDir,
+      diagnoseBrowser: async () => ({
+        mode: "remote",
+        available: true,
+        cdpUrl: "http://127.0.0.1:9222",
+        warnings: ["缺少中文字体"],
+      }),
+    });
+    const browserCheck = docWarn.checks.find((c) => c.name === "browser");
+    assert.equal(browserCheck?.status, "warn");
+    assert.match(browserCheck?.detail ?? "", /缺少中文字体/);
+
+    const docErr = await runDoctor({
+      dataDir,
+      diagnoseBrowser: async () => ({
+        mode: "local",
+        available: false,
+        warnings: [],
+        error: "未检测到 Chromium",
+      }),
+    });
+    assert.equal(docErr.checks.find((c) => c.name === "browser")?.status, "error");
+
+    // When disabled everywhere, doctor skips browser check (zero default tax)
+    await mutateBrowserConfig({ dataDir }, { enabled: false });
+    await mutateFeishuInstanceConfig({ dataDir }, "research", (cur) => {
+      const next = { ...cur };
+      delete next.browserEnabled;
+      return next;
+    });
+    const docOff = await runDoctor({ dataDir });
+    assert.equal(docOff.checks.find((c) => c.name === "browser"), undefined);
+
+    // CLI roundtrip: di channel feishu update --browser / --no-browser / --clear-browser & di admin browser enable/disable
+    const appRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+    const cliEntry = resolve(appRoot, "dist/main.js");
+    const runCli = (args: string[]) =>
+      new Promise<{ code: number; stdout: string; stderr: string }>((resolveRun, rejectRun) => {
+        const child = spawn(process.execPath, [cliEntry, ...args], {
+          cwd: appRoot,
+          env: {
+            ...process.env,
+            DI_CONFIG_DIR: resolve(dataDir, "cli-cfg"),
+            DI_NO_SYSTEM_CLI_CONFIG: "1",
+            PI_SERVICE_DATA_DIR: undefined,
+          },
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        let stdout = "";
+        let stderr = "";
+        child.stdout.on("data", (d: Buffer) => { stdout += d.toString("utf8"); });
+        child.stderr.on("data", (d: Buffer) => { stderr += d.toString("utf8"); });
+        child.once("error", rejectRun);
+        child.once("close", (code) => resolveRun({ code: code ?? 1, stdout, stderr }));
+      });
+
+    const r1 = await runCli(["channel", "feishu", "update", "research", "--browser", "--data-dir", dataDir]);
+    assert.equal(r1.code, 0, r1.stderr);
+    assert.equal((await loadServiceConfig({ dataDir }, {})).channels.feishu.instances.research?.browserEnabled, true);
+
+    const r2 = await runCli(["channel", "feishu", "update", "research", "--no-browser", "--data-dir", dataDir]);
+    assert.equal(r2.code, 0, r2.stderr);
+    assert.equal((await loadServiceConfig({ dataDir }, {})).channels.feishu.instances.research?.browserEnabled, false);
+
+    const r3 = await runCli(["channel", "feishu", "update", "research", "--clear-browser", "--data-dir", dataDir]);
+    assert.equal(r3.code, 0, r3.stderr);
+    assert.equal((await loadServiceConfig({ dataDir }, {})).channels.feishu.instances.research?.browserEnabled, undefined);
+
+    const r4 = await runCli(["admin", "browser", "enable", "--idle-seconds", "240", "--allow-private", "--data-dir", dataDir]);
+    assert.equal(r4.code, 0, r4.stderr);
+    const afterEnable = await loadServiceConfig({ dataDir }, {});
+    assert.equal(afterEnable.browser.enabled, true);
+    assert.equal(afterEnable.browser.idleTimeoutMs, 240_000);
+    assert.equal(afterEnable.browser.allowPrivateNetwork, true);
+
+    const r5 = await runCli(["admin", "browser", "disable", "--data-dir", dataDir]);
+    assert.equal(r5.code, 0, r5.stderr);
+    assert.equal((await loadServiceConfig({ dataDir }, {})).browser.enabled, false);
+  } finally {
+    await rm(dataDir, { recursive: true, force: true });
+  }
 });

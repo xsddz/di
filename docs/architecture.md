@@ -29,15 +29,16 @@ di（apps/di · 唯一应用与单文件入口）
 └── service/    Linux systemd · macOS launchd · LocalControlServer（Unix Socket）
 
 @di/core（packages/core · 平台无关共享核心）
-├── ports/      PlatformAdapter · AgentBackend · ProviderManagement · RuntimeAdministration
+├── ports/      PlatformAdapter · AgentBackend · ProviderManagement · RuntimeAdministration · BrowserPort
 ├── domain/     IdentityService · UserSpace · FileDeliveryService · MigrationIntegrity
 ├── application CoreService · CommandService · AdminService · AuthInput
 └── infrastructure/
     ├── pi/
     │   ├── sdk/       唯一 @earendil-works/* 防腐蚀适配层
     │   ├── config/    PiConfigService（全局+用户合并）· PiCredentialStore · GlobalProviderProxy
-    │   ├── agent/     PiAgentBackend · PiUserAgentRuntime · UserHome 文件工具 · 内置 di-guide 技能
+    │   ├── agent/     PiAgentBackend · PiUserAgentRuntime · UserHome 文件工具 · 浏览器工具 · 内置 di-guide 技能
     │   └── worker/    OsUserAgentBackend · runPiWorker（NDJSON RPC）
+    ├── browser/       零依赖纯 TS CDP 客户端 · Chromium 探测启动 · 工作区本地 HTML 预览 · 私网守卫
     ├── isolation/     LinuxUserProvisioner（useradd / groupadd / setpriv）
     └── openai-compatible/   非产品化参考 Backend（用于验证 Core 解耦与迁移协议）
 ```
@@ -78,7 +79,7 @@ DI 始终保持「家目录即用户的世界边界」（`.pi/agent/` + `workspa
   → {DATA_DIR}/config/daemon.env (0600) → --env-file → 显式进程环境变量 → CLI flags
 ```
 
-- 非秘密服务策略（并发队列上限、`isolation` 配置、飞书多实例列表与角色画像）存放在 `service.json`；
+- 非秘密服务策略（并发队列上限、`isolation` 配置、可选 `browser` 配置、飞书多实例列表与角色画像）存放在 `service.json`；
 - 飞书凭据只存放在环境变量或 `0600` 权限的 `daemon.env`，绝不写入 `service.json`；
 - `di daemon` 收到 `SIGHUP`（`di service reload`）时会重新加载 `daemon.env`（支持新增、修改与删除）并增量对账飞书实例，未变更机器人保持在线不断线。
 

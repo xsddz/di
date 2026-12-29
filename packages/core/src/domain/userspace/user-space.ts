@@ -62,6 +62,11 @@ export interface UserSpaceDriver {
     userId: string,
     relativePath: string,
   ): Promise<{ path: string; relativePath: string }>;
+  writeWorkspaceFile?(
+    userId: string,
+    relativePath: string,
+    data: Buffer,
+  ): Promise<{ path: string; relativePath: string; size: number }>;
 }
 
 export interface UserSpaceOptions {
@@ -558,6 +563,38 @@ export class UserSpace {
     return {
       path: requested,
       relativePath: relative(workspace, requested).split(sep).join("/"),
+    };
+  }
+
+  /** 安全写入工作区内的普通文件（拒绝绝对路径、越界、符号链接及超过 20 MiB 内容），原子落盘。 */
+  async writeWorkspaceFile(
+    userId: string,
+    relativePath: string,
+    data: Buffer,
+  ): Promise<{ path: string; relativePath: string; size: number }> {
+    if (data.length > MAX_OUTGOING_FILE_BYTES) {
+      throw new Error("写入文件超过 20 MiB 限制。");
+    }
+    if (this.driver) {
+      if (typeof this.driver.writeWorkspaceFile !== "function") {
+        throw new Error("当前用户空间驱动不支持写入工作区文件。");
+      }
+      return this.driver.writeWorkspaceFile(userId, relativePath, data);
+    }
+    const target = await this.resolveWorkspaceOutputPath(userId, relativePath);
+    const tmp = `${target.path}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(tmp, data, { flag: "wx", mode: 0o600 });
+      await chmod(tmp, 0o600).catch(() => undefined);
+      await rename(tmp, target.path);
+    } catch (error) {
+      await unlink(tmp).catch(() => undefined);
+      throw error;
+    }
+    return {
+      path: target.path,
+      relativePath: target.relativePath,
+      size: data.length,
     };
   }
 

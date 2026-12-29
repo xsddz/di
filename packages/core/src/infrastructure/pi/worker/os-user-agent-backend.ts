@@ -63,6 +63,15 @@ import type {
 } from "../../../ports/agent/types.js";
 import type { ChannelInstanceProfile, ConversationScope } from "../../../ports/platform/types.js";
 import type {
+  BrowserActInput,
+  BrowserConfig,
+  BrowserEvalOptions,
+  BrowserOpenOptions,
+  BrowserPort,
+  BrowserScreenshotOptions,
+  BrowserSnapshotOptions,
+} from "../../../ports/browser/browser.js";
+import type {
   ProviderDraft,
   ProviderInfo,
   ProviderManagement,
@@ -98,6 +107,8 @@ export interface OsUserAgentBackendOptions {
   sessionMode?: "persistent" | "memory";
   maxPendingOperationsPerUser?: number;
   idleWorkerTimeoutMs?: number;
+  browserConfig?: BrowserConfig;
+  controlPlaneBrowser?: BrowserPort;
   onWorkerLog?: (userId: string, line: string) => void;
 }
 
@@ -224,6 +235,7 @@ class RemoteUserAgentRuntime implements UserAgentRuntime {
     private preferredDefaultModel: string | undefined,
     private readonly ephemeral?: boolean,
     private freshSession?: boolean,
+    private browserEnabled?: boolean,
   ) {}
 
   get capabilities(): AgentBackendCapabilities {
@@ -236,6 +248,10 @@ class RemoteUserAgentRuntime implements UserAgentRuntime {
 
   setFreshSession(freshSession?: boolean): void {
     this.freshSession = freshSession;
+  }
+
+  setBrowserEnabled(browserEnabled?: boolean): void {
+    this.browserEnabled = browserEnabled;
   }
 
   invalidateFromBackend(): void {
@@ -264,6 +280,7 @@ class RemoteUserAgentRuntime implements UserAgentRuntime {
         ...(this.preferredDefaultModel ? { preferredDefaultModel: this.preferredDefaultModel } : {}),
         ...(this.ephemeral ? { ephemeral: true } : {}),
         ...(this.freshSession ? { freshSession: true } : {}),
+        ...(this.browserEnabled !== undefined ? { browserEnabled: this.browserEnabled } : {}),
       },
       hooks,
     );
@@ -297,17 +314,25 @@ class RemoteUserAgentRuntime implements UserAgentRuntime {
           ...(images?.length ? { images } : {}),
           expandPromptTemplates,
         },
-        onProgress
-          ? {
-              onEvent: (event, payload) => {
-                if (event !== "progress") return;
-                const data = payload as { text?: string; meta?: ChatProgressMeta } | undefined;
-                if (data?.text) {
-                  progressChain = progressChain.then(() => onProgress(data.text!, data.meta)).catch(() => undefined);
-                }
-              },
+        {
+          ...(onProgress
+            ? {
+                onEvent: (event: string, payload: unknown) => {
+                  if (event !== "progress") return;
+                  const data = payload as { text?: string; meta?: ChatProgressMeta } | undefined;
+                  if (data?.text) {
+                    progressChain = progressChain.then(() => onProgress(data.text!, data.meta)).catch(() => undefined);
+                  }
+                },
+              }
+            : {}),
+          onCallback: async (callback: string, payload: unknown) => {
+            if (callback === "browser.call") {
+              return this.backend.handleControlPlaneBrowserCall(this.userId, payload);
             }
-          : undefined,
+            throw new Error(`未支持的聊天回调：${callback}`);
+          },
+        },
       );
     } finally {
       await progressChain;
@@ -548,7 +573,7 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
         import: persistent,
         export: ["html", "jsonl"] as const,
       },
-      conversation: { streaming: true, abort: true, compaction: true, images: true, directShell: true },
+      conversation: { streaming: true, abort: true, compaction: true, images: true, directShell: true, browser: true },
       models: { selection: true, persistentDefault: true, thinking: true, scopedModels: true },
       authentication: ["oauth", "device_code", "api_key", "ambient"] as const,
       settings: true,
@@ -755,6 +780,21 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
     child.once("exit", (code, signal) => onExit(signal ? `signal ${signal}` : `code ${code ?? "unknown"}`));
 
     try {
+      const sanitizedBrowser = this.options.browserConfig
+        ? {
+            enabled: this.options.browserConfig.enabled,
+            mode: this.options.browserConfig.mode,
+            ...(this.options.browserConfig.executablePath ? { executablePath: this.options.browserConfig.executablePath } : {}),
+            idleTimeoutMs: this.options.browserConfig.idleTimeoutMs,
+            navigationTimeoutMs: this.options.browserConfig.navigationTimeoutMs,
+            allowPrivateNetwork: this.options.browserConfig.allowPrivateNetwork,
+            persistProfile: this.options.browserConfig.persistProfile,
+            viewport: this.options.browserConfig.viewport,
+            ...(this.options.browserConfig.maxPagesPerUser !== undefined
+              ? { maxPagesPerUser: this.options.browserConfig.maxPagesPerUser }
+              : {}),
+          }
+        : undefined;
       await this.sendRpc(
         handle,
         "init",
@@ -764,6 +804,8 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
           virtualGlobal: snapshot,
           sessionMode: this.sessionMode,
           maxPendingOperationsPerUser: this.maxPendingOperationsPerUser,
+          ...(sanitizedBrowser ? { browser: sanitizedBrowser } : {}),
+          ...(this.options.controlPlaneBrowser ? { useControlPlaneBrowser: true } : {}),
         },
         undefined,
         30_000,
@@ -885,6 +927,31 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
     return this.options.fileDelivery.propose(userId, relativePath);
   }
 
+  /** 控制面代理远端 CDP 浏览器调用（确保远程 CDP 凭据与多用户 BrowserContext 隔离不暴露给 Worker）。 */
+  async handleControlPlaneBrowserCall(userId: string, rawPayload: unknown): Promise<unknown> {
+    const browser = this.options.controlPlaneBrowser;
+    if (!browser) {
+      throw new Error("控制面未配置远程浏览器实例。");
+    }
+    const payload = (rawPayload ?? {}) as Record<string, unknown>;
+    const op = String(payload.op ?? "");
+    const scopeKey = String(payload.scopeKey ?? userId);
+    switch (op) {
+      case "open":
+        return browser.open(userId, scopeKey, String(payload.target ?? ""), payload.options as BrowserOpenOptions | undefined);
+      case "snapshot":
+        return browser.snapshot(userId, scopeKey, payload.options as BrowserSnapshotOptions | undefined);
+      case "act":
+        return browser.act(userId, scopeKey, payload.input as BrowserActInput);
+      case "screenshot":
+        return browser.screenshot(userId, scopeKey, payload.options as BrowserScreenshotOptions | undefined);
+      case "evaluate":
+        return browser.evaluate(userId, scopeKey, String(payload.script ?? ""), payload.options as BrowserEvalOptions | undefined);
+      default:
+        throw new Error(`未知的浏览器回调操作：${op}`);
+    }
+  }
+
   private async terminateHandle(handle: WorkerProcessHandle, graceful: boolean): Promise<void> {
     if (this.workers.get(handle.userId) === handle) {
       this.workers.delete(handle.userId);
@@ -940,6 +1007,7 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
       this.options.proxy.revokeUser(userId);
       this.knownHomeDirs.delete(userId);
     }
+    await this.options.controlPlaneBrowser?.closeUser(userId).catch(() => undefined);
     if (starting) {
       const startedHandle = await starting.catch(() => undefined);
       if (startedHandle && !startedHandle.closed) {
@@ -953,7 +1021,7 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
   // ---- AgentBackend ----
 
   async openUserRuntime(input: OpenUserRuntimeInput): Promise<UserAgentRuntime> {
-    const { userId, workspaceDir, agentDir, conversationScope, preferredDefaultModel, ephemeral, freshSession } = input;
+    const { userId, workspaceDir, agentDir, conversationScope, preferredDefaultModel, ephemeral, freshSession, browserEnabled } = input;
     if (conversationScope && (!conversationScope.id.trim() || conversationScope.id.length > 512)) {
       throw backendError("runtime.invalidated", "Conversation scope ID 必须是 1 到 512 个字符。");
     }
@@ -972,9 +1040,19 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
     if (existing) {
       if (preferredDefaultModel !== undefined) existing.setPreferredDefaultModel(preferredDefaultModel);
       if (freshSession !== undefined) existing.setFreshSession(freshSession);
+      if ("browserEnabled" in input) existing.setBrowserEnabled(browserEnabled);
       return existing;
     }
-    const handle = new RemoteUserAgentRuntime(this, userId, key, conversationScope, preferredDefaultModel, ephemeral, freshSession);
+    const handle = new RemoteUserAgentRuntime(
+      this,
+      userId,
+      key,
+      conversationScope,
+      preferredDefaultModel,
+      ephemeral,
+      freshSession,
+      browserEnabled,
+    );
     this.runtimeHandles.set(key, handle);
     try {
       await this.callWorker(userId, "runtime.open", {
@@ -982,6 +1060,7 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
         ...(preferredDefaultModel ? { preferredDefaultModel } : {}),
         ...(ephemeral ? { ephemeral: true } : {}),
         ...(freshSession ? { freshSession: true } : {}),
+        ...(browserEnabled !== undefined ? { browserEnabled } : {}),
       });
     } catch (error) {
       if (this.runtimeHandles.get(key) === handle) this.runtimeHandles.delete(key);
@@ -1019,6 +1098,7 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
     this.runtimeHandles.clear();
     const allUsers = new Set([...this.workers.keys(), ...this.startingWorkers.keys()]);
     await Promise.allSettled([...allUsers].map((userId) => this.terminateWorker(userId, true)));
+    await this.options.controlPlaneBrowser?.shutdown().catch(() => undefined);
     await this.options.proxy.stop();
   }
 
@@ -1099,6 +1179,17 @@ export class OsUserAgentBackend implements AgentBackend, RuntimeAdministration, 
   ): Promise<{ path: string; relativePath: string }> {
     return this.callWorker<{ path: string; relativePath: string }>(userId, "userSpace.resolveWorkspaceOutputPath", {
       relativePath,
+    });
+  }
+
+  async writeWorkspaceFile(
+    userId: string,
+    relativePath: string,
+    data: Buffer,
+  ): Promise<{ path: string; relativePath: string; size: number }> {
+    return this.callWorker<{ path: string; relativePath: string; size: number }>(userId, "userSpace.writeWorkspaceFile", {
+      relativePath,
+      dataBase64: data.toString("base64"),
     });
   }
 

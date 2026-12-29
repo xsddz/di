@@ -23,6 +23,7 @@ DI 是一个**以协议为核心边界**设计的多用户 AI 助手服务平台
 | [Provider Management 协议](./protocols/provider-management.md) | 用户级自定义/覆盖供应商与安全模型发现 | `packages/core/src/ports/provider/` | [pi 后端](./implementations/pi-backend.md) · [Linux `os-user` 隔离](./implementations/os-user-isolation.md) |
 | [管理与运维协议](./protocols/administration.md) | `GlobalModelCatalog` + `RuntimeAdministration` | `packages/core/src/ports/administration/` | [pi 后端](./implementations/pi-backend.md) · [Linux `os-user` 隔离](./implementations/os-user-isolation.md) · 消费方：[`@di/core`](./implementations/core.md) |
 | [用户空间与进程间控制协议](./protocols/isolation-and-ipc.md) | `UserSpaceDriver` + Worker NDJSON RPC + LocalControl IPC | `user-space.ts`、`worker-protocol.ts`、`local-control.ts` | [Linux `os-user` 隔离](./implementations/os-user-isolation.md) · [CLI 渠道](./implementations/channel-cli.md) · 消费方：[`@di/core`](./implementations/core.md) |
+| [Browser 能力协议](./protocols/browser.md) | `BrowserPort` 网页交互、工作区本地 HTML 预览、截图与隔离边界 | `packages/core/src/ports/browser/browser.ts` | [浏览器 CDP 引擎](./implementations/browser-cdp.md) · [pi 后端](./implementations/pi-backend.md) · [Linux `os-user` 隔离](./implementations/os-user-isolation.md) |
 
 > 协议编写规范、设计原则与版本演进规则见 [协议目录总览](./protocols/README.md)。
 
@@ -34,7 +35,7 @@ DI 是一个**以协议为核心边界**设计的多用户 AI 助手服务平台
 
 仅定义契约、数据结构、错误分类与安全不变量，零具体渠道或底层 SDK 细节：
 
-- [protocols/README.md](./protocols/README.md) · [channel-adapter.md](./protocols/channel-adapter.md) · [interaction.md](./protocols/interaction.md) · [secret-input.md](./protocols/secret-input.md) · [conversation-scope.md](./protocols/conversation-scope.md) · [agent-backend.md](./protocols/agent-backend.md) · [provider-management.md](./protocols/provider-management.md) · [administration.md](./protocols/administration.md) · [isolation-and-ipc.md](./protocols/isolation-and-ipc.md)
+- [protocols/README.md](./protocols/README.md) · [channel-adapter.md](./protocols/channel-adapter.md) · [interaction.md](./protocols/interaction.md) · [secret-input.md](./protocols/secret-input.md) · [conversation-scope.md](./protocols/conversation-scope.md) · [agent-backend.md](./protocols/agent-backend.md) · [provider-management.md](./protocols/provider-management.md) · [administration.md](./protocols/administration.md) · [isolation-and-ipc.md](./protocols/isolation-and-ipc.md) · [browser.md](./protocols/browser.md)
 
 ### 2. 实现层（`docs/implementations/` · How）
 
@@ -44,6 +45,7 @@ DI 是一个**以协议为核心边界**设计的多用户 AI 助手服务平台
 - [`pi-backend.md`](./implementations/pi-backend.md) — 默认 `pi 1.10.0` 引擎、防腐蚀层与升级清单
 - [`openai-compatible-backend.md`](./implementations/openai-compatible-backend.md) — 非 pi 参考验证实现与双向迁移
 - [`os-user-isolation.md`](./implementations/os-user-isolation.md) — Linux 系统用户隔离、降权 Worker 与零密钥反代
+- [`browser-cdp.md`](./implementations/browser-cdp.md) — 零依赖纯 TS CDP 浏览器引擎、工作区本地 HTML 预览与 Pi 工具适配
 - [`channel-feishu.md`](./implementations/channel-feishu.md) — 飞书多机器人长连接与 Card 2.0 适配实现
 - [`channel-cli.md`](./implementations/channel-cli.md) — 本地终端 `CliAdapter` 与 `di ask` 实现
 

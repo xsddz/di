@@ -10,6 +10,18 @@
     "shell": "/bin/bash",
     "idleWorkerTimeoutMs": 1800000
   },
+  "browser": {
+    "enabled": false,
+    "mode": "local",
+    "idleTimeoutMs": 180000,
+    "navigationTimeoutMs": 30000,
+    "allowPrivateNetwork": false,
+    "persistProfile": true,
+    "viewport": {
+      "width": 1280,
+      "height": 800
+    }
+  },
   "channels": {
     "feishu": {
       "instances": {

@@ -176,6 +176,7 @@ export function registerAskCommand(program: Command): void {
       const service = new PiService({
         dataDir,
         sessionMode: ephemeral ? "memory" : "persistent",
+        browser: serviceConfig.browser,
         ...(osUserIsolation ? { osUserIsolation } : {}),
       });
       try {

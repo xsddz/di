@@ -18,6 +18,7 @@ export interface AgentBackendCapabilities {
     compaction: boolean;
     images: boolean;
     directShell: boolean;
+    browser?: boolean;
   };
   models: {
     selection: boolean;

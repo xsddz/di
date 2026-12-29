@@ -135,7 +135,22 @@ di service install
   3. **用户目录层（`~/.pi/agent/`）**：在用户下次通过该机器人发消息时懒同步，**严格“只补缺、不覆盖”**，永不覆盖用户已有的 `SOUL.md`、`USER.md`、`MEMORY.md` 或个人扩展。
 - **初始工具集（`--default-tools`）**：仅在用户 `settings.json` 尚未设置 `defaultTools` 时作为初始值写入，不强行覆盖用户已有配置。
 
-### 3. 成员生命周期、`os-user` 绑定与 `/admin` 权限
+### 3. 内置可选浏览器能力（网页操作、本地 HTML 预览与截图）
+
+DI 内置了纯 TypeScript 轻量 CDP 浏览器引擎（零 Playwright/Python 依赖，默认关闭，零默认税），支持两种运行模式：
+
+- **本机无头模式（`mode = "local"`，适合 2GB+ VPS / macOS）**：
+  - 自动探测宿主机 `chromium` / `chrome-headless-shell` / `google-chrome`（Debian/Ubuntu 建议执行 `sudo apt install -y chromium fonts-noto-cjk` 补齐中文字体避免截图乱码）；
+  - `os-user` 模式下直接在用户降权 Worker 内以该用户真实 UID 启动，Profile 隔离在 `~/.cache/di/browser-profile/`；
+  - 默认 **3 分钟无操作自动关闭 Chromium 进程**释放 200~400MB 内存（保留磁盘 Profile），每用户最多保留 3 个标签页；
+  - **本地 HTML 预览**：模型可通过工作区相对路径（如 `demo.html`、`dist/index.html`）预览刚生成的页面，DI 会按需在 `127.0.0.1` 随机端口 + 随机前缀令牌起一只读预览服务（严格限制在用户 `~/workspace/` 内、拒绝软链逃逸，且 `file://` 始终硬拦截）；
+  - 截图保存在 `~/workspace/screenshots/`，供支持视觉的模型直接查看；发回飞书聊天统一走现有 `deliver_file` 确认卡片。
+- **远程 CDP 模式（`mode = "remote"`，适合 512MB~1GB 极低配小鸡）**：
+  - 通过 `di admin browser enable --cdp-url <ws/http地址> [--cdp-auth-env DI_BROWSER_CDP_TOKEN]` 指向独立浏览器节点或云浏览器，本机 0 浏览器内存消耗；
+  - `os-user` 模式下由控制面代理远端调用并按用户创建独立 `Target.createBrowserContext`，远程鉴权令牌绝不暴露给降权 Worker。
+- **私网安全与按实例开关**：默认 `allowPrivateNetwork = false`（拦截 `127.0.0.1`、内网段与 `169.254.169.254` 云 Metadata，仅放行该用户自己的工作区本地预览源）；也可通过 `di channel feishu update <name> --browser` 仅对指定机器人开启，再用 `di doctor --probe` 实测可用性。
+
+### 4. 成员生命周期、`os-user` 绑定与 `/admin` 权限
 
 - **飞书成员自助开通**：新用户私聊机器人发送 `/init <账号名>` 完成注册；在 `os-user` 模式下自动创建独立 Linux 账号 `di_<短ID>`、锁定密码并分配 `0700` 家目录 `/home/di_<短ID>`。
 - **宿主机已有 Linux 用户接入（终端与飞书共用空间）**：
@@ -149,7 +164,7 @@ di service install
   - 需要让用户重新执行 `/init` 开新账号时执行 `di admin user unbind <userId> [--instance feishu:<name>]`；
   - 需将两个账号的渠道身份归并到一个主体时执行 `di admin user merge <fromUserId> <toUserId>`（仅合并身份映射，不合并磁盘目录）。
 
-### 4. 升级、备份、迁移与安全卸载
+### 5. 升级、备份、迁移与安全卸载
 
 - **常规升级**：重新运行 `curl -fsSL https://raw.githubusercontent.com/xsddz/di/main/scripts/install.sh | sh` 即可下载校验新版本并平滑重启后台服务。如果版本更新了内置个人助理模板，再按需执行：
   ```bash
@@ -192,6 +207,7 @@ di channel feishu test
 di channel feishu update <name> --group-mode open --default-model <provider/model>
 di channel feishu update <name> --preset personal-assistant                  # 启用预设并自动更新未改动官方文件
 di channel feishu update <name> --preset personal-assistant --refresh-preset # 备份有差异的旧模板并升级到新版
+di channel feishu update <name> --browser                                    # 仅为该机器人开启内置浏览器能力（--no-browser / --clear-browser）
 di channel feishu disable <name>
 di channel feishu enable <name>
 di channel feishu remove <name> --purge-env
@@ -213,6 +229,9 @@ di admin user enable <userId>
 di admin runtime list                                  # 查看当前活动用户会话与队列
 di admin runtime abort <userId>                        # 强制中止指定用户活动请求
 di admin runtime invalidate <userId>                   # 销毁并回收指定用户运行态缓存
+di admin browser status --probe                        # 探测内置浏览器环境（路径、版本、中文字体或远端 CDP）
+di admin browser enable [--cdp-url <url>] [--probe]    # 全局启用内置浏览器能力（默认 local，传 --cdp-url 切 remote）
+di admin browser disable                               # 全局关闭内置浏览器能力
 ```
 
 ---
@@ -227,4 +246,5 @@ di admin runtime invalidate <userId>                   # 销毁并回收指定�
 | 重复发 `/init` 提示已初始化 | 该飞书账号在当前实例下已绑定用户；需改名用 `di admin user rename`，需重新开号用 `di admin user unbind` |
 | 升级后服务端模板仍为旧版 | 重跑 `di channel feishu update <name> --preset personal-assistant`；若提示存在旧版/定制差异，加 `--refresh-preset`（会先自动备份旧文件）再 `di service reload` |
 | 非 root 用户执行 `di ask` 提示未授权 | `os-user` 模式下管理员需先执行 `di admin user add-os <linuxUser>` 或 `bind-os` 授权该 Linux 用户 |
+| 浏览器中文网页截图显示方块乱码 | Linux 宿主机缺少中文字体；执行 `sudo apt install -y fonts-noto-cjk`（或 `dnf install -y google-noto-sans-cjk-fonts`），再用 `di doctor --probe` 验证 |
 | `os-user` 模式无法启动 | 确认运行在 Linux、具备 root 权限与 `useradd` / `groupadd` / `setpriv`，详见 `di doctor` 输出 |

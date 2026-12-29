@@ -299,13 +299,35 @@ export class CoreService {
     }
 
     const preferredDefaultModel = profile?.defaultModel;
+    const browserEnabled = profile?.browserEnabled;
     if (message.type === "interaction") {
       return this.handleInteraction(user, message.action, message.value, context, message.conversationScope, preferredDefaultModel);
     }
     if (message.type === "attachment") {
-      return this.handleAttachments(user, message.attachments, message.text, context, message.conversationScope, preferredDefaultModel);
+      return this.handleAttachments(
+        user,
+        message.attachments,
+        message.text,
+        context,
+        message.conversationScope,
+        preferredDefaultModel,
+        undefined,
+        undefined,
+        undefined,
+        browserEnabled,
+      );
     }
-    return this.handleUserMessage(user, message.text, context, message.conversationScope, preferredDefaultModel);
+    return this.handleUserMessage(
+      user,
+      message.text,
+      context,
+      message.conversationScope,
+      preferredDefaultModel,
+      undefined,
+      undefined,
+      true,
+      browserEnabled,
+    );
   }
 
   /** 附件只落入当前用户 workspace/inbox，并将图片作为模型原生图片输入 */
@@ -319,6 +341,7 @@ export class CoreService {
     ephemeral?: boolean,
     freshSession?: boolean,
     onRuntimeWillOpen?: () => void,
+    browserEnabled?: boolean,
   ): Promise<OutgoingMessage> {
     if (attachments.length === 0) return { title: "附件处理失败", text: "消息中没有可用附件。" };
     if (attachments.length > MAX_ATTACHMENTS) {
@@ -396,7 +419,18 @@ export class CoreService {
       : undefined;
 
     onRuntimeWillOpen?.();
-    return this.handleChat(user, prompt, context, images, false, conversationScope, preferredDefaultModel, ephemeral, freshSession);
+    return this.handleChat(
+      user,
+      prompt,
+      context,
+      images,
+      false,
+      conversationScope,
+      preferredDefaultModel,
+      ephemeral,
+      freshSession,
+      browserEnabled,
+    );
   }
 
   private safeAttachmentName(name: string, type: "image" | "file"): string {
@@ -745,6 +779,7 @@ export class CoreService {
     ephemeral?: boolean,
     freshSession?: boolean,
     allowAdmin = true,
+    browserEnabled?: boolean,
   ): Promise<OutgoingMessage> {
     const trimmed = text.trim();
     if (!trimmed) {
@@ -805,9 +840,21 @@ export class CoreService {
           preferredDefaultModel,
           ephemeral,
           freshSession,
+          ...(browserEnabled !== undefined ? { browserEnabled } : {}),
         });
         if (await runtime.hasResourceCommand(commandName)) {
-          return this.handleChat(user, trimmed, context, undefined, true, conversationScope, preferredDefaultModel, ephemeral, freshSession);
+          return this.handleChat(
+            user,
+            trimmed,
+            context,
+            undefined,
+            true,
+            conversationScope,
+            preferredDefaultModel,
+            ephemeral,
+            freshSession,
+            browserEnabled,
+          );
         }
         return {
           title: "未知命令",
@@ -822,7 +869,18 @@ export class CoreService {
       }
     }
 
-    return this.handleChat(user, trimmed, context, undefined, false, conversationScope, preferredDefaultModel, ephemeral, freshSession);
+    return this.handleChat(
+      user,
+      trimmed,
+      context,
+      undefined,
+      false,
+      conversationScope,
+      preferredDefaultModel,
+      ephemeral,
+      freshSession,
+      browserEnabled,
+    );
   }
 
   /**
@@ -1018,6 +1076,7 @@ export class CoreService {
     preferredDefaultModel?: string,
     ephemeral?: boolean,
     freshSession?: boolean,
+    browserEnabled?: boolean,
   ): Promise<OutgoingMessage> {
     try {
       const runtime = await this.chat.openUserRuntime({
@@ -1028,6 +1087,7 @@ export class CoreService {
         preferredDefaultModel,
         ephemeral,
         freshSession,
+        ...(browserEnabled !== undefined ? { browserEnabled } : {}),
       });
       const stopInteraction = runtime.capabilities.conversation.abort
         ? {

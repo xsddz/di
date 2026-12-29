@@ -86,6 +86,7 @@ interface FeishuListEntry {
   hasSystemPrompt: boolean;
   defaultTools?: string[];
   templateDir?: string;
+  browserEnabled?: boolean;
   duplicateAppIdWith?: string[];
 }
 
@@ -122,6 +123,7 @@ function summarizeFeishuInstances(
         hasSystemPrompt: Boolean(instance.systemPrompt),
         ...(instance.defaultTools ? { defaultTools: instance.defaultTools } : {}),
         ...(instance.templateDir ? { templateDir: instance.templateDir } : {}),
+        ...(instance.browserEnabled !== undefined ? { browserEnabled: instance.browserEnabled } : {}),
         ...(duplicateAppIdWith?.length ? { duplicateAppIdWith } : {}),
       };
     });
@@ -149,6 +151,7 @@ function printFeishuList(entries: FeishuListEntry[], envFileUsed?: string): void
     if (item.hasSystemPrompt) extras.push("角色提示词: 已配置");
     if (item.defaultTools) extras.push(`默认工具: ${item.defaultTools.join(",")}`);
     if (item.templateDir) extras.push(`模板目录: ${item.templateDir}`);
+    if (item.browserEnabled !== undefined) extras.push(`浏览器: ${item.browserEnabled ? "启用" : "禁用"}`);
     if (extras.length > 0) console.log(`    角色设定: ${extras.join(" · ")}`);
   }
 }
@@ -302,6 +305,8 @@ export function registerChannelCommand(program: Command): void {
     .option("--template-dir <path>", "该机器人新用户初始化资源模板目录（相对 {dataDir}/config 或绝对路径）")
     .option("--preset <name>", `启用内置模板预设并自动绑定 templateDir（支持：${SUPPORTED_TEMPLATE_PRESETS.join(", ")}）`)
     .option("--refresh-preset", "配合 --preset 使用：将存在本地差异或旧版本的模板文件备份后更新至当前内置版本")
+    .option("--browser", "为该机器人启用内置浏览器能力（覆盖全局 browser.enabled）")
+    .option("--no-browser", "为该机器人显式禁用内置浏览器能力（覆盖全局 browser.enabled）")
     .option("--app-id-env <envName>", "自定义 App ID 环境变量名")
     .option("--app-secret-env <envName>", "自定义 App Secret 环境变量名")
     .option("--app-id <id>", "飞书 App ID（写入 0600 权限 daemon.env，不写入 service.json）")
@@ -325,6 +330,7 @@ export function registerChannelCommand(program: Command): void {
       templateDir?: string;
       preset?: string;
       refreshPreset?: boolean;
+      browser?: boolean;
       appIdEnv?: string;
       appSecretEnv?: string;
       appId?: string;
@@ -453,6 +459,7 @@ export function registerChannelCommand(program: Command): void {
       }
 
       const resolvedTemplateDir = templateDir ?? (presetName && isTemplatePresetName(presetName) ? `templates/${presetName}` : undefined);
+      const browserFlagSet = this.getOptionValueSource("browser") === "cli";
       const entry: FeishuFileConfig = {
         enabled: !options.disabled,
         groupMode: finalGroupMode,
@@ -465,6 +472,7 @@ export function registerChannelCommand(program: Command): void {
         ...(systemPrompt ? { systemPrompt } : {}),
         ...(defaultTools ? { defaultTools } : {}),
         ...(resolvedTemplateDir ? { templateDir: resolvedTemplateDir } : {}),
+        ...(browserFlagSet && options.browser !== undefined ? { browserEnabled: options.browser } : {}),
       };
 
       const effectiveAppId = savedCreds?.appId ?? envLoaded.env[appIdEnv]?.trim();
@@ -552,6 +560,9 @@ export function registerChannelCommand(program: Command): void {
     .option("--preset <name>", `启用内置模板预设并自动绑定 templateDir（支持：${SUPPORTED_TEMPLATE_PRESETS.join(", ")}）`)
     .option("--refresh-preset", "配合 --preset 使用：将存在本地差异或旧版本的模板文件备份后更新至当前内置版本")
     .option("--clear-template-dir", "清除资源模板目录")
+    .option("--browser", "为该机器人启用内置浏览器能力（覆盖全局 browser.enabled）")
+    .option("--no-browser", "为该机器人显式禁用内置浏览器能力（覆盖全局 browser.enabled）")
+    .option("--clear-browser", "清除机器人浏览器开关覆盖（恢复沿用全局 browser.enabled）")
     .option("--app-id-env <envName>", "修改 App ID 环境变量名")
     .option("--app-secret-env <envName>", "修改 App Secret 环境变量名")
     .option("--env-file <path>", "环境变量文件路径（用于校验 App ID 冲突）")
@@ -572,6 +583,8 @@ export function registerChannelCommand(program: Command): void {
       preset?: string;
       refreshPreset?: boolean;
       clearTemplateDir?: boolean;
+      browser?: boolean;
+      clearBrowser?: boolean;
       appIdEnv?: string;
       appSecretEnv?: string;
       envFile?: string;
@@ -582,6 +595,10 @@ export function registerChannelCommand(program: Command): void {
       const nextPrompt = await resolvePromptText(options.systemPrompt, options.systemPromptFile);
       const nextTools = options.defaultTools ? parseToolsOption(options.defaultTools) : undefined;
       const replyInThreadSet = this.getOptionValueSource("replyInThread") === "cli";
+      const browserFlagSet = this.getOptionValueSource("browser") === "cli";
+      if (browserFlagSet && options.clearBrowser) {
+        throw new Error("--browser / --no-browser 不能与 --clear-browser 同时使用。");
+      }
       const presetRaw = options.preset?.trim();
       if (presetRaw && (options.templateDir !== undefined || options.clearTemplateDir)) {
         throw new Error("--preset 不能与 --template-dir 或 --clear-template-dir 同时使用。");
@@ -634,6 +651,8 @@ export function registerChannelCommand(program: Command): void {
         if (options.clearTemplateDir) delete next.templateDir;
         else if (resolvedTemplateDir !== undefined) next.templateDir = resolvedTemplateDir;
         else if (options.templateDir !== undefined) next.templateDir = options.templateDir.trim();
+        if (options.clearBrowser) delete next.browserEnabled;
+        else if (browserFlagSet && options.browser !== undefined) next.browserEnabled = options.browser;
         if (options.appIdEnv !== undefined) next.appIdEnv = options.appIdEnv;
         if (options.appSecretEnv !== undefined) next.appSecretEnv = options.appSecretEnv;
         return next;

@@ -1,7 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, resolve } from "node:path";
-import type { ChannelInstanceProfile } from "@di/core";
+import {
+  DEFAULT_BROWSER_CONFIG,
+  type BrowserConfig,
+  type BrowserMode,
+  type ChannelInstanceProfile,
+} from "@di/core";
 import { resolveEffectiveDataDir } from "./cli-defaults.js";
 
 export const FEISHU_INSTANCE_NAME_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
@@ -29,6 +34,7 @@ export interface FeishuInstanceConfig {
   systemPrompt?: string;
   defaultTools?: string[];
   templateDir?: string;
+  browserEnabled?: boolean;
 }
 
 export type IsolationMode = "none" | "os-user";
@@ -51,10 +57,29 @@ export interface IsolationFileConfig {
   idleWorkerTimeoutMs?: number;
 }
 
+export interface BrowserFileConfig {
+  enabled?: boolean;
+  mode?: BrowserMode;
+  executablePath?: string;
+  cdpUrl?: string;
+  cdpAuthEnv?: string;
+  idleTimeoutMs?: number;
+  navigationTimeoutMs?: number;
+  allowPrivateNetwork?: boolean;
+  persistProfile?: boolean;
+  viewport?: { width?: number; height?: number };
+  maxPagesPerUser?: number;
+}
+
+export interface ServiceBrowserConfig extends BrowserConfig {
+  cdpAuthEnv?: string;
+}
+
 export interface ServiceConfig {
   dataDir: string;
   agent: { maxPendingOperationsPerUser: number };
   isolation: IsolationConfig;
+  browser: ServiceBrowserConfig;
   channels: { feishu: { instances: Record<string, FeishuInstanceConfig> } };
 }
 
@@ -76,17 +101,33 @@ export interface FeishuFileConfig {
   systemPrompt?: string;
   defaultTools?: string[];
   templateDir?: string;
+  browserEnabled?: boolean;
 }
 
 export interface ServiceFileShape {
   agent?: { maxPendingOperationsPerUser?: number };
   isolation?: IsolationFileConfig;
+  browser?: BrowserFileConfig;
   channels?: { feishu?: { instances?: Record<string, FeishuFileConfig> } };
 }
 
-const ROOT_KEYS = new Set(["agent", "isolation", "channels"]);
+const ROOT_KEYS = new Set(["agent", "isolation", "browser", "channels"]);
 const AGENT_KEYS = new Set(["maxPendingOperationsPerUser"]);
 const ISOLATION_KEYS = new Set(["mode", "userPrefix", "homeBaseDir", "group", "shell", "idleWorkerTimeoutMs"]);
+const BROWSER_KEYS = new Set([
+  "enabled",
+  "mode",
+  "executablePath",
+  "cdpUrl",
+  "cdpAuthEnv",
+  "idleTimeoutMs",
+  "navigationTimeoutMs",
+  "allowPrivateNetwork",
+  "persistProfile",
+  "viewport",
+  "maxPagesPerUser",
+]);
+const BROWSER_VIEWPORT_KEYS = new Set(["width", "height"]);
 const USER_PREFIX_PATTERN = /^[a-z][a-z0-9_-]{0,11}$/;
 const POSIX_GROUP_PATTERN = /^[a-z_][a-z0-9_-]{0,31}$/;
 const CHANNEL_KEYS = new Set(["feishu"]);
@@ -103,6 +144,7 @@ const FEISHU_INSTANCE_KEYS = new Set([
   "systemPrompt",
   "defaultTools",
   "templateDir",
+  "browserEnabled",
 ]);
 const ALLOWED_TOOL_SET = new Set<string>(ALLOWED_DEFAULT_TOOLS);
 
@@ -185,6 +227,9 @@ function validateInstance(value: unknown, label: string): FeishuFileConfig {
       throw new Error(`${label}.templateDir 必须是非空目录路径。`);
     }
   }
+  if (value.browserEnabled !== undefined && typeof value.browserEnabled !== "boolean") {
+    throw new Error(`${label}.browserEnabled 必须是 boolean。`);
+  }
   return value as FeishuFileConfig;
 }
 
@@ -238,6 +283,78 @@ function validateFile(value: unknown): ServiceFileShape {
       }
     }
   }
+  if (value.browser !== undefined) {
+    assertObject(value.browser, "service.json.browser");
+    rejectUnknown(value.browser, BROWSER_KEYS, "service.json.browser");
+    if (value.browser.enabled !== undefined && typeof value.browser.enabled !== "boolean") {
+      throw new Error("service.json.browser.enabled 必须是 boolean。");
+    }
+    if (value.browser.mode !== undefined && (typeof value.browser.mode !== "string" || !["local", "remote"].includes(value.browser.mode))) {
+      throw new Error("service.json.browser.mode 无效（仅支持 local 或 remote）。");
+    }
+    if (value.browser.executablePath !== undefined) {
+      if (typeof value.browser.executablePath !== "string" || (value.browser.executablePath.trim() && !isAbsolute(value.browser.executablePath.trim()))) {
+        throw new Error("service.json.browser.executablePath 必须是绝对路径或空字符串。");
+      }
+    }
+    if (value.browser.cdpUrl !== undefined) {
+      if (typeof value.browser.cdpUrl !== "string") {
+        throw new Error("service.json.browser.cdpUrl 必须是字符串。");
+      }
+      const trimmedCdp = value.browser.cdpUrl.trim();
+      if (trimmedCdp) {
+        let parsed: URL;
+        try {
+          parsed = new URL(trimmedCdp);
+        } catch {
+          throw new Error("service.json.browser.cdpUrl 不是合法 URL。");
+        }
+        if (!["ws:", "wss:", "http:", "https:"].includes(parsed.protocol)) {
+          throw new Error("service.json.browser.cdpUrl 协议必须为 ws://、wss://、http:// 或 https://。");
+        }
+      }
+    }
+    if (value.browser.cdpAuthEnv !== undefined) {
+      if (typeof value.browser.cdpAuthEnv !== "string" || !ENV_VAR_NAME_PATTERN.test(value.browser.cdpAuthEnv)) {
+        throw new Error("service.json.browser.cdpAuthEnv 必须是环境变量名称（如 DI_BROWSER_CDP_TOKEN）。");
+      }
+    }
+    if (value.browser.idleTimeoutMs !== undefined) {
+      const ms = value.browser.idleTimeoutMs;
+      if (typeof ms !== "number" || !Number.isInteger(ms) || ms < 10_000 || ms > 3_600_000) {
+        throw new Error("service.json.browser.idleTimeoutMs 必须是 10000 到 3600000 之间的整数毫秒值。");
+      }
+    }
+    if (value.browser.navigationTimeoutMs !== undefined) {
+      const ms = value.browser.navigationTimeoutMs;
+      if (typeof ms !== "number" || !Number.isInteger(ms) || ms < 1_000 || ms > 120_000) {
+        throw new Error("service.json.browser.navigationTimeoutMs 必须是 1000 到 120000 之间的整数毫秒值。");
+      }
+    }
+    if (value.browser.allowPrivateNetwork !== undefined && typeof value.browser.allowPrivateNetwork !== "boolean") {
+      throw new Error("service.json.browser.allowPrivateNetwork 必须是 boolean。");
+    }
+    if (value.browser.persistProfile !== undefined && typeof value.browser.persistProfile !== "boolean") {
+      throw new Error("service.json.browser.persistProfile 必须是 boolean。");
+    }
+    if (value.browser.maxPagesPerUser !== undefined) {
+      const maxPages = value.browser.maxPagesPerUser;
+      if (typeof maxPages !== "number" || !Number.isInteger(maxPages) || maxPages < 1 || maxPages > 10) {
+        throw new Error("service.json.browser.maxPagesPerUser 必须是 1 到 10 之间的整数。");
+      }
+    }
+    if (value.browser.viewport !== undefined) {
+      assertObject(value.browser.viewport, "service.json.browser.viewport");
+      rejectUnknown(value.browser.viewport, BROWSER_VIEWPORT_KEYS, "service.json.browser.viewport");
+      const vp = value.browser.viewport;
+      if (vp.width !== undefined && (typeof vp.width !== "number" || !Number.isInteger(vp.width) || vp.width < 320 || vp.width > 3840)) {
+        throw new Error("service.json.browser.viewport.width 必须是 320 到 3840 之间的整数。");
+      }
+      if (vp.height !== undefined && (typeof vp.height !== "number" || !Number.isInteger(vp.height) || vp.height < 240 || vp.height > 2160)) {
+        throw new Error("service.json.browser.viewport.height 必须是 240 到 2160 之间的整数。");
+      }
+    }
+  }
   if (value.channels === undefined) return value as ServiceFileShape;
   assertObject(value.channels, "service.json.channels");
   rejectUnknown(value.channels, CHANNEL_KEYS, "service.json.channels");
@@ -286,6 +403,7 @@ function resolvedInstance(id: string, value: FeishuFileConfig): FeishuInstanceCo
     ...(value.systemPrompt?.trim() ? { systemPrompt: value.systemPrompt.trim() } : {}),
     ...(value.defaultTools?.length ? { defaultTools: [...new Set(value.defaultTools)] } : {}),
     ...(value.templateDir?.trim() ? { templateDir: value.templateDir.trim() } : {}),
+    ...(value.browserEnabled !== undefined ? { browserEnabled: value.browserEnabled } : {}),
   };
 }
 
@@ -298,7 +416,13 @@ export function resolveFeishuInstanceProfile(
   const templateDir = instance.templateDir
     ? (isAbsolute(instance.templateDir) ? instance.templateDir : resolve(dataDir, "config", instance.templateDir))
     : undefined;
-  if (!instance.defaultModel && !instance.systemPrompt && !instance.defaultTools?.length && !templateDir) {
+  if (
+    !instance.defaultModel &&
+    !instance.systemPrompt &&
+    !instance.defaultTools?.length &&
+    !templateDir &&
+    instance.browserEnabled === undefined
+  ) {
     return undefined;
   }
   return {
@@ -306,6 +430,7 @@ export function resolveFeishuInstanceProfile(
     ...(instance.systemPrompt ? { systemPrompt: instance.systemPrompt } : {}),
     ...(instance.defaultTools?.length ? { defaultTools: instance.defaultTools } : {}),
     ...(templateDir ? { templateDir } : {}),
+    ...(instance.browserEnabled !== undefined ? { browserEnabled: instance.browserEnabled } : {}),
   };
 }
 
@@ -377,6 +502,7 @@ export async function mutateFeishuInstanceConfig(
   const nextFile: ServiceFileShape = {
     agent: data.agent ?? { maxPendingOperationsPerUser: 8 },
     ...(data.isolation ? { isolation: data.isolation } : {}),
+    ...(data.browser ? { browser: data.browser } : {}),
     channels: {
       ...(data.channels ?? {}),
       feishu: {
@@ -423,10 +549,59 @@ export async function mutateIsolationConfig(
   const nextFile: ServiceFileShape = {
     agent: data.agent ?? { maxPendingOperationsPerUser: 8 },
     isolation: merged,
+    ...(data.browser ? { browser: data.browser } : {}),
     channels: data.channels ?? { feishu: { instances: {} } },
   };
   await writeServiceFileAtomic(configPath, nextFile);
   return { configPath, isolation: resolveIsolationConfig(merged) };
+}
+
+export function resolveBrowserConfig(
+  file?: BrowserFileConfig,
+  env: NodeJS.ProcessEnv = process.env,
+): ServiceBrowserConfig {
+  const cdpAuthEnv = file?.cdpAuthEnv?.trim() || undefined;
+  const cdpAuthToken = cdpAuthEnv ? env[cdpAuthEnv]?.trim() || undefined : undefined;
+  const executablePath = file?.executablePath?.trim() || undefined;
+  const cdpUrl = file?.cdpUrl?.trim() || undefined;
+  return {
+    enabled: file?.enabled ?? DEFAULT_BROWSER_CONFIG.enabled,
+    mode: file?.mode ?? DEFAULT_BROWSER_CONFIG.mode,
+    ...(executablePath ? { executablePath } : {}),
+    ...(cdpUrl ? { cdpUrl } : {}),
+    ...(cdpAuthEnv ? { cdpAuthEnv } : {}),
+    ...(cdpAuthToken ? { cdpAuthToken } : {}),
+    idleTimeoutMs: file?.idleTimeoutMs ?? DEFAULT_BROWSER_CONFIG.idleTimeoutMs,
+    navigationTimeoutMs: file?.navigationTimeoutMs ?? DEFAULT_BROWSER_CONFIG.navigationTimeoutMs,
+    allowPrivateNetwork: file?.allowPrivateNetwork ?? DEFAULT_BROWSER_CONFIG.allowPrivateNetwork,
+    persistProfile: file?.persistProfile ?? DEFAULT_BROWSER_CONFIG.persistProfile,
+    viewport: {
+      width: file?.viewport?.width ?? DEFAULT_BROWSER_CONFIG.viewport.width,
+      height: file?.viewport?.height ?? DEFAULT_BROWSER_CONFIG.viewport.height,
+    },
+    maxPagesPerUser: file?.maxPagesPerUser ?? DEFAULT_BROWSER_CONFIG.maxPagesPerUser,
+  };
+}
+
+/** 原子更新 service.json 中的 browser 配置段。 */
+export async function mutateBrowserConfig(
+  input: ServiceConfigInput,
+  browser: BrowserFileConfig,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<{ configPath: string; browser: ServiceBrowserConfig }> {
+  const { configPath } = resolveServicePaths(input, env);
+  const { data } = await readRawServiceFile(configPath);
+  const merged = Object.fromEntries(
+    Object.entries({ ...(data.browser ?? {}), ...browser }).filter(([, v]) => v !== undefined),
+  ) as BrowserFileConfig;
+  const nextFile: ServiceFileShape = {
+    agent: data.agent ?? { maxPendingOperationsPerUser: 8 },
+    ...(data.isolation ? { isolation: data.isolation } : {}),
+    browser: merged,
+    channels: data.channels ?? { feishu: { instances: {} } },
+  };
+  await writeServiceFileAtomic(configPath, nextFile);
+  return { configPath, browser: resolveBrowserConfig(merged, env) };
 }
 
 export interface DuplicateFeishuAppId {
@@ -494,6 +669,7 @@ export async function loadServiceConfig(input: ServiceConfigInput = {}, env: Nod
       maxPendingOperationsPerUser: input.maxPendingOperationsPerUser ?? parsePositiveInteger(env.PI_MAX_PENDING_OPERATIONS_PER_USER, "PI_MAX_PENDING_OPERATIONS_PER_USER") ?? file.agent?.maxPendingOperationsPerUser ?? 8,
     },
     isolation: resolveIsolationConfig(file.isolation),
+    browser: resolveBrowserConfig(file.browser, env),
     channels: { feishu: { instances } },
   };
 }

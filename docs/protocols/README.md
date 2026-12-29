@@ -17,8 +17,8 @@
   │         CoreService · CommandService · AdminService · Domain        │
   └─────────┬──────────────────┬───────────────────────┬────────────────┘
             │                  │                       │
-            │ AgentBackend     │ ProviderManagement    │ Administration
-            │ (+ Migration)    │                       │ (ModelCatalog + RuntimeAdmin)
+            │ AgentBackend     │ ProviderManagement    │ Administration / Browser
+            │ (+ Migration)    │                       │ (ModelCatalog · Runtime · BrowserPort)
             ▼                  ▼                       ▼
   ┌─────────────────────────────────────────────────────────────────────┐
   │       基础设施实现层（Pi 单进程 / OsUser 多进程隔离 / 参考实现）        │
@@ -38,6 +38,7 @@
 | [Provider Management 协议](./provider-management.md) | Core ↔ 用户供应商配置 | v1 · 已实现 | `packages/core/src/ports/provider/provider-management.ts` |
 | [管理与运维协议](./administration.md) | AdminService ↔ 全局模型目录 / Runtime 运维 | v1 · 已实现 | `packages/core/src/ports/administration/` |
 | [用户空间与进程间控制协议](./isolation-and-ipc.md) | 控制面 ↔ 隔离 Worker / 本地 CLI | v1 · 已实现 | `UserSpaceDriver`、`worker-protocol.ts`、`local-control.ts` |
+| [Browser 能力协议](./browser.md) | Agent 引擎 ↔ 可选浏览器引擎 | v1 · 已实现 | `packages/core/src/ports/browser/browser.ts` |
 
 ## 规范用语
 

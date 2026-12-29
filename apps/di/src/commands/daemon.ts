@@ -123,6 +123,7 @@ async function runDaemon(input: ServiceConfigInput & { envFile?: string }): Prom
   const service = new PiService({
     dataDir: currentConfig.dataDir,
     maxPendingOperationsPerUser: currentConfig.agent.maxPendingOperationsPerUser,
+    browser: currentConfig.browser,
     ...(osUserIsolation ? { osUserIsolation } : {}),
     resolveInstanceProfile: (platform, instanceId) => {
       if (platform !== "feishu") return undefined;
@@ -140,6 +141,19 @@ async function runDaemon(input: ServiceConfigInput & { envFile?: string }): Prom
       ? `[daemon] 隔离模式: os-user（前缀 ${currentConfig.isolation.userPrefix}，家目录 ${currentConfig.isolation.homeBaseDir}，组 ${currentConfig.isolation.group}）`
       : "[daemon] 隔离模式: none（单进程轻量模式）",
   );
+  const browserEnabledInstances = Object.entries(currentConfig.channels.feishu.instances)
+    .filter(([, inst]) => inst.enabled && inst.browserEnabled === true)
+    .map(([id]) => id);
+  if (currentConfig.browser.enabled || browserEnabledInstances.length > 0) {
+    const scopeText = currentConfig.browser.enabled
+      ? "全局启用"
+      : `按实例启用 (${browserEnabledInstances.join(", ")})`;
+    const targetText =
+      currentConfig.browser.mode === "remote"
+        ? `remote (${currentConfig.browser.cdpUrl || "未配置 cdpUrl"})`
+        : `local (空闲 ${Math.round(currentConfig.browser.idleTimeoutMs / 1000)}s 自动回收)`;
+    console.log(`[daemon] 浏览器能力: ${scopeText} · ${targetText}`);
+  }
   try {
     const modelStatus = await service.admin.getModelStatus();
     if (modelStatus.configError) {

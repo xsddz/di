@@ -7,6 +7,7 @@
  * 2. 将 console.log/info/warn/debug 全部重定向到 stderr，确保 stdout 仅为纯净 NDJSON 协议流；
  * 3. 不读取控制面目录的任何全局 auth.json / models.json，仅使用经 stdin 下发的内存脱敏快照。
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { inspect } from "node:util";
 import { FileDeliveryService } from "../../../domain/delivery/file-delivery-service.js";
@@ -18,8 +19,24 @@ import type {
   SafeSettingKey,
   ThinkingLevel,
 } from "../../../ports/agent/types.js";
+import {
+  DEFAULT_BROWSER_CONFIG,
+  type BrowserActInput,
+  type BrowserActionResult,
+  type BrowserConfig,
+  type BrowserEvalOptions,
+  type BrowserEvalResult,
+  type BrowserOpenOptions,
+  type BrowserOpenResult,
+  type BrowserPort,
+  type BrowserScreenshotOptions,
+  type BrowserScreenshotResult,
+  type BrowserSnapshotOptions,
+  type BrowserSnapshotResult,
+} from "../../../ports/browser/browser.js";
 import type { ChannelInstanceProfile, ConversationScope } from "../../../ports/platform/types.js";
 import type { UserAgentRuntime } from "../../../ports/agent/agent-backend.js";
+import { CdpBrowserManager } from "../../browser/cdp-browser-manager.js";
 import { PiAgentBackend } from "../agent/pi-agent-backend.js";
 import { PiConfigService, type VirtualGlobalConfig } from "../config/pi-config-service.js";
 import { PiProviderManagement } from "../provider/pi-provider-service.js";
@@ -41,6 +58,8 @@ export interface WorkerInitParams {
   virtualGlobal: VirtualGlobalConfig;
   sessionMode?: "persistent" | "memory";
   maxPendingOperationsPerUser?: number;
+  browser?: Omit<BrowserConfig, "cdpUrl" | "cdpAuthToken">;
+  useControlPlaneBrowser?: boolean;
 }
 
 interface ScopedRuntimeKey {
@@ -48,6 +67,7 @@ interface ScopedRuntimeKey {
   preferredDefaultModel?: string;
   ephemeral?: boolean;
   freshSession?: boolean;
+  browserEnabled?: boolean;
 }
 
 function assertPrivilegesDropped(options: RunPiWorkerOptions): void {
@@ -131,6 +151,7 @@ export async function runPiWorker(options: RunPiWorkerOptions = {}): Promise<voi
   let backend!: PiAgentBackend;
 
   const pendingCallbacks = new Map<string, { resolve: (value: unknown) => void; reject: (error: Error) => void }>();
+  const chatRequestIdStorage = new AsyncLocalStorage<string>();
 
   const requestCallback = <T>(
     requestId: string,
@@ -176,6 +197,7 @@ export async function runPiWorker(options: RunPiWorkerOptions = {}): Promise<voi
       preferredDefaultModel: params.preferredDefaultModel,
       ephemeral: params.ephemeral,
       freshSession: params.freshSession,
+      ...(params.browserEnabled !== undefined ? { browserEnabled: params.browserEnabled } : {}),
     });
   };
 
@@ -211,9 +233,43 @@ export async function runPiWorker(options: RunPiWorkerOptions = {}): Promise<voi
       config = new PiConfigService(userSpace, { virtualGlobal: initParams.virtualGlobal });
       fileDelivery = new FileDeliveryService(userSpace);
       provider = new PiProviderManagement(userSpace, config);
+      const browserConfig = initParams.browser ?? DEFAULT_BROWSER_CONFIG;
+      const browserPort: BrowserPort = initParams.useControlPlaneBrowser
+        ? {
+            open: (_u, scopeKey, target, options?: BrowserOpenOptions) => {
+              const reqId = chatRequestIdStorage.getStore();
+              if (!reqId) return Promise.reject(new Error("缺少浏览器回调上下文。"));
+              return requestCallback<BrowserOpenResult>(reqId, "browser.call", { op: "open", scopeKey, target, options });
+            },
+            snapshot: (_u, scopeKey, options?: BrowserSnapshotOptions) => {
+              const reqId = chatRequestIdStorage.getStore();
+              if (!reqId) return Promise.reject(new Error("缺少浏览器回调上下文。"));
+              return requestCallback<BrowserSnapshotResult>(reqId, "browser.call", { op: "snapshot", scopeKey, options });
+            },
+            act: (_u, scopeKey, input: BrowserActInput) => {
+              const reqId = chatRequestIdStorage.getStore();
+              if (!reqId) return Promise.reject(new Error("缺少浏览器回调上下文。"));
+              return requestCallback<BrowserActionResult>(reqId, "browser.call", { op: "act", scopeKey, input });
+            },
+            screenshot: (_u, scopeKey, options?: BrowserScreenshotOptions) => {
+              const reqId = chatRequestIdStorage.getStore();
+              if (!reqId) return Promise.reject(new Error("缺少浏览器回调上下文。"));
+              return requestCallback<BrowserScreenshotResult>(reqId, "browser.call", { op: "screenshot", scopeKey, options });
+            },
+            evaluate: (_u, scopeKey, script: string, options?: BrowserEvalOptions) => {
+              const reqId = chatRequestIdStorage.getStore();
+              if (!reqId) return Promise.reject(new Error("缺少浏览器回调上下文。"));
+              return requestCallback<BrowserEvalResult>(reqId, "browser.call", { op: "evaluate", scopeKey, script, options });
+            },
+            closeUser: async () => undefined,
+            shutdown: async () => undefined,
+          }
+        : new CdpBrowserManager({ userSpace, config: browserConfig });
       backend = new PiAgentBackend(userSpace, config, fileDelivery, {
         sessionMode: initParams.sessionMode ?? "persistent",
         maxPendingOperationsPerUser: initParams.maxPendingOperationsPerUser,
+        browser: browserPort,
+        browserDefaultEnabled: Boolean(browserConfig.enabled),
       });
       initialized = true;
       return {
@@ -264,6 +320,10 @@ export async function runPiWorker(options: RunPiWorkerOptions = {}): Promise<voi
     }
     if (method === "userSpace.resolveWorkspaceOutputPath") {
       return userSpace.resolveWorkspaceOutputPath(userId, String(p.relativePath ?? ""));
+    }
+    if (method === "userSpace.writeWorkspaceFile") {
+      const data = Buffer.from(String(p.dataBase64 ?? ""), "base64");
+      return userSpace.writeWorkspaceFile(userId, String(p.relativePath ?? ""), data);
     }
     if (method === "userSpace.writeInboxFile") {
       const data = Buffer.from(String(p.dataBase64 ?? ""), "base64");
@@ -320,6 +380,7 @@ export async function runPiWorker(options: RunPiWorkerOptions = {}): Promise<voi
       preferredDefaultModel: p.preferredDefaultModel as string | undefined,
       ephemeral: p.ephemeral ? true : undefined,
       freshSession: p.freshSession ? true : undefined,
+      browserEnabled: typeof p.browserEnabled === "boolean" ? p.browserEnabled : undefined,
     };
     const runtime = await openRuntime(runtimeKey);
 
@@ -334,15 +395,17 @@ export async function runPiWorker(options: RunPiWorkerOptions = {}): Promise<voi
         return { ok: true };
       case "runtime.chat": {
         const wantProgress = Boolean(p.withProgress);
-        return runtime.chat(
-          String(p.text ?? ""),
-          wantProgress
-            ? async (snapshot: string, meta) => {
-                send({ kind: "event", requestId: id, event: "progress", payload: { text: snapshot, ...(meta ? { meta } : {}) } });
-              }
-            : undefined,
-          p.images as BackendImageInput[] | undefined,
-          Boolean(p.expandPromptTemplates),
+        return chatRequestIdStorage.run(id, () =>
+          runtime.chat(
+            String(p.text ?? ""),
+            wantProgress
+              ? async (snapshot: string, meta) => {
+                  send({ kind: "event", requestId: id, event: "progress", payload: { text: snapshot, ...(meta ? { meta } : {}) } });
+                }
+              : undefined,
+            p.images as BackendImageInput[] | undefined,
+            Boolean(p.expandPromptTemplates),
+          ),
         );
       }
       case "runtime.executeShell": {

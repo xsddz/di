@@ -171,3 +171,41 @@ export {
   type WorkerSpawnSpec,
 } from "./infrastructure/pi/worker/os-user-agent-backend.js";
 export { runPiWorker, type RunPiWorkerOptions } from "./infrastructure/pi/worker/pi-worker-host.js";
+export {
+  DEFAULT_BROWSER_CONFIG,
+  type BrowserActInput,
+  type BrowserActionResult,
+  type BrowserActionType,
+  type BrowserConfig,
+  type BrowserDiagnosticInfo,
+  type BrowserElementRef,
+  type BrowserEvalOptions,
+  type BrowserEvalResult,
+  type BrowserMode,
+  type BrowserOpenOptions,
+  type BrowserOpenResult,
+  type BrowserPort,
+  type BrowserScreenshotOptions,
+  type BrowserScreenshotResult,
+  type BrowserSnapshotOptions,
+  type BrowserSnapshotResult,
+  type BrowserViewport,
+} from "./ports/browser/browser.js";
+export { CdpBrowserManager, type CdpBrowserManagerOptions } from "./infrastructure/browser/cdp-browser-manager.js";
+export { CdpClient, resolveCdpWebSocketUrl } from "./infrastructure/browser/cdp-client.js";
+export {
+  checkLinuxCjkFonts,
+  detectBrowserExecutable,
+  diagnoseBrowserEnvironment,
+  launchHeadlessChromium,
+  readBrowserVersion,
+  type LaunchChromiumOptions,
+  type LaunchedChromium,
+} from "./infrastructure/browser/chromium-launcher.js";
+export {
+  assertBrowserUrlAllowed,
+  isPrivateIpAddress,
+  type AllowedPreviewPrefix,
+  type NetworkPolicyOptions,
+} from "./infrastructure/browser/network-guard.js";
+export { WorkspacePreviewServer, type WorkspacePreviewTarget } from "./infrastructure/browser/workspace-preview-server.js";

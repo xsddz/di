@@ -1,7 +1,7 @@
 import { access, constants, lstat, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import type { Command } from "commander";
-import { LinuxUserProvisioner, PiService } from "@di/core";
+import { diagnoseBrowserEnvironment, LinuxUserProvisioner, PiService } from "@di/core";
 import { probeFeishuCredentials } from "../channels/feishu/feishu-probe.js";
 import { applyEffectiveEnvToProcess } from "../config/env-file.js";
 import {
@@ -33,6 +33,7 @@ export interface DoctorInput {
   envFile?: string;
   probe?: boolean;
   probeFeishu?: typeof probeFeishuCredentials;
+  diagnoseBrowser?: typeof diagnoseBrowserEnvironment;
 }
 
 export async function runDoctor(input: DoctorInput = {}): Promise<DoctorReport> {
@@ -385,6 +386,59 @@ export async function runDoctor(input: DoctorInput = {}): Promise<DoctorReport> 
           detail: `飞书 App ID (${dup.appId}) 同时绑定到多个已启用实例：${dup.instanceIds.join("、")}（同一飞书应用多条长连接会互相抢占消息事件）`,
           hint: `请移除或停用多余实例，例如 di channel feishu remove ${dup.instanceIds[0]} --purge-env`,
         });
+      }
+    }
+
+    // 5. 内置可选浏览器能力检查（仅当全局或任一已启用实例开启浏览器时执行，保持零默认税）
+    const browserInstances = Object.entries(serviceConfig.channels.feishu.instances)
+      .filter(([, inst]) => inst.enabled && inst.browserEnabled === true)
+      .map(([id]) => id);
+    if (serviceConfig.browser.enabled || browserInstances.length > 0) {
+      if (serviceConfig.browser.mode === "remote" && serviceConfig.browser.cdpAuthEnv && !serviceConfig.browser.cdpAuthToken) {
+        checks.push({
+          name: "browser-auth",
+          status: "warn",
+          detail: `已配置远程 CDP 鉴权变量 ${serviceConfig.browser.cdpAuthEnv}，但当前环境未设置该变量。`,
+          hint: `请在 ${resolve(dataDir, "config/daemon.env")} 中设置 ${serviceConfig.browser.cdpAuthEnv}。`,
+        });
+      }
+      const diagnoseFn = input.diagnoseBrowser ?? diagnoseBrowserEnvironment;
+      const diag = await diagnoseFn(serviceConfig.browser, { probe: Boolean(input.probe) });
+      const scopeDesc = serviceConfig.browser.enabled
+        ? "全局启用"
+        : `按实例启用(${browserInstances.join(",")})`;
+      if (!diag.available) {
+        checks.push({
+          name: "browser",
+          status: "error",
+          detail: `浏览器能力未就绪（${scopeDesc} · ${diag.mode}）：${diag.error ?? "未知错误"}`,
+          hint: diag.mode === "local"
+            ? "Linux 可执行 sudo apt install -y chromium fonts-noto-cjk；或在 service.json 配置 browser.executablePath / browser.mode = \"remote\"。"
+            : "请检查 service.json 中 browser.cdpUrl 与远端浏览器服务连通性。",
+        });
+      } else {
+        const infoParts = [
+          scopeDesc,
+          `mode=${diag.mode}`,
+          ...(diag.executablePath ? [diag.executablePath] : []),
+          ...(diag.cdpUrl ? [diag.cdpUrl] : []),
+          ...(diag.version ? [diag.version] : []),
+          `idle=${Math.round(serviceConfig.browser.idleTimeoutMs / 1000)}s`,
+        ];
+        if (diag.warnings.length > 0) {
+          checks.push({
+            name: "browser",
+            status: "warn",
+            detail: `浏览器能力可用但存在提示（${infoParts.join(" · ")}）：${diag.warnings.join("；")}`,
+            hint: "Linux 安装中文字体：sudo apt install -y fonts-noto-cjk（或 dnf install -y google-noto-sans-cjk-fonts）",
+          });
+        } else {
+          checks.push({
+            name: "browser",
+            status: "ok",
+            detail: `浏览器能力就绪（${infoParts.join(" · ")}）`,
+          });
+        }
       }
     }
   }

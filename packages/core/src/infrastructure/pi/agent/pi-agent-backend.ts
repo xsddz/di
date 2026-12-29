@@ -36,6 +36,8 @@ import type { ConversationScope } from "../../../ports/platform/types.js";
 import { BackendError, backendError } from "../../../ports/agent/backend-error.js";
 import { PiUserAgentRuntime } from "./pi-user-agent-runtime.js";
 import { createUserHomeFileTools } from "./pi-user-home-tools.js";
+import { createPiBrowserTools } from "./pi-browser-tools.js";
+import type { BrowserPort } from "../../../ports/browser/browser.js";
 import { sealMigrationBundle, verifyMigrationBundle } from "../../../domain/migration/migration-integrity.js";
 import type { PiConfigService } from "../config/pi-config-service.js";
 import type { FileDeliveryService, FileDeliveryProposal } from "../../../domain/delivery/file-delivery-service.js";
@@ -89,6 +91,7 @@ interface RuntimeBinding {
   preferredDefaultModel?: string;
   ephemeral?: boolean;
   freshSession?: boolean;
+  browserEnabled?: boolean;
 }
 
 const ACTIVE_SESSION_POINTER_FILE = ".active-session.json";
@@ -132,6 +135,7 @@ function summarizeToolCallArgs(toolName: string, args: unknown): string | undefi
   };
   if (toolName === "bash") return pick("command");
   if (toolName === "grep") return pick("pattern") ?? pick("path");
+  if (toolName.startsWith("browser_")) return pick("url") ?? pick("action") ?? pick("filename");
   return pick("path") ?? pick("file") ?? pick("query");
 }
 
@@ -314,6 +318,10 @@ export interface PiAgentBackendOptions {
   sessionMode?: "persistent" | "memory";
   /** 每用户执行中与等待中的普通操作总数上限；abort 不计入。 */
   maxPendingOperationsPerUser?: number;
+  /** 可选内置浏览器执行端口；提供时允许按全局默认或会话级覆盖注入 browser_* 工具。 */
+  browser?: BrowserPort;
+  /** 未显式传 OpenUserRuntimeInput.browserEnabled 时的全局默认开关（默认 false）。 */
+  browserDefaultEnabled?: boolean;
 }
 
 export class PiAgentBackend implements AgentBackend, RuntimeAdministration, AgentDataMigration {
@@ -321,6 +329,8 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
   readonly capabilities;
   private readonly sessionMode: "persistent" | "memory";
   private readonly maxPendingOperationsPerUser: number;
+  private readonly browser?: BrowserPort;
+  private readonly browserDefaultEnabled: boolean;
   private cache = new Map<string, CacheEntry>();
   private runtimeBindings = new Map<string, RuntimeBinding>();
   private retiredBindings = new Set<string>();
@@ -342,6 +352,8 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
   ) {
     this.sessionMode = options.sessionMode ?? "persistent";
     this.maxPendingOperationsPerUser = Math.max(1, options.maxPendingOperationsPerUser ?? 8);
+    this.browser = options.browser;
+    this.browserDefaultEnabled = Boolean(options.browserDefaultEnabled);
     const persistent = this.sessionMode === "persistent";
     this.capabilities = {
       sessions: {
@@ -355,7 +367,14 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
         import: persistent,
         export: ["html", "jsonl"] as const,
       },
-      conversation: { streaming: true, abort: true, compaction: true, images: true, directShell: true },
+      conversation: {
+        streaming: true,
+        abort: true,
+        compaction: true,
+        images: true,
+        directShell: true,
+        ...(this.browser ? { browser: true } : {}),
+      },
       models: { selection: true, persistentDefault: true, thinking: true, scopedModels: true },
       authentication: ["oauth", "device_code", "api_key", "ambient"] as const,
       settings: true,
@@ -377,9 +396,15 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
     return this.binding(runtimeKey).userId;
   }
 
+  private isBrowserEnabledForRuntime(runtimeKey: string): boolean {
+    if (!this.browser) return false;
+    const binding = this.binding(runtimeKey);
+    return binding.browserEnabled ?? this.browserDefaultEnabled;
+  }
+
   async openUserRuntime(input: OpenUserRuntimeInput): Promise<UserAgentRuntime> {
     if (this.closed) throw backendError("backend.unavailable", "Agent Backend 已关闭。");
-    const { userId, workspaceDir, agentDir, conversationScope, preferredDefaultModel, ephemeral, freshSession } = input;
+    const { userId, workspaceDir, agentDir, conversationScope, preferredDefaultModel, ephemeral, freshSession, browserEnabled } = input;
     if (conversationScope && (!conversationScope.id.trim() || conversationScope.id.length > 512)) {
       throw backendError("runtime.invalidated", "Conversation scope ID 必须是 1 到 512 个字符。");
     }
@@ -396,10 +421,11 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
       if (existing) {
         if ("preferredDefaultModel" in input) existing.preferredDefaultModel = preferredDefaultModel;
         if (freshSession !== undefined) existing.freshSession = freshSession;
+        if ("browserEnabled" in input) existing.browserEnabled = browserEnabled;
       }
       return current;
     }
-    this.runtimeBindings.set(key, { userId, scope: conversationScope, preferredDefaultModel, ephemeral, freshSession });
+    this.runtimeBindings.set(key, { userId, scope: conversationScope, preferredDefaultModel, ephemeral, freshSession, browserEnabled });
     const runtime = new PiUserAgentRuntime(this, userId, key, conversationScope);
     this.userRuntimes.set(key, runtime);
     return runtime;
@@ -548,6 +574,16 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
       const excludedHomeToolOverrides = configuredDefaultTools
         ? ["read", "edit", "write"].filter((name) => !configuredDefaultTools.includes(name))
         : [];
+      const browserTools =
+        this.browser && this.isBrowserEnabledForRuntime(runtimeKey)
+          ? createPiBrowserTools({
+              browser: this.browser,
+              userId,
+              scopeKey: runtimeKey,
+              supportsVision: () => Boolean(model.input?.includes("image")),
+              isImagesBlocked: () => settingsManager.getBlockImages(),
+            })
+          : [];
       return {
         ...(await createAgentSessionFromServices({
           services,
@@ -558,7 +594,10 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
           scopedModels,
           // 同名 Home 边界覆盖也遵循 pi settings.defaultTools；未配置时保留 pi 默认工具集合。
           ...(excludedHomeToolOverrides.length ? { excludeTools: excludedHomeToolOverrides } : {}),
-          customTools: [...createUserHomeFileTools(this.userSpace.home(userId), cwd), defineTool({
+          customTools: [
+            ...createUserHomeFileTools(this.userSpace.home(userId), cwd),
+            ...browserTools,
+            defineTool({
             name: "deliver_file",
             label: "Deliver file",
             description: "Prepare one existing workspace file to be sent to the user through the current conversation channel. Use only after the user explicitly asks to receive or send a specific file. The path must be an exact workspace-relative path; do not guess when multiple files may match.",
@@ -586,7 +625,8 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
     };
   }
 
-  private async entryConfigParts(userId: string): Promise<{ globalVersion: string; promptVersion: string; full: string }> {
+  private async entryConfigParts(runtimeKey: string): Promise<{ globalVersion: string; promptVersion: string; full: string }> {
+    const userId = this.binding(runtimeKey).userId;
     const globalVersion = await this.configService.getGlobalConfigVersion();
     const agentDir = this.userSpace.agentDir(userId);
     const workspaceDir = this.userSpace.workspace(userId);
@@ -606,12 +646,13 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
         }
       }),
     );
+    const browserFlag = this.isBrowserEnabledForRuntime(runtimeKey) ? "1" : "0";
     const promptVersion = stamps.join("|");
-    return { globalVersion, promptVersion, full: `${globalVersion}|${promptVersion}` };
+    return { globalVersion, promptVersion, full: `${globalVersion}|b:${browserFlag}|${promptVersion}` };
   }
 
-  private async entryConfigVersion(userId: string): Promise<string> {
-    return (await this.entryConfigParts(userId)).full;
+  private async entryConfigVersion(runtimeKey: string): Promise<string> {
+    return (await this.entryConfigParts(runtimeKey)).full;
   }
 
   private activeSessionPointerPath(runtimeKey: string): string {
@@ -694,7 +735,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
         sessionManager = SessionManager.continueRecent(cwd, sessionsDir);
       }
     }
-    const globalConfigVersion = await this.entryConfigVersion(userId);
+    const globalConfigVersion = await this.entryConfigVersion(runtimeKey);
     const runtime = await createAgentSessionRuntime(this.runtimeFactory(runtimeKey), {
       cwd,
       agentDir,
@@ -707,13 +748,14 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
     this.startSweeper();
     const cached = this.cache.get(runtimeKey);
     if (cached) {
-      const version = await this.entryConfigParts(this.binding(runtimeKey).userId);
+      const version = await this.entryConfigParts(runtimeKey);
       if (cached.globalConfigVersion === version.full || this.session(cached).isStreaming) {
         cached.lastAccess = Date.now();
         return cached;
       }
       const previousSessionFile = this.session(cached).sessionFile;
-      const prevGlobalPrefix = `${version.globalVersion}|`;
+      const browserFlag = this.isBrowserEnabledForRuntime(runtimeKey) ? "1" : "0";
+      const prevGlobalPrefix = `${version.globalVersion}|b:${browserFlag}|`;
       // 内存/ephemeral 会话下仅提示词文件变更时原地 reload，避免销毁重建丢失内存对话历史
       if (!previousSessionFile && cached.globalConfigVersion.startsWith(prevGlobalPrefix)) {
         await this.session(cached).reload();
@@ -2031,6 +2073,7 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
       await this.invalidate(key);
       this.retireBinding(key);
     }
+    await this.browser?.closeUser(userId).catch(() => undefined);
     return keys.length > 0;
   }
 
@@ -2137,5 +2180,6 @@ export class PiAgentBackend implements AgentBackend, RuntimeAdministration, Agen
     this.runtimeBindings.clear();
     await Promise.allSettled([...this.cache.values()].map((entry) => entry.runtime.dispose()));
     this.cache.clear();
+    await this.browser?.shutdown().catch(() => undefined);
   }
 }

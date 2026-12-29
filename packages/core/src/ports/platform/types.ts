@@ -22,6 +22,8 @@ export interface ChannelInstanceProfile {
   defaultTools?: string[];
   /** 可选：该接入实例的新用户资源模板目录（如 AGENTS.md、skills、prompts）；仅复制目标尚不存在的普通文件。 */
   templateDir?: string;
+  /** 可选：该接入实例是否启用内置可选浏览器能力（覆盖全局 browser.enabled）。 */
+  browserEnabled?: boolean;
   /** 可选：首次对话前是否要求用户执行 `/init <账号名>` 完成初始化。 */
   requireAccountInit?: boolean;
 }

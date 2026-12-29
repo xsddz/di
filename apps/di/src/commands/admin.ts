@@ -1,9 +1,9 @@
 import type { Command } from "commander";
-import { LinuxUserProvisioner, PiService, type GlobalModelDefinitionInput } from "@di/core";
+import { diagnoseBrowserEnvironment, LinuxUserProvisioner, PiService, type GlobalModelDefinitionInput } from "@di/core";
 import { readSecretFromStdin, readSecretFromTty } from "../channels/cli/secret-prompt.js";
 import { applyEffectiveEnvToProcess } from "../config/env-file.js";
 import { resolveEffectiveDataDir } from "../config/cli-defaults.js";
-import { loadServiceConfig } from "../config/service-config.js";
+import { loadServiceConfig, mutateBrowserConfig, type BrowserFileConfig } from "../config/service-config.js";
 
 function positiveInt(value: string): number {
   const parsed = Number(value);
@@ -366,5 +366,118 @@ export function registerAdminCommand(program: Command): void {
     .argument("<userId>", "用户 ID")
     .action(async function (this: Command, userId: string) {
       await executeAdmin(this, ["revoke", userId]);
+    });
+
+  const browser = admin.command("browser").description("管理内置可选浏览器能力（本机无头 Chromium 或远程 CDP）");
+  browser.action(() => browser.outputHelp());
+  browser.command("status")
+    .description("查看当前浏览器配置并探测可用性")
+    .option("--probe", "实测无头浏览器启动或远端 CDP 连通性")
+    .option("--json", "输出 JSON 格式")
+    .action(async function (this: Command, options: { probe?: boolean; json?: boolean }) {
+      const dataDir = await resolveAdminEnvAndDataDir(this);
+      const serviceConfig = await loadServiceConfig({ dataDir }, process.env);
+      const diag = await diagnoseBrowserEnvironment(serviceConfig.browser, { probe: Boolean(options.probe) });
+      const instanceOverrides = Object.entries(serviceConfig.channels.feishu.instances)
+        .filter(([, inst]) => inst.browserEnabled !== undefined)
+        .map(([name, inst]) => ({ instance: name, enabled: Boolean(inst.browserEnabled) }));
+      if (options.json) {
+        console.log(JSON.stringify({
+          config: {
+            enabled: serviceConfig.browser.enabled,
+            mode: serviceConfig.browser.mode,
+            executablePath: serviceConfig.browser.executablePath,
+            cdpUrl: serviceConfig.browser.cdpUrl,
+            cdpAuthEnv: serviceConfig.browser.cdpAuthEnv,
+            idleTimeoutMs: serviceConfig.browser.idleTimeoutMs,
+            navigationTimeoutMs: serviceConfig.browser.navigationTimeoutMs,
+            allowPrivateNetwork: serviceConfig.browser.allowPrivateNetwork,
+            persistProfile: serviceConfig.browser.persistProfile,
+            viewport: serviceConfig.browser.viewport,
+            maxPagesPerUser: serviceConfig.browser.maxPagesPerUser,
+          },
+          instanceOverrides,
+          diagnostic: diag,
+        }, null, 2));
+        return;
+      }
+      console.log(`全局浏览器能力：${serviceConfig.browser.enabled ? "已启用" : "未启用"}（mode=${serviceConfig.browser.mode}）`);
+      console.log(`  空闲自动回收：${Math.round(serviceConfig.browser.idleTimeoutMs / 1000)}s · 视口：${serviceConfig.browser.viewport.width}x${serviceConfig.browser.viewport.height}`);
+      console.log(`  私网访问：${serviceConfig.browser.allowPrivateNetwork ? "允许" : "禁止（工作区本地 HTML 预览始终可用）"} · 持久化 Profile：${serviceConfig.browser.persistProfile ? "是" : "否"}`);
+      if (serviceConfig.browser.mode === "remote") {
+        console.log(`  远端 CDP：${serviceConfig.browser.cdpUrl ?? "（未配置）"}${serviceConfig.browser.cdpAuthEnv ? ` · 鉴权变量：${serviceConfig.browser.cdpAuthEnv}` : ""}`);
+      } else {
+        console.log(`  浏览器路径：${diag.executablePath ?? "（未检测到）"}${diag.version ? ` · ${diag.version}` : ""}`);
+      }
+      if (instanceOverrides.length > 0) {
+        console.log(`  飞书实例覆盖：${instanceOverrides.map((o) => `${o.instance}=${o.enabled ? "启用" : "禁用"}`).join("、")}`);
+      }
+      if (!diag.available) {
+        console.log(`  状态：[✗] ${diag.error ?? "不可用"}`);
+        process.exitCode = 1;
+      } else if (diag.warnings.length > 0) {
+        console.log(`  状态：[!] 可用，但存在提示：${diag.warnings.join("；")}`);
+      } else {
+        console.log("  状态：[✓] 就绪");
+      }
+    });
+  browser.command("enable")
+    .description("全局启用内置浏览器能力并写入 service.json")
+    .option("--mode <mode>", "运行模式（local|remote）")
+    .option("--executable <path>", "local 模式显式指定 Chromium/Chrome 绝对路径")
+    .option("--cdp-url <url>", "remote 模式指定远端 CDP 地址（ws://、wss://、http:// 或 https://）")
+    .option("--cdp-auth-env <envName>", "remote 模式鉴权令牌对应的环境变量名（存入 daemon.env）")
+    .option("--idle-seconds <seconds>", "无操作自动关闭浏览器的秒数（10–3600，默认 180）", positiveInt)
+    .option("--allow-private", "允许浏览器访问私网/本机回环地址（默认禁止）")
+    .option("--no-allow-private", "禁止浏览器访问私网/本机回环地址")
+    .option("--no-persist-profile", "关闭用户持久化浏览器 Profile（每次使用临时目录）")
+    .option("--probe", "保存前先探测浏览器是否可用")
+    .action(async function (this: Command, options: {
+      mode?: "local" | "remote";
+      executable?: string;
+      cdpUrl?: string;
+      cdpAuthEnv?: string;
+      idleSeconds?: number;
+      allowPrivate?: boolean;
+      persistProfile?: boolean;
+      probe?: boolean;
+    }) {
+      const dataDir = await resolveAdminEnvAndDataDir(this);
+      const patch: BrowserFileConfig = { enabled: true };
+      if (options.mode) patch.mode = options.mode;
+      if (options.executable !== undefined) patch.executablePath = options.executable.trim();
+      if (options.cdpUrl !== undefined) {
+        patch.cdpUrl = options.cdpUrl.trim();
+        if (!patch.mode) patch.mode = "remote";
+      }
+      if (options.cdpAuthEnv !== undefined) patch.cdpAuthEnv = options.cdpAuthEnv.trim();
+      if (options.idleSeconds !== undefined) patch.idleTimeoutMs = options.idleSeconds * 1_000;
+      if (this.getOptionValueSource("allowPrivate") === "cli") {
+        patch.allowPrivateNetwork = Boolean(options.allowPrivate);
+      }
+      if (this.getOptionValueSource("persistProfile") === "cli") {
+        patch.persistProfile = Boolean(options.persistProfile);
+      }
+      const { configPath, browser: updated } = await mutateBrowserConfig({ dataDir }, patch, process.env);
+      console.log(`已全局启用内置浏览器能力（${configPath}，mode=${updated.mode}）。`);
+      if (options.probe) {
+        const diag = await diagnoseBrowserEnvironment(updated, { probe: true });
+        if (!diag.available) {
+          console.log(`  [✗] 探测失败：${diag.error}`);
+          process.exitCode = 1;
+        } else {
+          console.log(`  [✓] 探测通过：${diag.executablePath ?? diag.cdpUrl}${diag.version ? ` (${diag.version})` : ""}`);
+          for (const warn of diag.warnings) console.log(`  [!] ${warn}`);
+        }
+      }
+      console.log("提示：若 di daemon 已在运行，请执行 di service restart 使全局浏览器配置生效。");
+    });
+  browser.command("disable")
+    .description("全局关闭内置浏览器能力（仍可通过 di channel feishu update --browser 按实例开启）")
+    .action(async function (this: Command) {
+      const dataDir = await resolveAdminEnvAndDataDir(this);
+      const { configPath } = await mutateBrowserConfig({ dataDir }, { enabled: false }, process.env);
+      console.log(`已全局关闭内置浏览器能力（${configPath}）。`);
+      console.log("提示：若 di daemon 已在运行，请执行 di service restart 使全局配置生效。");
     });
 }

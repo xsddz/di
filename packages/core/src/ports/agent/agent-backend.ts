@@ -85,6 +85,8 @@ export interface OpenUserRuntimeInput {
   ephemeral?: boolean;
   /** 可选：强制开启独立新持久化会话（供 `di ask` 单次任务使用）；省略时聊天 scope 自动续接上次会话。 */
   freshSession?: boolean;
+  /** 可选：覆盖本次会话是否启用内置浏览器工具（未设置时沿用全局 browser.enabled）。 */
+  browserEnabled?: boolean;
 }
 
 /** Core 依赖的稳定 Agent 引擎端口；不暴露 pi SDK 类型。 */

@@ -34,6 +34,11 @@ interface UserSpaceDriver {
     userId: string,
     relativePath: string,
   ): Promise<{ path: string; relativePath: string }>;
+  writeWorkspaceFile?(
+    userId: string,
+    relativePath: string,
+    data: Buffer,
+  ): Promise<{ path: string; relativePath: string; size: number }>;
 }
 ```
 
@@ -73,7 +78,7 @@ type WorkerWireMessage =
 - **UTF-8 安全与帧上限**：解析器必须使用增量 `StringDecoder("utf8")` 避免跨分片多字节字符乱码；单行默认上限 **64 MiB**，超限报错并丢弃至下一个 `\n` 保持帧同步。
 - **稳定错误保真**：跨进程异常通过 `SerializedError` 还原 `BackendErrorCode`，保证上层按错误码处理的逻辑与进程内完全一致。
 - **失败封闭与无挂死**：Worker 异常退出、`stdin` 触发 `EPIPE` 或 `SIGKILL` 强制回收时，控制面必须立即 reject 全部在途 RPC、清理挂起定时器并吊销该用户代理令牌，不得崩溃控制面主进程。
-- **方法分组**：协议覆盖 `init` / `syncGlobalConfig` / `shutdown`、全部 `runtime.*`（对应 [Agent Backend 协议](./agent-backend.md)）、`provider.*`（对应 [Provider Management 协议](./provider-management.md)）、`admin.*`（对应 [RuntimeAdministration](./administration.md)）及 `userSpace.*`（对应 `UserSpaceDriver`）。
+- **方法分组**：协议覆盖 `init` / `syncGlobalConfig` / `shutdown`、全部 `runtime.*`（对应 [Agent Backend 协议](./agent-backend.md)）、`provider.*`（对应 [Provider Management 协议](./provider-management.md)）、`admin.*`（对应 [RuntimeAdministration](./administration.md)）及 `userSpace.*`（对应 `UserSpaceDriver`）；当配置 `browser.mode = "remote"` 时，Worker 内浏览器工具经 `callback_req`（`browser.call`）委托控制面执行，确保远端 CDP 凭据与多用户 `BrowserContext` 隔离不暴露给 Worker。
 
 ---
 

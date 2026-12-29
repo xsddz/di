@@ -4,7 +4,13 @@ import { FileDeliveryService } from "../../domain/delivery/file-delivery-service
 import { IdentityService, type OsUserBinding } from "../../domain/identity/identity-service.js";
 import { UserSpace } from "../../domain/userspace/user-space.js";
 import type { AgentBackend } from "../../ports/agent/agent-backend.js";
+import {
+  DEFAULT_BROWSER_CONFIG,
+  type BrowserConfig,
+  type BrowserPort,
+} from "../../ports/browser/browser.js";
 import type { ChannelInstanceProfile } from "../../ports/platform/types.js";
+import { CdpBrowserManager } from "../browser/cdp-browser-manager.js";
 import { LinuxUserProvisioner, type LinuxIsolationSettings } from "../isolation/linux-user-provisioner.js";
 import { PiAgentBackend } from "./agent/pi-agent-backend.js";
 import { GlobalProviderProxy } from "./config/global-provider-proxy.js";
@@ -37,6 +43,10 @@ export interface PiServiceOptions {
   backend?: AgentBackend;
   /** 可选：启用 Linux OS 用户隔离模式（每用户降权 Worker + 零密钥全局模型代理）。 */
   osUserIsolation?: PiServiceOsUserIsolationOptions;
+  /** 可选：内置浏览器配置（默认关闭，支持本机无头 Chromium 或远程 CDP）。 */
+  browser?: Partial<BrowserConfig>;
+  /** 可选：自定义 BrowserPort 实现（测试或定制场景）。 */
+  browserPort?: BrowserPort;
   /** 可选：按接入平台与实例 ID 解析角色模板。 */
   resolveInstanceProfile?: (platform: string, channelInstanceId: string) => ChannelInstanceProfile | undefined;
 }
@@ -51,6 +61,15 @@ export class PiService extends CoreService {
     const config = new PiConfigService(userSpace);
     const fileDelivery = new FileDeliveryService(userSpace);
     const identity = new IdentityService(resolve(dataDir, "users.json"));
+
+    const browserConfig: BrowserConfig = {
+      ...DEFAULT_BROWSER_CONFIG,
+      ...(options.browser ?? {}),
+      viewport: {
+        ...DEFAULT_BROWSER_CONFIG.viewport,
+        ...(options.browser?.viewport ?? {}),
+      },
+    };
 
     let backend: AgentBackend;
     let provider;
@@ -69,6 +88,11 @@ export class PiService extends CoreService {
           shell: iso.settings.shell,
           onProvisioned: iso.onProvisioned,
         });
+      const controlPlaneBrowser =
+        options.browserPort ??
+        (browserConfig.mode === "remote"
+          ? new CdpBrowserManager({ userSpace, config: browserConfig })
+          : undefined);
       const isolatedBackend = new OsUserAgentBackend({
         userSpace,
         configService: config,
@@ -78,6 +102,8 @@ export class PiService extends CoreService {
         sessionMode: options.sessionMode,
         maxPendingOperationsPerUser: options.maxPendingOperationsPerUser,
         idleWorkerTimeoutMs: iso.idleWorkerTimeoutMs,
+        browserConfig,
+        controlPlaneBrowser,
         onWorkerLog: iso.onWorkerLog,
       });
       userSpace.setHomeResolver((userId) => isolatedBackend.getKnownHomeDir(userId) ?? identity.getCachedOsHomeDir(userId));
@@ -87,9 +113,14 @@ export class PiService extends CoreService {
       runtimeAdministration = isolatedBackend;
     } else {
       provider = new PiProviderManagement(userSpace, config);
+      const browserPort =
+        options.browserPort ??
+        new CdpBrowserManager({ userSpace, config: browserConfig });
       backend = options.backend ?? new PiAgentBackend(userSpace, config, fileDelivery, {
         sessionMode: options.sessionMode,
         maxPendingOperationsPerUser: options.maxPendingOperationsPerUser,
+        browser: browserPort,
+        browserDefaultEnabled: browserConfig.enabled,
       });
       runtimeAdministration = backend instanceof PiAgentBackend ? backend : undefined;
     }

@@ -104,6 +104,7 @@ di ask '!pwd'
 - **开箱即用的人格（Soul）与长期记忆**：可选内置 `personal-assistant` 模板预设（纯文件 + 轻量扩展，零额外数据库），支持 `/soul` 定制助手人格、`/remember` 沉淀跨会话记忆，并内置按需加载的 `/skill:di-guide` 使用指南。
 - **Linux 系统用户隔离（`isolation.mode = "os-user"`）**：每个 di 用户映射独立 Linux 系统账号与 `0700` 家目录（`/home/di_<shortId>`），降权 `di _worker` 按真实 UID/GID 运行完整 pi/Shell/Extension，全局 API Key 仅由控制面本地代理流式注入，永不暴露给用户进程。
 - **飞书多机器人闭环**：WebSocket 长连接（免公网域名）、Card 2.0 流式回复与超长分卡、群聊 `disabled / mention / open`、角色画像、重复 `App ID` 拦截、附件收发与外发确认。
+- **可选内置浏览器能力**：默认关闭（零默认税），纯 TypeScript 轻量 CDP 引擎支持网页交互、工作区本地 HTML 预览与截图回传；支持宿主机无头 Chromium（`os-user` 下按用户独立 UID 启动、3 分钟空闲自动回收）与远程 CDP 双模式。
 - **低成本升级底层 `pi`**：全仓所有 `@earendil-works/*` 依赖收口至单一防腐蚀适配层 [`packages/core/src/infrastructure/pi/sdk/pi-sdk.ts`](./packages/core/src/infrastructure/pi/sdk/pi-sdk.ts)，由架构测试与 SDK 契约测试守护。
 
 ## 架构概览
